@@ -1681,6 +1681,11 @@ impl App {
             if ui.button(t.load_list).clicked() {
                 self.load_tx_list();
             }
+            // 데이터 글자 칸에서 커서가 있는 바이트 번호 (지난 화면 것)
+            if let Some((line, k)) = self.tx_edit.text {
+                theme::sep(ui);
+                ui.label(theme::text(ui, format!("#{} [0x{k:02X}] {k}", line + 1), Tone::Warn));
+            }
         });
         // 고른 줄이 있으면 오른쪽에 편집 칸 (바이트 · 신호 값)
         if self.tx_cur.is_some_and(|c| c < self.s.tx_lines.len()) {
@@ -1698,39 +1703,62 @@ impl App {
         let cur = self.tx_cur;
         let mut act = None;
         // 가로로도 스크롤: 열이 많아 좁은 창에서 오른쪽 칸(주기 · 켬 · 개수 · ▶)에 닿을 수 있게
-        egui::ScrollArea::both().id_salt("txs").auto_shrink(false).min_scrolled_height(24.0).show(ui, |ui| {
-            egui::Grid::new("txgrid").striped(true).num_columns(14).show(ui, |ui| {
-                let heads = [
-                    "#",
-                    t.h_sel,
-                    t.h_ch,
-                    t.h_id_hex,
-                    "Ext",
-                    "FD",
-                    "BRS",
-                    "DLC",
-                    t.h_data_hex,
-                    t.h_cycle,
-                    t.h_on,
-                    t.h_count,
-                    "",
-                    "",
-                ];
-                for h in heads {
-                    theme::head(ui, h);
+        // 표: 데이터 열이 남는 폭을 채운다 (오른쪽 편집 칸을 줄이면 같이 늘어난다). 좁으면 가로 스크롤.
+        let z = theme::zoom(ui);
+        let row_h = ui.spacing().interact_size.y + 4.0;
+        let heads = [
+            "#",
+            t.h_sel,
+            t.h_ch,
+            t.h_id_hex,
+            "Ext",
+            "FD",
+            "BRS",
+            "DLC",
+            t.h_data_hex,
+            t.h_cycle,
+            t.h_on,
+            t.h_count,
+            "",
+            "",
+        ];
+        let mut text_cursor = None;
+        egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
+            let mut tb = TableBuilder::new(ui)
+                .id_salt("txtable")
+                .striped(true)
+                .min_scrolled_height(24.0)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+            for w in [32.0, 40.0, 92.0, 100.0, 40.0, 36.0, 44.0, 66.0] {
+                tb = tb.column(Column::exact(w * z));
+            }
+            // clip: 안 하면 데이터 칸이 글자(64 바이트) 길이만큼 열을 넓혀 버린다
+            tb = tb.column(Column::remainder().at_least(200.0 * z).clip(true));
+            for w in [84.0, 36.0, 64.0, 32.0, 32.0] {
+                tb = tb.column(Column::exact(w * z));
+            }
+            tb.header(row_h, |mut h| {
+                for name in heads {
+                    h.col(|ui| theme::head(ui, name));
                 }
-                ui.end_row();
+            })
+            .body(|mut body| {
                 for (i, (l, rt)) in self.s.tx_lines.iter_mut().zip(self.tx_rt.iter_mut()).enumerate() {
                     let ch_open = open.contains(&l.ch);
-                    if let Some(a) =
-                        tx_row(ui, t, i, l, rt, RowState { aliases: &aliases, ch_open, editing: cur == Some(i) })
-                    {
-                        act = Some((a, i));
-                    }
-                    ui.end_row();
+                    body.row(row_h, |mut row| {
+                        let st =
+                            RowState { aliases: &aliases, ch_open, editing: cur == Some(i), cursor: &mut text_cursor };
+                        if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
+                            act = Some((a, i));
+                        }
+                    });
                 }
             });
         });
+        if self.tx_edit.text != text_cursor {
+            self.tx_edit.text = text_cursor;
+            ui.ctx().request_repaint();
+        }
         match act {
             Some((TxAct::Send, i)) => self.send_line(i),
             Some((TxAct::Delete, i)) => self.remove_tx_line(i),
@@ -1891,72 +1919,122 @@ struct RowState<'a> {
     ch_open: bool,
     /// 이 줄을 편집 칸에서 고치는 중.
     editing: bool,
+    /// 데이터 글자 칸의 커서가 가리키는 바이트 (줄, 번호). 글자 칸에 있을 때만 채운다.
+    cursor: &'a mut Option<(usize, usize)>,
 }
 
-fn tx_row(ui: &mut egui::Ui, t: &Tr, i: usize, l: &mut TxLine, rt: &mut TxRt, st: RowState<'_>) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing } = st;
+fn tx_row(
+    row: &mut egui_extras::TableRow<'_, '_>,
+    t: &Tr,
+    i: usize,
+    l: &mut TxLine,
+    rt: &mut TxRt,
+    st: RowState<'_>,
+) -> Option<TxAct> {
+    let RowState { aliases, ch_open, editing, cursor } = st;
     let mut act = None;
-    if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
-        act = Some(TxAct::Edit);
-    }
-    ui.checkbox(&mut l.selected, "");
-    let known = aliases.contains(&l.ch);
-    let ch_text = if known { RichText::new(&l.ch) } else { RichText::new(&l.ch).color(ui.visuals().error_fg_color) };
-    egui::ComboBox::from_id_salt(("ch", i)).width(70.0).selected_text(ch_text).show_ui(ui, |ui| {
-        for a in aliases {
-            ui.selectable_value(&mut l.ch, a.clone(), a);
+    row.col(|ui| {
+        if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
+            act = Some(TxAct::Edit);
         }
     });
-    let z = theme::zoom(ui);
-    let h = ui.spacing().interact_size.y;
-    let id_resp = ui.add_sized([90.0 * z, h], egui::TextEdit::singleline(&mut l.id_hex));
-    if id_resp.gained_focus() {
-        act = Some(TxAct::Focus);
-    }
-    ui.checkbox(&mut l.ext, "");
-    ui.checkbox(&mut l.fd, "");
-    ui.add_enabled(l.fd, egui::Checkbox::new(&mut l.brs, ""));
-    let max_dlc = if l.fd { 15 } else { 8 };
-    let dlc_before = l.dlc;
-    l.dlc = l.dlc.min(max_dlc);
-    egui::ComboBox::from_id_salt(("dlc", i)).width(48.0 * z).selected_text(dlc_to_len(l.dlc).to_string()).show_ui(
-        ui,
-        |ui| {
-            for d in 0..=max_dlc {
-                ui.selectable_value(&mut l.dlc, d, dlc_to_len(d).to_string());
-            }
-        },
-    );
-    // 길이를 바꾸면 데이터를 그 길이로 (모자라면 00, 넘치면 자름)
-    if l.dlc != dlc_before {
-        l.fit_data();
-    }
+    row.col(|ui| {
+        ui.checkbox(&mut l.selected, "");
+    });
+    row.col(|ui| {
+        let known = aliases.contains(&l.ch);
+        let ch_text =
+            if known { RichText::new(&l.ch) } else { RichText::new(&l.ch).color(ui.visuals().error_fg_color) };
+        egui::ComboBox::from_id_salt(("ch", i)).width(ui.available_width() - 8.0).selected_text(ch_text).show_ui(
+            ui,
+            |ui| {
+                for a in aliases {
+                    ui.selectable_value(&mut l.ch, a.clone(), a);
+                }
+            },
+        );
+    });
+    row.col(|ui| {
+        let h = ui.spacing().interact_size.y;
+        let r = ui.add_sized([ui.available_width() - 8.0, h], egui::TextEdit::singleline(&mut l.id_hex));
+        if r.gained_focus() {
+            act = Some(TxAct::Focus);
+        }
+    });
+    row.col(|ui| {
+        ui.checkbox(&mut l.ext, "");
+    });
+    row.col(|ui| {
+        ui.checkbox(&mut l.fd, "");
+    });
+    row.col(|ui| {
+        ui.add_enabled(l.fd, egui::Checkbox::new(&mut l.brs, ""));
+    });
+    row.col(|ui| {
+        let max_dlc = if l.fd { 15 } else { 8 };
+        let dlc_before = l.dlc;
+        l.dlc = l.dlc.min(max_dlc);
+        egui::ComboBox::from_id_salt(("dlc", i))
+            .width(ui.available_width() - 8.0)
+            .selected_text(dlc_to_len(l.dlc).to_string())
+            .show_ui(ui, |ui| {
+                for d in 0..=max_dlc {
+                    ui.selectable_value(&mut l.dlc, d, dlc_to_len(d).to_string());
+                }
+            });
+        // 길이를 바꾸면 데이터를 그 길이로 (모자라면 00, 넘치면 자름)
+        if l.dlc != dlc_before {
+            l.fit_data();
+        }
+    });
     let ok = l.to_frame().is_ok();
-    let mut te = egui::TextEdit::singleline(&mut l.data_hex);
-    if !ok {
-        te = te.text_color(ui.visuals().error_fg_color);
-    }
-    let resp = ui.add_sized([300.0 * z, h], te);
-    // 데이터를 고치면 길이가 따라간다 (FD 는 들어가는 가장 작은 길이로)
-    if resp.changed() {
-        l.fit_dlc();
-    }
-    if resp.gained_focus() {
-        act = Some(TxAct::Focus);
-    }
-    // 주기(ms). 0 이면 손으로만. 켠 채로 바꿔도 바로 적용된다.
-    ui.add(egui::DragValue::new(&mut l.cycle_ms).range(0..=60_000).speed(1.0));
-    let can_on = l.cycle_ms > 0 && ch_open && ok;
-    ui.add_enabled(can_on || rt.on, egui::Checkbox::new(&mut rt.on, "")).on_hover_text(t.on_tip);
-    let n = rt.count.load(Ordering::Relaxed);
-    let tone = if rt.on { Tone::Info } else { Tone::Normal };
-    ui.label(theme::text(ui, n.to_string(), tone));
-    if ui.add_enabled(ch_open && ok, egui::Button::new("▶").small()).on_hover_text(t.send_line_tip).clicked() {
-        act = Some(TxAct::Send);
-    }
-    if ui.small_button("x").clicked() {
-        act = Some(TxAct::Delete);
-    }
+    row.col(|ui| {
+        let mut te = egui::TextEdit::singleline(&mut l.data_hex);
+        if !ok {
+            te = te.text_color(ui.visuals().error_fg_color);
+        }
+        let out = te.desired_width(ui.available_width() - 8.0).show(ui);
+        let r = out.response;
+        // 커서가 몇 번째 바이트에 있나: 커서 앞 16진 글자 수 / 2 (공백 있든 없든)
+        if r.has_focus() {
+            if let Some(c) = out.cursor_range {
+                let before: String = l.data_hex.chars().take(c.primary.index.into()).collect();
+                let digits = before.chars().filter(char::is_ascii_hexdigit).count();
+                *cursor = Some((i, digits / 2));
+            }
+        }
+        // 데이터를 고치면 길이가 따라간다 (FD 는 들어가는 가장 작은 길이로)
+        if r.changed() {
+            l.fit_dlc();
+        }
+        if r.gained_focus() {
+            act = Some(TxAct::Focus);
+        }
+    });
+    let ok = l.to_frame().is_ok();
+    row.col(|ui| {
+        // 주기(ms). 0 이면 손으로만. 켠 채로 바꿔도 바로 적용된다.
+        ui.add(egui::DragValue::new(&mut l.cycle_ms).range(0..=60_000).speed(1.0));
+    });
+    row.col(|ui| {
+        let can_on = l.cycle_ms > 0 && ch_open && ok;
+        ui.add_enabled(can_on || rt.on, egui::Checkbox::new(&mut rt.on, "")).on_hover_text(t.on_tip);
+    });
+    row.col(|ui| {
+        let n = rt.count.load(Ordering::Relaxed);
+        let tone = if rt.on { Tone::Info } else { Tone::Normal };
+        ui.label(theme::text(ui, n.to_string(), tone));
+    });
+    row.col(|ui| {
+        if ui.add_enabled(ch_open && ok, egui::Button::new("▶").small()).on_hover_text(t.send_line_tip).clicked() {
+            act = Some(TxAct::Send);
+        }
+    });
+    row.col(|ui| {
+        if ui.small_button("x").clicked() {
+            act = Some(TxAct::Delete);
+        }
+    });
     act
 }
 

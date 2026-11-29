@@ -17,6 +17,8 @@ pub(super) struct TxEdit {
     cell: Option<(usize, usize, String)>,
     /// 마우스를 올린 칸 (줄, 바이트). 지난 화면 것 (번호 표시는 칸보다 먼저 그린다).
     hover: Option<(usize, usize)>,
+    /// 목록의 데이터 글자 칸에서 커서가 있는 바이트 (줄, 번호). 바이트 칸에서도 그 칸을 강조한다.
+    pub text: Option<(usize, usize)>,
 }
 
 fn cell_id(line: usize, k: usize) -> egui::Id {
@@ -38,7 +40,8 @@ impl super::App {
             // 칸이 스크롤돼 오프셋 줄 · 열 번호가 안 보여도 알 수 있게 위에 둔다
             let editing = self.tx_edit.cell.as_ref().filter(|(line, _, _)| *line == i).map(|(_, k, _)| *k);
             let hover = self.tx_edit.hover.filter(|(line, _)| *line == i).map(|(_, k)| k);
-            if let Some(k) = editing.or(hover) {
+            let text = self.tx_edit.text.filter(|(line, _)| *line == i).map(|(_, k)| k);
+            if let Some(k) = editing.or(text).or(hover) {
                 theme::sep(ui);
                 ui.label(theme::text(ui, format!("[0x{k:02X}] {k}"), Tone::Warn));
             }
@@ -101,6 +104,11 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
                 let resp = ui.add_sized([cell_w, ui.spacing().interact_size.y], te);
                 if resp.hovered() {
                     st.hover = Some((line, k));
+                }
+                // 목록의 글자 칸 커서가 이 바이트에 있으면 테두리를 강조색으로
+                if st.text == Some((line, k)) {
+                    let c = theme::tone(ui, Tone::Warn);
+                    ui.painter().rect_stroke(resp.rect, 0.0, egui::Stroke::new(2.0, c), egui::StrokeKind::Outside);
                 }
                 if resp.gained_focus() {
                     st.cell = Some((line, k, String::new()));
