@@ -31,6 +31,7 @@ use std::io::Write as _;
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 pub mod graph;
+mod replay_ui;
 mod signals;
 
 use crate::dev;
@@ -126,6 +127,8 @@ pub struct App {
     /// 신호 편집기 상태.
     editor: signals::Editor,
     graph: graph::Graph,
+    /// 기록 파일 리플레이 (열려 있으면 라이브 수신 대신 파일을 시간 축으로 본다).
+    replay: Option<crate::replay::Replay>,
     /// By ID 에서 펼친 줄 (신호 값을 보임).
     expanded: BTreeSet<Key>,
     t0: Instant,
@@ -143,6 +146,10 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut s: Settings = cc.storage.and_then(|st| eframe::get_value(st, KEY)).unwrap_or_default();
         let shot = dev::Shot::from_env();
+        if shot.is_some() {
+            // 캡처는 늘 같은 배치에서: 저장된 화면 상태(패널 크기 등)를 버린다
+            cc.egui_ctx.memory_mut(|m| *m = Default::default());
+        }
         if let Some(t) = shot.as_ref().and_then(|s| s.theme.clone()) {
             s.theme = t;
         }
@@ -160,6 +167,7 @@ impl App {
             show_ids: false,
             editor: signals::Editor::default(),
             graph: graph::Graph::default(),
+            replay: None,
             expanded: BTreeSet::new(),
             s,
             bus,
@@ -192,6 +200,9 @@ impl App {
         if let Some(f) = &shot.find {
             self.find = f.clone();
         }
+        if let Some(f) = shot.font {
+            self.s.font_px = f;
+        }
         if let Some(l) = &shot.lang {
             self.s.lang = l.clone();
         }
@@ -209,7 +220,11 @@ impl App {
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
         if let Some(p) = shot.open.clone() {
+            let seek = shot.seek;
             self.open_log_path(std::path::Path::new(&p));
+            if let (Some(rp), Some(sec)) = (&mut self.replay, seek) {
+                rp.seek(&mut self.rec.lock(), (sec * 1e6) as u64);
+            }
             return;
         }
         let Some(shot) = &self.shot else { return };
@@ -393,11 +408,14 @@ impl App {
         for (name, id) in &ids {
             self.set_name(*id, name.clone());
         }
-        self.rec.lock().import(&rows, &ids);
+        let n = rows.len();
+        let rp = crate::replay::Replay::new(path.to_path_buf(), rows, &ids, &mut self.rec.lock());
+        self.replay = Some(rp);
+        self.graph.follow();
         let cap = self.s.trace_rows;
-        self.logln(Lvl::Ok, format!("opened {} frames from {} (live capture paused)", rows.len(), path.display()));
-        if rows.len() > cap {
-            self.logln(Lvl::Warn, format!("only the last {cap} frames are kept (Trace > Max rows)"));
+        self.logln(Lvl::Ok, format!("opened {n} frames from {} (replay; live capture paused)", path.display()));
+        if n > cap {
+            self.logln(Lvl::Warn, format!("the trace keeps {cap} frames before the cursor (Trace > Max rows)"));
         }
         if skipped > 0 {
             self.logln(Lvl::Warn, format!("skipped {skipped} lines (not frames or unreadable)"));
@@ -432,14 +450,39 @@ impl App {
     }
 
     fn clear_trace(&mut self) {
+        if self.replay.is_some() {
+            self.close_replay();
+            return;
+        }
         self.rec.lock().clear();
+    }
+
+    /// 리플레이를 닫고 라이브 수신으로 돌아간다 (파일 기록은 비운다).
+    fn close_replay(&mut self) {
+        if self.replay.take().is_some() {
+            let mut r = self.rec.lock();
+            r.clear();
+            r.paused = false;
+            drop(r);
+            self.logln(Lvl::Info, "replay closed, live capture resumed");
+        }
     }
 
     fn paused(&self) -> bool {
         self.rec.lock().paused
     }
 
+    /// 화면의 "지금": 리플레이 중이면 커서 시각.
+    fn now_us(&self) -> u64 {
+        self.replay.as_ref().map_or_else(|| self.rec.now_us(), |r| r.cur_us)
+    }
+
     fn toggle_pause(&mut self) {
+        // 리플레이 중에는 Space 가 재생 / 멈춤
+        if let Some(rp) = &mut self.replay {
+            rp.play(!rp.playing);
+            return;
+        }
         let p = {
             let mut r = self.rec.lock();
             r.paused = !r.paused;
@@ -821,6 +864,9 @@ impl App {
                 if ui.button(m.item(t.open_log)).clicked() {
                     self.open_log();
                 }
+                if ui.add_enabled(self.replay.is_some(), egui::Button::new(m.item(t.close_replay))).clicked() {
+                    self.close_replay();
+                }
                 if ui.button(m.item(t.save_trace)).clicked() {
                     self.save_trace();
                 }
@@ -866,8 +912,13 @@ impl App {
                 }
             });
             theme::menu_top(ui, t.m_trace, true, force("Trace"), |ui, m| {
-                let pause = egui::Button::new(m.item(if self.paused() { t.resume } else { t.pause }))
-                    .shortcut_text(ui.ctx().format_shortcut(&KEY_PAUSE));
+                let label = match &self.replay {
+                    Some(r) if r.playing => t.pause,
+                    Some(_) => t.play,
+                    None if self.paused() => t.resume,
+                    None => t.pause,
+                };
+                let pause = egui::Button::new(m.item(label)).shortcut_text(ui.ctx().format_shortcut(&KEY_PAUSE));
                 if ui.add(pause).clicked() {
                     self.toggle_pause();
                 }
@@ -949,6 +1000,16 @@ impl App {
             return;
         };
         let online = state == ChState::Online;
+        // 메뉴에서도 버스를 열고 닫는다 (왼쪽 패널의 Bus 칸이 스크롤 아래에 있어 안 보일 때가 있다)
+        if menu.is_some() {
+            let opened = self.ch(id).is_some_and(|c| c.can_open);
+            let label = if opened { t.close_bus } else { t.open_bus };
+            if ui.add_enabled(online, egui::Button::new(l(label))).clicked() {
+                if let Some(c) = self.ch(id) {
+                    c.job(if opened { Job::CanClose } else { Job::CanOpen(c.cfg.open_opt()) });
+                }
+            }
+        }
         if state == ChState::Offline {
             if ui.button(l(t.reconnect)).clicked() {
                 self.reconnect(id);
@@ -1145,16 +1206,23 @@ impl App {
         theme::section(ui, t.s_trace);
         let finder = Finder::new(&self.find);
         let paused = self.paused();
-        ui.horizontal(|ui| {
-            let pause = if paused { t.resume } else { t.pause };
-            let hint = (t.pause_tip)(&ui.ctx().format_shortcut(&KEY_PAUSE));
-            if ui.button(pause).on_hover_text(hint).clicked() {
-                self.toggle_pause();
+        let replay = self.replay.is_some();
+        ui.horizontal_wrapped(|ui| {
+            // 리플레이 중에는 아래 리플레이 막대가 재생을 맡는다
+            if !replay {
+                let pause = if paused { t.resume } else { t.pause };
+                let hint = (t.pause_tip)(&ui.ctx().format_shortcut(&KEY_PAUSE));
+                if theme::fixed_button(ui, pause, &[t.pause, t.resume]).on_hover_text(hint).clicked() {
+                    self.toggle_pause();
+                }
             }
-            if ui.button(t.clear).clicked() {
+            // 리플레이 중에는 지울 것이 없다 (닫기는 리플레이 막대의 ×)
+            if !replay && ui.button(t.clear).clicked() {
                 self.clear_trace();
             }
-            theme::sep(ui);
+            if !replay {
+                theme::sep(ui);
+            }
             ui.selectable_value(&mut self.s.by_id, false, t.by_time);
             ui.selectable_value(&mut self.s.by_id, true, t.by_id);
             theme::sep(ui);
@@ -1169,7 +1237,7 @@ impl App {
             if !self.s.by_id {
                 ui.checkbox(&mut self.s.auto_scroll, t.auto_scroll);
             }
-            if paused {
+            if paused && !replay {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
         });
@@ -1184,6 +1252,16 @@ impl App {
     /// 화면 필터(숨긴 ID · Find)에 걸리지 않으면 true.
     fn visible(hidden: &BTreeSet<(bool, u32)>, finder: &Finder, f: &Frame) -> bool {
         !hidden.contains(&(f.id_type == IdType::Ext, f.id)) && finder.matches(f)
+    }
+
+    /// 표 열 크기: (글자 크기 배율, 데이터 열 최소 폭). 열 폭은 14 px 글자 기준이라 글자 크기에 맞춰 늘린다.
+    /// 데이터 열은 지금까지 본 가장 긴 프레임(8 ~ 64 바이트)이 다 보이는 폭 (넘치면 표가 가로로 스크롤).
+    fn table_sizes(ui: &egui::Ui, stats: &baram_can_core::stats::IdStats) -> (f32, f32) {
+        let z = theme::zoom(ui);
+        let max_len = stats.iter().map(|(_, s)| s.frame.len as usize).max().unwrap_or(8).clamp(8, 64);
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let w = ui.painter().layout_no_wrap("00 ".repeat(max_len), font, egui::Color32::WHITE).size().x;
+        (z, w + theme::TEXT_INSET)
     }
 
     /// 시간 순 기록. 모든 채널 · 방향이 한 표에.
@@ -1215,85 +1293,89 @@ impl App {
         heads.extend([t.h_type, t.h_len]);
         // 줄 오른쪽 클릭 → 송신 목록에 추가. 표를 다 그린 뒤(잠금을 푼 뒤) 더한다.
         let mut add: Option<(String, Frame)> = None;
-        let mut tb = TableBuilder::new(ui)
-            .id_salt("msgs")
-            .striped(true)
-            .sense(egui::Sense::click())
-            .stick_to_bottom(self.s.auto_scroll)
-            // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(100.0))
-            .column(Column::exact(70.0))
-            .column(Column::exact(60.0))
-            .column(Column::exact(36.0))
-            .column(Column::exact(80.0));
-        if has_db {
-            tb = tb.column(Column::exact(110.0));
-        }
-        tb = tb.column(Column::exact(100.0)).column(Column::exact(36.0));
-        if hw {
-            heads.push("HW ts");
-            tb = tb.column(Column::exact(60.0));
-        }
-        heads.push(t.h_data);
-        tb = tb.column(Column::remainder());
-        tb.header(row_h, |mut h| {
-            for (i, t) in heads.iter().enumerate() {
-                h.col(|ui| {
-                    // 첫 열만 들인다: 위쪽 버튼 글자와 시작 위치를 맞춘다 (줄무늬 바탕은 가장자리부터).
-                    if i == 0 {
-                        ui.add_space(theme::TEXT_INSET);
-                    }
-                    theme::head(ui, t);
-                });
+        let (z, data_w) = Self::table_sizes(ui, &r.stats);
+        // 좁은 창에서 오른쪽 열(데이터)이 잘리지 않게 가로로 스크롤한다
+        egui::ScrollArea::horizontal().id_salt("msgs_h").auto_shrink(false).show(ui, |ui| {
+            let mut tb = TableBuilder::new(ui)
+                .id_salt("msgs")
+                .striped(true)
+                .sense(egui::Sense::click())
+                .stick_to_bottom(self.s.auto_scroll)
+                // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::exact(100.0 * z))
+                .column(Column::exact(70.0 * z))
+                .column(Column::exact(60.0 * z))
+                .column(Column::exact(36.0 * z))
+                .column(Column::exact(80.0 * z));
+            if has_db {
+                tb = tb.column(Column::exact(110.0 * z));
             }
-        })
-        .body(|body| {
-            body.rows(row_h, n, |mut row| {
-                let seq = if filtering { rows[row.index()] } else { first + row.index() as u64 };
-                let Some(e) = msgs.get_seq(seq) else { return };
-                let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
-                let mut cells = vec![
-                    fmt::time_us(e.t_us),
-                    e.dt_us.map(fmt::dt_ms).unwrap_or_default(),
-                    names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
-                    if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
-                    fmt::id(&e.frame),
-                ];
-                let msg = db.for_frame(&e.frame);
-                if has_db {
-                    cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
-                }
-                cells.extend([fmt::kind(&e.frame).into(), e.frame.len.to_string()]);
-                if hw {
-                    cells.push(e.frame.timestamp.to_string());
-                }
-                cells.push(fmt::data_hex(&e.frame));
-                let ch = cells[2].clone();
-                let frame = e.frame;
-                for (i, c) in cells.into_iter().enumerate() {
-                    row.col(|ui| {
+            tb = tb.column(Column::exact(100.0 * z)).column(Column::exact(36.0 * z));
+            if hw {
+                heads.push("HW ts");
+                tb = tb.column(Column::exact(60.0 * z));
+            }
+            heads.push(t.h_data);
+            tb = tb.column(Column::remainder().at_least(data_w));
+            tb.header(row_h, |mut h| {
+                for (i, t) in heads.iter().enumerate() {
+                    h.col(|ui| {
+                        // 첫 열만 들인다: 위쪽 버튼 글자와 시작 위치를 맞춘다 (줄무늬 바탕은 가장자리부터).
                         if i == 0 {
                             ui.add_space(theme::TEXT_INSET);
                         }
-                        ui.label(RichText::new(c).color(col));
+                        theme::head(ui, t);
                     });
                 }
-                let resp = row.response();
-                // 신호 정의가 있으면 마우스를 올렸을 때 해석한 값
-                if let Some(m) = msg {
-                    resp.clone().on_hover_ui(|ui| {
-                        ui.label(theme::text(ui, &m.name, Tone::Head));
-                        for v in m.decode(frame.payload()) {
-                            ui.label(RichText::new(signals::value_text(&v)).monospace());
+            })
+            .body(|body| {
+                body.rows(row_h, n, |mut row| {
+                    let seq = if filtering { rows[row.index()] } else { first + row.index() as u64 };
+                    let Some(e) = msgs.get_seq(seq) else { return };
+                    let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
+                    let mut cells = vec![
+                        fmt::time_us(e.t_us),
+                        e.dt_us.map(fmt::dt_ms).unwrap_or_default(),
+                        names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
+                        if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                        fmt::id(&e.frame),
+                    ];
+                    let msg = db.for_frame(&e.frame);
+                    if has_db {
+                        cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
+                    }
+                    cells.extend([fmt::kind(&e.frame).into(), e.frame.len.to_string()]);
+                    if hw {
+                        cells.push(e.frame.timestamp.to_string());
+                    }
+                    cells.push(fmt::data_hex(&e.frame));
+                    let ch = cells[2].clone();
+                    let frame = e.frame;
+                    for (i, c) in cells.into_iter().enumerate() {
+                        row.col(|ui| {
+                            if i == 0 {
+                                ui.add_space(theme::TEXT_INSET);
+                            }
+                            ui.label(RichText::new(c).color(col));
+                        });
+                    }
+                    let resp = row.response();
+                    // 신호 정의가 있으면 마우스를 올렸을 때 해석한 값
+                    if let Some(m) = msg {
+                        resp.clone().on_hover_ui(|ui| {
+                            ui.label(theme::text(ui, &m.name, Tone::Head));
+                            for v in m.decode(frame.payload()) {
+                                ui.label(RichText::new(signals::value_text(&v)).monospace());
+                            }
+                        });
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button(t.add_to_tx).clicked() {
+                            add = Some((ch, frame));
+                            ui.close();
                         }
                     });
-                }
-                resp.context_menu(|ui| {
-                    if ui.button(t.add_to_tx).clicked() {
-                        add = Some((ch, frame));
-                        ui.close();
-                    }
                 });
             });
         });
@@ -1331,7 +1413,7 @@ impl App {
         let sig_col = theme::tone(ui, Tone::Ok);
         let hot = theme::tone(ui, Tone::Warn);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let now = self.rec.now_us();
+        let now = self.now_us();
         let names = &self.names;
         // 강조가 시간이 지나면 꺼지도록 가끔 다시 그린다.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -1341,112 +1423,115 @@ impl App {
         let mut toggle: Option<Key> = None;
         let mut pin: Option<graph::SigKey> = None;
         let mut heads = vec!["ID"];
-        let mut tb = TableBuilder::new(ui)
-            .id_salt("by_id")
-            .striped(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(100.0));
-        if has_db {
-            heads.push(t.h_msg_name);
-            tb = tb.column(Column::exact(110.0));
-        }
-        heads.extend([t.h_ch, t.h_dir, t.h_type, t.h_len, t.h_count, t.h_cycle, t.h_data]);
-        tb = tb
-            .column(Column::exact(60.0))
-            .column(Column::exact(36.0))
-            .column(Column::exact(100.0))
-            .column(Column::exact(36.0))
-            .column(Column::exact(70.0))
-            .column(Column::exact(80.0))
-            .column(Column::remainder());
-        tb.header(row_h, |mut h| {
-            for (i, t) in heads.iter().enumerate() {
-                h.col(|ui| {
-                    if i == 0 {
-                        ui.add_space(theme::TEXT_INSET);
-                    }
-                    theme::head(ui, t);
-                });
+        let (z, data_w) = Self::table_sizes(ui, &r.stats);
+        egui::ScrollArea::horizontal().id_salt("by_id_h").auto_shrink(false).show(ui, |ui| {
+            let mut tb = TableBuilder::new(ui)
+                .id_salt("by_id")
+                .striped(true)
+                .sense(egui::Sense::click())
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::exact(100.0 * z));
+            if has_db {
+                heads.push(t.h_msg_name);
+                tb = tb.column(Column::exact(110.0 * z));
             }
-        })
-        .body(|body| {
-            body.rows(row_h, lines.len(), |mut row| {
-                let (k, st, sig) = &lines[row.index()];
-                let f = &st.frame;
-                // 신호 줄: 데이터 칸에 "이름 = 값 단위", 나머지 칸은 비움
-                if let Some((name, value)) = sig {
-                    let resp_name = name.clone();
-                    // ID 칸 비움, Name 칸에 신호 이름, … 데이터 칸에 값
-                    row.col(|_| {});
-                    row.col(|ui| {
-                        ui.add_space(theme::TEXT_INSET);
-                        ui.label(RichText::new(name).color(sig_col));
-                    });
-                    for _ in 0..heads.len() - 3 {
-                        row.col(|_| {});
-                    }
-                    row.col(|ui| {
-                        ui.label(RichText::new(value).color(sig_col));
-                    });
-                    // 신호 줄을 누르면 그래프에 올리거나 뺀다
-                    if row.response().clicked() {
-                        let ch = names.get(&k.ch).cloned().unwrap_or_default();
-                        pin = Some(graph::SigKey { ch, ext: k.ext, id: k.id, sig: resp_name });
-                    }
-                    return;
-                }
-                let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
-                let msg = db.for_frame(f);
-                let mark = match (msg, expand_all || self.expanded.contains(k)) {
-                    (None, _) => "  ",
-                    (Some(_), false) => "▸ ",
-                    (Some(_), true) => "▾ ",
-                };
-                let mut cells = vec![format!("{mark}{}", fmt::id(f))];
-                if has_db {
-                    cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
-                }
-                cells.extend([
-                    names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)),
-                    if k.dir == Dir::Tx { "TX".into() } else { "RX".into() },
-                    fmt::kind(f).into(),
-                    f.len.to_string(),
-                    st.count.to_string(),
-                    st.cycle_us.map(fmt::dt_ms).unwrap_or_default(),
-                ]);
-                for (i, c) in cells.into_iter().enumerate() {
-                    row.col(|ui| {
+            heads.extend([t.h_ch, t.h_dir, t.h_type, t.h_len, t.h_count, t.h_cycle, t.h_data]);
+            tb = tb
+                .column(Column::exact(60.0 * z))
+                .column(Column::exact(36.0 * z))
+                .column(Column::exact(100.0 * z))
+                .column(Column::exact(36.0 * z))
+                .column(Column::exact(70.0 * z))
+                .column(Column::exact(80.0 * z))
+                .column(Column::remainder().at_least(data_w));
+            tb.header(row_h, |mut h| {
+                for (i, t) in heads.iter().enumerate() {
+                    h.col(|ui| {
                         if i == 0 {
                             ui.add_space(theme::TEXT_INSET);
                         }
-                        ui.label(RichText::new(c).color(col));
+                        theme::head(ui, t);
                     });
                 }
-                row.col(|ui| {
-                    let mut job = egui::text::LayoutJob::default();
-                    for (i, b) in f.payload().iter().enumerate() {
-                        let t = st.changed_us[i];
-                        let c = if t != 0 && now.saturating_sub(t) < CHANGED_HOLD_US { hot } else { col };
-                        let tf = egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
-                        job.append(&format!("{b:02X}"), if i == 0 { 0.0 } else { 8.0 }, tf);
+            })
+            .body(|body| {
+                body.rows(row_h, lines.len(), |mut row| {
+                    let (k, st, sig) = &lines[row.index()];
+                    let f = &st.frame;
+                    // 신호 줄: 데이터 칸에 "이름 = 값 단위", 나머지 칸은 비움
+                    if let Some((name, value)) = sig {
+                        let resp_name = name.clone();
+                        // ID 칸 비움, Name 칸에 신호 이름, … 데이터 칸에 값
+                        row.col(|_| {});
+                        row.col(|ui| {
+                            ui.add_space(theme::TEXT_INSET);
+                            ui.label(RichText::new(name).color(sig_col));
+                        });
+                        for _ in 0..heads.len() - 3 {
+                            row.col(|_| {});
+                        }
+                        row.col(|ui| {
+                            ui.label(RichText::new(value).color(sig_col));
+                        });
+                        // 신호 줄을 누르면 그래프에 올리거나 뺀다
+                        if row.response().clicked() {
+                            let ch = names.get(&k.ch).cloned().unwrap_or_default();
+                            pin = Some(graph::SigKey { ch, ext: k.ext, id: k.id, sig: resp_name });
+                        }
+                        return;
                     }
-                    ui.label(job);
-                });
-                let resp = row.response();
-                // 신호 정의가 있는 메시지는 줄을 누르면 펼치고 접는다
-                if msg.is_some() && resp.clicked() {
-                    toggle = Some(**k);
-                }
-                resp.context_menu(|ui| {
-                    if ui.button(t.add_to_tx).clicked() {
-                        add = Some((names.get(&k.ch).cloned().unwrap_or_default(), st.frame));
-                        ui.close();
+                    let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
+                    let msg = db.for_frame(f);
+                    let mark = match (msg, expand_all || self.expanded.contains(k)) {
+                        (None, _) => "  ",
+                        (Some(_), false) => "▸ ",
+                        (Some(_), true) => "▾ ",
+                    };
+                    let mut cells = vec![format!("{mark}{}", fmt::id(f))];
+                    if has_db {
+                        cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
                     }
-                    if ui.button(t.define_signals).clicked() {
-                        define = Some(st.frame);
-                        ui.close();
+                    cells.extend([
+                        names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)),
+                        if k.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                        fmt::kind(f).into(),
+                        f.len.to_string(),
+                        st.count.to_string(),
+                        st.cycle_us.map(fmt::dt_ms).unwrap_or_default(),
+                    ]);
+                    for (i, c) in cells.into_iter().enumerate() {
+                        row.col(|ui| {
+                            if i == 0 {
+                                ui.add_space(theme::TEXT_INSET);
+                            }
+                            ui.label(RichText::new(c).color(col));
+                        });
                     }
+                    row.col(|ui| {
+                        let mut job = egui::text::LayoutJob::default();
+                        for (i, b) in f.payload().iter().enumerate() {
+                            let t = st.changed_us[i];
+                            let c = if t != 0 && now.saturating_sub(t) < CHANGED_HOLD_US { hot } else { col };
+                            let tf = egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                            job.append(&format!("{b:02X}"), if i == 0 { 0.0 } else { 8.0 }, tf);
+                        }
+                        ui.label(job);
+                    });
+                    let resp = row.response();
+                    // 신호 정의가 있는 메시지는 줄을 누르면 펼치고 접는다
+                    if msg.is_some() && resp.clicked() {
+                        toggle = Some(**k);
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button(t.add_to_tx).clicked() {
+                            add = Some((names.get(&k.ch).cloned().unwrap_or_default(), st.frame));
+                            ui.close();
+                        }
+                        if ui.button(t.define_signals).clicked() {
+                            define = Some(st.frame);
+                            ui.close();
+                        }
+                    });
                 });
             });
         });
@@ -1610,7 +1695,10 @@ impl App {
                 (r.msgs.rx_count(), r.msgs.tx_count(), r.paused)
             };
             ui.label(format!("RX {rx}  TX {tx}"));
-            if paused {
+            if self.replay.is_some() {
+                theme::sep(ui);
+                ui.label(theme::text(ui, "REPLAY", Tone::Info));
+            } else if paused {
                 theme::sep(ui);
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
@@ -1627,11 +1715,15 @@ impl App {
             }
             // 단축키 안내는 자리가 남을 때만 (좁은 창에서 왼쪽 상태 글자와 겹쳤다)
             let ctx = ui.ctx().clone();
-            let hint = (t.key_hints)(
-                &ctx.format_shortcut(&KEY_PAUSE),
-                &ctx.format_shortcut(&KEY_SEND),
-                &ctx.format_shortcut(&KEY_SCAN),
-            );
+            let hint = if self.replay.is_some() {
+                t.replay_tip.to_string()
+            } else {
+                (t.key_hints)(
+                    &ctx.format_shortcut(&KEY_PAUSE),
+                    &ctx.format_shortcut(&KEY_SEND),
+                    &ctx.format_shortcut(&KEY_SCAN),
+                )
+            };
             let font = egui::TextStyle::Body.resolve(ui.style());
             let need = ui.painter().layout_no_wrap(hint.clone(), font, egui::Color32::WHITE).size().x;
             if ui.available_width() > need + 24.0 {
@@ -1791,6 +1883,7 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SEND)) && self.any_open() {
             self.send_selected();
         }
+        self.replay_logic(ctx);
         self.sync_periodic();
         // 그래프: 고른 신호 목록에 맞추고, 새로 들어온 프레임을 해석해 덧붙인다
         if self.s.show_graph {
@@ -1825,51 +1918,59 @@ impl eframe::App for App {
         egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("top").frame(frame).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| self.status_bar(ui));
+        if self.replay.is_some() {
+            egui::Panel::bottom("replay").frame(frame).show(ui, |ui| self.replay_bar(ui));
+        }
 
         // 크기 예산: 가운데 트레이스에 최소 자리를 먼저 떼어 두고, 남는 것을 열린 패널끼리 비율로 나눠
         // 각자의 최대로 삼는다. 모든 패널을 끝까지 끌어도 합이 창을 넘지 않는다 (예전엔 서로 겹치거나
         // 트레이스가 사라졌다). 패널의 최소 크기는 지킨다 (`sized`).
-        const CENTER_MIN_W: f32 = 320.0;
-        const CENTER_MIN_H: f32 = 160.0;
-        let budget_h = (ui.available_height() - CENTER_MIN_H).max(0.0);
-        let budget_w = (ui.available_width() - CENTER_MIN_W).max(0.0);
-        let (log, g) = (self.s.show_log, self.s.show_graph);
+        // 크기는 14 px 글자 기준이라 글자 크기에 맞춰 늘린다 (큰 글자에서 최소가 내용보다 작으면 넘친다)
+        let z = theme::zoom(ui);
+        let (center_min_w, center_min_h) = (320.0 * z, 160.0 * z);
+        let budget_h = (ui.available_height() - center_min_h).max(0.0);
+        let budget_w = (ui.available_width() - center_min_w).max(0.0);
+        let (log, g, sig, ids) = (self.s.show_log, self.s.show_graph, self.s.show_signals, self.show_ids);
         // 아래 패널 몫: 로그 1, 송신 2, 그래프 3
         let hsum = (log as u8 + 2 + if g { 3 } else { 0 }) as f32;
         let h_of = |weight: f32| budget_h * weight / hsum;
         // 옆 패널 몫: 왼쪽 4, 신호 창 3, ID 목록 2
-        let wsum = (4 + if self.s.show_signals { 3 } else { 0 } + if self.show_ids { 2 } else { 0 }) as f32;
+        let wsum = (4 + if sig { 3 } else { 0 } + if ids { 2 } else { 0 }) as f32;
         let w_of = |weight: f32| budget_w * weight / wsum;
+        // 최소 크기 (14 px 글자 기준 × 배율). 창이 모자라면(작은 창 · 큰 글자) 모두 같은 비율로 줄인다.
+        // 패널 내용은 스크롤 영역에 넣어 두었으므로 최소보다 작아져도 넘쳐 그려지지 않고 스크롤된다.
+        let (min_log, min_tx, min_graph) = (96.0 * z, 140.0 * z, 104.0 * z);
+        let (min_left, min_sig, min_ids) = (220.0 * z, 180.0 * z, 130.0 * z);
+        let need_h = if log { min_log } else { 0.0 } + min_tx + if g { min_graph } else { 0.0 };
+        let need_w = min_left + if sig { min_sig } else { 0.0 } + if ids { min_ids } else { 0.0 };
+        let fit_h = (budget_h / need_h).min(1.0);
+        let fit_w = (budget_w / need_w).min(1.0);
+        // 패널 내용이 패널보다 크면 패널이 내용에 맞춰 커지며 다른 패널을 밀거나 덮는다. 그래서 늘 스크롤 영역 안에.
+        fn body(ui: &mut egui::Ui, id: &str, f: impl FnOnce(&mut egui::Ui)) {
+            egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, f);
+        }
 
         if log {
-            // 최소 = 제목 + Clear + 한 줄 (이보다 작으면 넘친 내용이 위로 밀려 제목이 가려진다)
-            self.sized(egui::Panel::bottom("log").frame(frame).default_size(120.0), 96.0, h_of(1.0))
-                .show(ui, |ui| self.log_panel(ui));
+            let p = egui::Panel::bottom("log").frame(frame).default_size(120.0 * z);
+            self.sized(p, min_log * fit_h, h_of(1.0)).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
         }
-        // 내용이 패널보다 길면 스크롤한다. 스크롤이 없으면 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려진다.
-        self.sized(egui::Panel::left("left").frame(frame).default_size(300.0), 220.0, w_of(4.0)).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("left_scroll").auto_shrink(false).show(ui, |ui| self.left_panel(ui));
-        });
-        // 최소 = 제목 + 도구 줄 + 머리 줄 + 한 줄
-        self.sized(
-            egui::Panel::bottom("tx").frame(frame).default_size(if g { 170.0 } else { 230.0 }),
-            140.0,
-            h_of(2.0),
-        )
-        .show(ui, |ui| self.tx_list(ui));
-        // 그래프는 송신 표 위, 트레이스 바로 아래
+        let p = egui::Panel::left("left").frame(frame).default_size(300.0 * z);
+        self.sized(p, min_left * fit_w, w_of(4.0)).show(ui, |ui| body(ui, "left_scroll", |ui| self.left_panel(ui)));
+        let p = egui::Panel::bottom("tx").frame(frame).default_size(if g { 170.0 * z } else { 230.0 * z });
+        self.sized(p, min_tx * fit_h, h_of(2.0)).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+        // 그래프는 송신 표 위, 트레이스 바로 아래. 작으면 한 줄 요약으로 줄어든다.
         if g {
-            // 작으면 한 줄 요약으로 줄어드므로 최소는 낮게
-            self.sized(egui::Panel::bottom("graph").frame(frame).default_size(300.0), 80.0, h_of(3.0))
-                .show(ui, |ui| self.graph_panel(ui));
+            let p = egui::Panel::bottom("graph").frame(frame).default_size(300.0 * z);
+            self.sized(p, min_graph * fit_h, h_of(3.0))
+                .show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
         }
-        if self.s.show_signals {
-            self.sized(egui::Panel::right("signals").frame(frame).default_size(280.0), 180.0, w_of(3.0))
-                .show(ui, |ui| self.signal_panel(ui));
+        if sig {
+            let p = egui::Panel::right("signals").frame(frame).default_size(280.0 * z);
+            self.sized(p, min_sig * fit_w, w_of(3.0)).show(ui, |ui| body(ui, "sig_body", |ui| self.signal_panel(ui)));
         }
-        if self.show_ids {
-            self.sized(egui::Panel::right("ids").frame(frame).default_size(170.0), 130.0, w_of(2.0))
-                .show(ui, |ui| self.id_panel(ui));
+        if ids {
+            let p = egui::Panel::right("ids").frame(frame).default_size(170.0 * z);
+            self.sized(p, min_ids * fit_w, w_of(2.0)).show(ui, |ui| body(ui, "ids_body", |ui| self.id_panel(ui)));
         }
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
@@ -1882,6 +1983,11 @@ impl eframe::App for App {
         if let Some((path, n, _)) = self.rec.lock().stop_logging() {
             eprintln!("recorded {n} frames to {}", path.display());
         }
+    }
+
+    /// 캡처 모드에서는 패널 크기 같은 화면 상태도 저장하지 않는다 (캡처가 사용자 배치를 바꾸지 않게).
+    fn persist_egui_memory(&self) -> bool {
+        self.shot.is_none()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1916,6 +2022,14 @@ impl RowCache {
         }
         while self.seqs.front().is_some_and(|&s| s < first) {
             self.seqs.pop_front();
+        }
+        // 리플레이가 뒤로 갔으면 잘린 줄을 뺀다
+        let next = msgs.next_seq();
+        if self.scanned > next {
+            while self.seqs.back().is_some_and(|&s| s >= next) {
+                self.seqs.pop_back();
+            }
+            self.scanned = next;
         }
         for seq in self.scanned.max(first)..msgs.next_seq() {
             if msgs.get_seq(seq).is_some_and(|e| visible(&e.frame)) {

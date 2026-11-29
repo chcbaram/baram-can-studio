@@ -88,6 +88,30 @@ impl MsgLog {
         self.items.clear();
     }
 
+    /// 순번 `seq` 부터 뒤를 버리고 다음 순번을 `seq` 로 되돌린다 (리플레이에서 뒤로 갈 때).
+    /// 버린 만큼 개수도 줄인다. 남은 줄이 없으면 그대로 비고 다음 순번만 `seq`.
+    pub fn rewind(&mut self, seq: u64) {
+        while self.items.back().is_some_and(|e| e.seq >= seq) {
+            if let Some(e) = self.items.pop_back() {
+                match e.dir {
+                    Dir::Rx => self.rx_count = self.rx_count.saturating_sub(1),
+                    Dir::Tx => self.tx_count = self.tx_count.saturating_sub(1),
+                }
+            }
+        }
+        if self.items.is_empty() || seq < self.next_seq {
+            self.next_seq = seq;
+        }
+    }
+
+    /// 비우고 다음 순번과 개수를 정한다 (리플레이에서 링 버퍼 앞까지 되돌아가 다시 채울 때).
+    pub fn reset(&mut self, next_seq: u64, rx: u64, tx: u64) {
+        self.items.clear();
+        self.next_seq = next_seq;
+        self.rx_count = rx;
+        self.tx_count = tx;
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -142,5 +166,23 @@ mod tests {
         assert!(l.get_seq(1).is_none());
         l.set_capacity(2);
         assert_eq!(l.first_seq(), 3);
+    }
+
+    #[test]
+    fn rewind_drops_tail() {
+        let mut l = MsgLog::new(10);
+        for i in 0..5 {
+            let dir = if i % 2 == 0 { Dir::Rx } else { Dir::Tx };
+            l.push(i, 0, dir, Frame::default(), None);
+        }
+        l.rewind(3);
+        assert_eq!((l.len(), l.next_seq(), l.rx_count(), l.tx_count()), (3, 3, 2, 1));
+        l.push(9, 0, Dir::Rx, Frame::default(), None);
+        assert_eq!(l.get_seq(3).unwrap().t_us, 9);
+        l.rewind(0);
+        assert!(l.is_empty());
+        assert_eq!(l.next_seq(), 0);
+        l.reset(7, 4, 3);
+        assert_eq!((l.first_seq(), l.rx_count(), l.tx_count()), (7, 4, 3));
     }
 }

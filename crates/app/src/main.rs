@@ -5,6 +5,7 @@ mod backend;
 mod dev;
 mod i18n;
 mod recorder;
+mod replay;
 mod settings;
 mod theme;
 

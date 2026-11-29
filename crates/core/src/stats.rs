@@ -35,7 +35,7 @@ pub struct IdStat {
     pub changed_us: [u64; 64],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct IdStats {
     map: BTreeMap<Key, IdStat>,
 }

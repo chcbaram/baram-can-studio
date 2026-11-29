@@ -208,7 +208,13 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         s.spacing.menu_margin = egui::Margin::same(MENU_MARGIN);
         s.spacing.interact_size.y = 22.0;
         // 스크롤바는 늘 보이게 (기본은 마우스를 올려야 나타나는 얇은 막대라 데이터가 더 있는지 알 수 없었다)
-        s.spacing.scroll = egui::style::ScrollStyle::solid();
+        // 스크롤바는 늘 보이게: solid 는 자리만 차지하고 손잡이가 평소엔 투명(마우스를 올려야 보임)이라 바꾼다.
+        let mut sc = egui::style::ScrollStyle::solid();
+        sc.bar_width = 8.0;
+        sc.dormant_background_opacity = 0.35;
+        sc.dormant_handle_opacity = 0.6;
+        sc.active_handle_opacity = 0.8;
+        s.spacing.scroll = sc;
     });
 }
 
@@ -540,4 +546,25 @@ pub fn series(ui: &egui::Ui, i: usize) -> Color32 {
     ];
     let s = if pal(ui).dark { DARK_S } else { LIGHT_S };
     s[i % s.len()]
+}
+
+/// 글자가 바뀌는 버튼 (Pause ↔ Resume 같은). 가장 긴 글자의 폭으로 고정해서 바뀔 때 옆 것들이 밀리지 않게.
+pub fn fixed_button(ui: &mut egui::Ui, text: &str, all: &[&str]) -> egui::Response {
+    let w = all
+        .iter()
+        .chain(std::iter::once(&text))
+        .map(|s| {
+            egui::WidgetText::from(*s)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let pad = ui.spacing().button_padding.x * 2.0;
+    ui.add(egui::Button::new(text).min_size(egui::vec2(w + pad, 0.0)))
+}
+
+/// 글자 크기 배율 (기본 14 px = 1). 고정 폭(표 열 · 패널 최소)을 글자 크기에 맞출 때.
+pub fn zoom(ui: &egui::Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size / 14.0
 }

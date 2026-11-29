@@ -18,7 +18,9 @@
 //! | `BARAM_CAN_SCREENSHOT_VIRTUAL` | `1` 이면 가상 장치 둘을 붙여 열고 실제로 받은 것을 찍는다 (`_DEMO` 대신) |
 //! | `BARAM_CAN_SCREENSHOT_SIGNALS` | `1` 이면 예제 DBC 를 불러오고 신호 창을 켜고 By ID 줄을 모두 펼친다 |
 //! | `BARAM_CAN_SCREENSHOT_PANELS` | `min` · `max`: 크기를 바꿀 수 있는 패널을 모두 최소 · 최대로 고정 (끝까지 끈 모습) |
-//! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc) |
+//! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc). 리플레이로 열린다 |
+//! | `BARAM_CAN_SCREENSHOT_SEEK` | 리플레이 커서를 둘 시각 (초) |
+//! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
 //! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
@@ -51,6 +53,8 @@ pub struct Shot {
     pub open: Option<String>,
     pub signals: bool,
     pub panels: Option<String>,
+    pub seek: Option<f64>,
+    pub font: Option<f32>,
     /// 프레임마다 CPU 시간 (s).
     cpu: Vec<f32>,
     pub view: Option<String>,
@@ -78,6 +82,8 @@ impl Shot {
             open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),
             panels: var("BARAM_CAN_SCREENSHOT_PANELS"),
+            seek: var("BARAM_CAN_SCREENSHOT_SEEK").and_then(|v| v.parse().ok()),
+            font: var("BARAM_CAN_SCREENSHOT_FONT").and_then(|v| v.parse().ok()),
             cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),
             size: Self::size_from_env(),

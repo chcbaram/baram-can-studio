@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use baram_can_core::busload::{frame_time_ns, LoadMeter};
 use baram_can_core::log::{Dir, MsgLog};
-use baram_can_core::logfile::{Format, LogWriter, Row};
+use baram_can_core::logfile::{Format, LogWriter};
 use baram_can_core::stats::IdStats;
 use baram_can_proto::can::Frame;
 
@@ -93,9 +93,10 @@ impl Recorder {
         }
     }
 
-    /// 파일에서 읽은 기록으로 바꾼다. 라이브 수신이 섞이지 않게 일시정지한다.
+    /// 파일에서 읽은 기록으로 바꾼다 (리플레이 시험의 기준). 라이브 수신이 섞이지 않게 일시정지한다.
     /// 시각은 파일의 첫 프레임이 0. 채널 이름 → 번호는 `ids` 로.
-    pub fn import(&mut self, rows: &[Row], ids: &HashMap<String, ChId>) {
+    #[cfg(test)]
+    pub fn import(&mut self, rows: &[baram_can_core::logfile::Row], ids: &HashMap<String, ChId>) {
         self.clear();
         for r in rows {
             let ch = ids.get(&r.ch).copied().unwrap_or(0);

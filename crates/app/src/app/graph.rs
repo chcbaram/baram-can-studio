@@ -94,6 +94,16 @@ impl Graph {
                 s.auto = AutoRange::default();
             }
         }
+        // 리플레이가 뒤로 갔으면 남은 마지막 프레임보다 뒤의 점을 버린다 (리플레이는 시각으로 자른다)
+        if self.scanned > msgs.next_seq() {
+            let keep = msgs.get_seq(msgs.next_seq().wrapping_sub(1)).map(|e| e.t_us as f64 / 1e6);
+            for s in &mut self.series {
+                while s.pts.back().is_some_and(|p| keep.is_none_or(|k| p.0 > k)) {
+                    s.pts.pop_back();
+                }
+            }
+            self.scanned = msgs.next_seq();
+        }
         // 채널 이름 → 번호, 신호 정의를 띠마다 한 번 찾아 둔다
         let plan: Vec<Option<(u8, &baram_can_core::signal::Signal)>> = self
             .series
@@ -131,8 +141,11 @@ impl Graph {
         db: &Db,
         window_s: f64,
         paused: bool,
+        cursor_s: Option<f64>,
     ) -> Option<usize> {
-        let latest = self.series.iter().filter_map(|s| s.pts.back().map(|p| p.0)).fold(f64::NAN, f64::max);
+        // 오른쪽 끝: 리플레이면 커서, 아니면 마지막 점
+        let latest = cursor_s
+            .unwrap_or_else(|| self.series.iter().filter_map(|s| s.pts.back().map(|p| p.0)).fold(f64::NAN, f64::max));
         let earliest = self.series.iter().filter_map(|s| s.pts.front().map(|p| p.0)).fold(f64::NAN, f64::min);
         if !paused {
             self.view = None; // 다시 시작하면 따라가기로

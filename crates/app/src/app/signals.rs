@@ -234,7 +234,10 @@ impl App {
     pub(super) fn graph_panel(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         theme::section(ui, t.graph);
-        let paused = self.paused();
+        // 리플레이를 재생하거나 끄는 중이면 커서를 따라간다 (멈춰 있으면 확대 · 이동)
+        let following = self.replay.as_ref().is_some_and(|r| r.playing || r.scrubbing);
+        let cursor_s = self.replay.as_ref().map(|r| r.cur_us as f64 / 1e6);
+        let paused = self.paused() && !following;
         ui.horizontal(|ui| {
             ui.label(theme::text(ui, t.graph_window.to_uppercase(), Tone::Dim));
             for w in super::graph::WINDOWS {
@@ -245,7 +248,7 @@ impl App {
             if ui.add_enabled(!self.s.graph_keys.is_empty(), egui::Button::new(t.remove_all)).clicked() {
                 self.s.graph_keys.clear();
             }
-            if paused {
+            if paused && cursor_s.is_none() {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
             if self.graph.has_view() && ui.button(t.follow).clicked() {
@@ -258,7 +261,7 @@ impl App {
             return;
         }
         let db = &self.s.signals;
-        if let Some(i) = self.graph.ui(ui, t, db, self.s.graph_window, paused) {
+        if let Some(i) = self.graph.ui(ui, t, db, self.s.graph_window, paused, cursor_s) {
             self.s.graph_keys.remove(i);
         }
     }

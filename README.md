@@ -29,8 +29,9 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
 - **가상 장치**: 장치 없이 시험 (가상 버스 · 가짜 ECU, 예제 DBC `examples/virtual-ecu.dbc`)
 
 - **기록 파일**: 트레이스 저장 · 열기, 파일로 바로 기록 — CSV · candump 로그 · Vector ASC
+- **리플레이**: 연 기록 파일을 재생 (속도 · 반복). 진행바를 끌면 트레이스 · 신호 · 그래프가 그 시각의 모습으로 (←/→ 한 프레임씩)
 
-예정: 리플레이, 송신 바이트 편집 · 신호 값으로 보내기, 오류 상태(펌웨어 후).
+예정: 송신 바이트 편집 · 신호 값으로 보내기, 오류 상태(펌웨어 후).
 자세한 계획은 [docs/00-handoff.md](docs/00-handoff.md).
 
 <details>
@@ -48,7 +49,7 @@ cargo run --release -p baram-can-studio
 
 Linux 는 `libudev-dev` 가 필요하다.
 
-**장치 없이 써 보기**: 장치 목록에 늘 있는 `Virtual 1` · `Virtual 2` 를 Add → Open 한다 (모든 OS).
+**장치 없이 써 보기**: 장치 목록에 늘 있는 `Virtual 1` · `Virtual 2` 를 Add 하고, 왼쪽 Bus 칸(또는 Channel > Open bus)에서 Open 한다 (모든 OS).
 앱 안의 가상 버스에 가짜 ECU 트래픽이 흐르고, 한쪽에서 보낸 프레임을 다른 쪽이 받는다. OBD 요청 `7DF 02 01 0D` 를 보내면 `7E8` 로 답한다.
 
 보드 프로토콜까지 시험하려면 보드 흉내를 띄운다 (macOS · Linux):
