@@ -53,3 +53,14 @@ candleLight 는 시리얼 포트가 아니므로 `serialport` 로는 안 되고 
 Linux 는 커널 gs_usb 드라이버가 SocketCAN 으로 보여 주므로 S6 으로 된다. macOS · Windows 는 별도 백엔드.
 S5(slcan) 다음 후보.
 
+## 7. 이더넷 장치 — 후보
+
+`Device` trait 는 전송 방식을 가리지 않는다 (화면은 `Target` · `Caps` 만 본다). 이더넷 장치는
+`backend/<name>.rs` 에 소켓(UDP · TCP)으로 `Device` 를 구현하면 된다. 할 일:
+
+- **찾기**: USB 처럼 열거되지 않는다. UDP 브로드캐스트로 찾거나, 사용자가 주소(IP:포트)를 넣는 칸이 필요하다
+  (`Target.name` 에 주소를 둔다). 장치 목록 옆에 "주소로 추가" 입력이 하나 생긴다.
+- **수신**: 소켓을 읽는 수신 스레드에서 프레임을 묶음으로 `Emitter::rx` — 지금 백엔드와 같다.
+- **시각**: 네트워크 지연이 들쭉날쭉해서 PC 시각은 더 부정확하다. 장치가 보내는 시각을 쓰는 게 좋다.
+- 후보 프로토콜: socketcand(TCP, Linux SocketCAN 을 네트워크로), cannelloni(UDP), 제조사 게이트웨이 프로토콜.
+

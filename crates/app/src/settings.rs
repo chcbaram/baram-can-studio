@@ -36,6 +36,11 @@ pub struct Settings {
     pub signals: Db,
     /// 신호 창 보이기.
     pub show_signals: bool,
+    /// 그래프에 올린 신호.
+    pub graph_keys: Vec<crate::app::graph::SigKey>,
+    pub show_graph: bool,
+    /// 그래프 시간 구간 (초, 0 이면 전부).
+    pub graph_window: f64,
 }
 
 impl Default for Settings {
@@ -55,6 +60,9 @@ impl Default for Settings {
             tx_lines: vec![TxLine::default()],
             signals: Db::default(),
             show_signals: false,
+            graph_keys: Vec::new(),
+            show_graph: true,
+            graph_window: 10.0,
         }
     }
 }

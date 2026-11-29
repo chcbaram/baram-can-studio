@@ -160,6 +160,12 @@ pub struct Tr {
     pub preview: &'static str,
     pub overlap: &'static str,
     pub h_msg_name: &'static str,
+    pub graph: &'static str,
+    pub graph_window: &'static str,
+    pub follow: &'static str,
+    pub remove_all: &'static str,
+    pub graph_hint: &'static str,
+    pub graph_tip: &'static str,
     pub no_channel: &'static str,
     pub load_tip: fn(f32) -> String,
     pub key_hints: fn(&str, &str, &str) -> String,
@@ -291,6 +297,12 @@ pub const EN: Tr = Tr {
     preview: "Latest frame",
     overlap: "Overlapping bits (red)",
     h_msg_name: "Name",
+    graph: "Graph",
+    graph_window: "WINDOW",
+    follow: "Follow",
+    remove_all: "Remove all",
+    graph_hint: "Click a signal in the signal panel (or a signal row in By ID) to plot it.",
+    graph_tip: "Pause (Space) to zoom with the wheel and drag to pan · right-click a strip to remove it",
     no_channel: "no channel",
     load_tip: |peak| {
         format!(
@@ -426,6 +438,12 @@ pub const KO: Tr = Tr {
     preview: "최근 프레임",
     overlap: "겹치는 비트 (빨강)",
     h_msg_name: "이름",
+    graph: "그래프",
+    graph_window: "구간",
+    follow: "따라가기",
+    remove_all: "모두 빼기",
+    graph_hint: "신호 창의 신호(또는 By ID 의 신호 줄)를 누르면 그래프에 올라간다.",
+    graph_tip: "일시정지(Space) 하면 휠로 확대 · 끌어서 이동 · 띠를 오른쪽 클릭하면 빼기",
     no_channel: "채널 없음",
     load_tip: |peak| {
         format!(

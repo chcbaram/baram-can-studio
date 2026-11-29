@@ -30,6 +30,7 @@ use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+pub mod graph;
 mod signals;
 
 use crate::dev;
@@ -124,6 +125,7 @@ pub struct App {
     show_ids: bool,
     /// 신호 편집기 상태.
     editor: signals::Editor,
+    graph: graph::Graph,
     /// By ID 에서 펼친 줄 (신호 값을 보임).
     expanded: BTreeSet<Key>,
     t0: Instant,
@@ -157,6 +159,7 @@ impl App {
             hidden_gen: 0,
             show_ids: false,
             editor: signals::Editor::default(),
+            graph: graph::Graph::default(),
             expanded: BTreeSet::new(),
             s,
             bus,
@@ -197,6 +200,10 @@ impl App {
         if shot.signals {
             self.s.show_signals = true;
             self.merge_dbc(signals::EXAMPLE_DBC, "example");
+            // 그래프: 모터 속도 · 위치 · 엔진 회전수 (CAN1)
+            self.s.show_graph = true;
+            let key = |id, sig: &str| graph::SigKey { ch: "CAN1".into(), ext: false, id, sig: sig.into() };
+            self.s.graph_keys = vec![key(0x210, "speed"), key(0x210, "position"), key(0x100, "rpm")];
         }
         let Some(shot) = &self.shot else { return };
         self.s.by_id = view.starts_with("byid");
@@ -886,6 +893,7 @@ impl App {
                 theme::menu_sep(ui);
                 m.check(ui, &mut self.editor.open, t.signal_editor);
                 m.check(ui, &mut self.s.show_signals, t.signal_panel);
+                m.check(ui, &mut self.s.show_graph, t.graph);
                 theme::menu_sep(ui);
                 if ui.add_enabled(has, egui::Button::new(m.item(t.save_values))).clicked() {
                     self.save_signal_values();
@@ -1316,6 +1324,7 @@ impl App {
         let mut add: Option<(String, Frame)> = None;
         let mut define: Option<Frame> = None;
         let mut toggle: Option<Key> = None;
+        let mut pin: Option<graph::SigKey> = None;
         let mut heads = vec!["ID"];
         let mut tb = TableBuilder::new(ui)
             .id_salt("by_id")
@@ -1352,6 +1361,7 @@ impl App {
                 let f = &st.frame;
                 // 신호 줄: 데이터 칸에 "이름 = 값 단위", 나머지 칸은 비움
                 if let Some((name, value)) = sig {
+                    let resp_name = name.clone();
                     // ID 칸 비움, Name 칸에 신호 이름, … 데이터 칸에 값
                     row.col(|_| {});
                     row.col(|ui| {
@@ -1364,6 +1374,11 @@ impl App {
                     row.col(|ui| {
                         ui.label(RichText::new(value).color(sig_col));
                     });
+                    // 신호 줄을 누르면 그래프에 올리거나 뺀다
+                    if row.response().clicked() {
+                        let ch = names.get(&k.ch).cloned().unwrap_or_default();
+                        pin = Some(graph::SigKey { ch, ext: k.ext, id: k.id, sig: resp_name });
+                    }
                     return;
                 }
                 let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
@@ -1422,6 +1437,9 @@ impl App {
         });
         drop(lines);
         drop(r);
+        if let Some(k) = pin {
+            self.toggle_plot(k);
+        }
         if let Some(k) = toggle {
             if !self.expanded.remove(&k) {
                 self.expanded.insert(k);
@@ -1747,6 +1765,12 @@ impl eframe::App for App {
             self.send_selected();
         }
         self.sync_periodic();
+        // 그래프: 고른 신호 목록에 맞추고, 새로 들어온 프레임을 해석해 덧붙인다
+        if self.s.show_graph {
+            self.graph.sync_keys(&self.s.graph_keys);
+            let r = self.rec.lock();
+            self.graph.update(&r, &self.s.signals);
+        }
         // 디스크 기록: 1 초마다 내리고, 쓰다가 오류가 났으면 멈춘다.
         if self.last_flush.elapsed() >= Duration::from_secs(1) {
             self.last_flush = Instant::now();
@@ -1782,20 +1806,32 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(140.0)
                 .min_size(90.0)
-                .max_size((h * 0.25).max(90.0))
+                .max_size((h * if self.s.show_graph { 0.15 } else { 0.25 }).max(90.0))
                 .show(ui, |ui| self.log_panel(ui));
         }
         // 내용이 패널보다 길면 스크롤한다. 스크롤이 없으면 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려진다.
         egui::Panel::left("left").frame(frame).resizable(true).default_size(300.0).min_size(240.0).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("left_scroll").auto_shrink(false).show(ui, |ui| self.left_panel(ui));
         });
+        // 그래프를 켜면 송신 표를 줄여 트레이스 · 그래프에 자리를 준다 (트레이스가 25 % 밑으로 안 내려가게).
+        let g = self.s.show_graph;
         egui::Panel::bottom("tx")
             .frame(frame)
             .resizable(true)
-            .default_size(250.0)
-            .min_size(120.0)
-            .max_size((h * 0.35).max(120.0))
+            .default_size(if g { 160.0 } else { 250.0 })
+            .min_size(110.0)
+            .max_size((h * if g { 0.22 } else { 0.35 }).max(110.0))
             .show(ui, |ui| self.tx_list(ui));
+        // 그래프는 송신 표 위, 트레이스 바로 아래
+        if g {
+            egui::Panel::bottom("graph")
+                .frame(frame)
+                .resizable(true)
+                .default_size(320.0)
+                .min_size(120.0)
+                .max_size((h * 0.4).max(120.0))
+                .show(ui, |ui| self.graph_panel(ui));
+        }
         if self.s.show_signals {
             egui::Panel::right("signals")
                 .frame(frame)

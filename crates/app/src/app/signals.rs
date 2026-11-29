@@ -170,6 +170,7 @@ impl App {
                 .collect()
         };
         let mut edit = None;
+        let mut pin = None;
         egui::ScrollArea::vertical().id_salt("signals").auto_shrink(false).show(ui, |ui| {
             if latest.is_empty() {
                 theme::inset(ui, |ui| ui.weak(t.no_frames));
@@ -183,7 +184,25 @@ impl App {
                 }
                 theme::inset(ui, |ui| {
                     for v in m.decode(f.payload()) {
-                        ui.label(RichText::new(value_text(&v)).monospace());
+                        // 누르면 그래프에 올리거나 뺀다. 올린 신호는 그래프 색 ■
+                        let key =
+                            super::graph::SigKey { ch: ch.clone(), ext: m.ext, id: m.id, sig: v.signal.name.clone() };
+                        let slot = self.s.graph_keys.iter().position(|k| *k == key);
+                        let mark = match slot {
+                            Some(i) => RichText::new("■ ").color(theme::series(ui, i)),
+                            None => RichText::new("  "),
+                        };
+                        let r = ui
+                            .horizontal(|ui| {
+                                ui.label(mark);
+                                ui.label(RichText::new(value_text(&v)).monospace())
+                            })
+                            .inner
+                            .interact(egui::Sense::click())
+                            .on_hover_text(t.graph);
+                        if r.clicked() {
+                            pin = Some(key);
+                        }
                     }
                 });
                 ui.add_space(4.0);
@@ -191,6 +210,55 @@ impl App {
         });
         if let Some(f) = edit {
             self.edit_message_for(&f);
+        }
+        if let Some(k) = pin {
+            self.toggle_plot(k);
+        }
+    }
+
+    /// 그래프에 올리거나 뺀다 (그래프 창도 켠다).
+    pub(super) fn toggle_plot(&mut self, key: super::graph::SigKey) {
+        match self.s.graph_keys.iter().position(|k| *k == key) {
+            Some(i) => {
+                self.s.graph_keys.remove(i);
+            }
+            None => {
+                self.s.graph_keys.push(key);
+                self.s.show_graph = true;
+            }
+        }
+    }
+
+    /// 그래프 창: 구간 · 따라가기 · 모두 빼기, 그리고 띠들.
+    pub(super) fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
+        theme::section(ui, t.graph);
+        let paused = self.paused();
+        ui.horizontal(|ui| {
+            ui.label(theme::text(ui, t.graph_window.to_uppercase(), Tone::Dim));
+            for w in super::graph::WINDOWS {
+                let label = if w == 0.0 { t.all.to_string() } else { format!("{w:.0}s") };
+                ui.selectable_value(&mut self.s.graph_window, w, label);
+            }
+            theme::sep(ui);
+            if ui.add_enabled(!self.s.graph_keys.is_empty(), egui::Button::new(t.remove_all)).clicked() {
+                self.s.graph_keys.clear();
+            }
+            if paused {
+                ui.label(theme::text(ui, "PAUSED", Tone::Warn));
+            }
+            if self.graph.has_view() && ui.button(t.follow).clicked() {
+                self.graph.follow();
+            }
+            ui.label(theme::text(ui, "?", Tone::Dim)).on_hover_text(t.graph_tip);
+        });
+        if self.graph.is_empty() {
+            theme::inset(ui, |ui| ui.weak(t.graph_hint));
+            return;
+        }
+        let db = &self.s.signals;
+        if let Some(i) = self.graph.ui(ui, t, db, self.s.graph_window, paused) {
+            self.s.graph_keys.remove(i);
         }
     }
 

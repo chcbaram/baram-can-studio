@@ -32,6 +32,8 @@ pub struct Recorder {
     pub names: HashMap<ChId, String>,
     /// 디스크로 바로 기록 중이면.
     pub logger: Option<FileLogger>,
+    /// 기록을 지우거나 파일로 바꿀 때마다 올린다. 기록을 따라 만드는 것(그래프)이 처음부터 다시 만들 때를 안다.
+    pub generation: u64,
 }
 
 /// 받는 대로 파일에 쓴다 (기록 링 버퍼와 별개, 일시정지와 무관).
@@ -83,6 +85,7 @@ impl Recorder {
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.msgs.clear();
         self.stats.clear();
         for b in self.bus.values_mut() {
@@ -153,6 +156,7 @@ impl Shared {
             bus: HashMap::new(),
             names: HashMap::new(),
             logger: None,
+            generation: 0,
         };
         let epoch_unix_us = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
         Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now(), epoch_unix_us }
