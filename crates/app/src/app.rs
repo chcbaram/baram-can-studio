@@ -157,6 +157,8 @@ pub struct App {
     panel_top: HashMap<&'static str, egui::Rect>,
     /// 지금 사용자가 끄는 아래 패널.
     drag_panel: Option<&'static str>,
+    /// 이번 화면에 TRACE · 신호 창에서 마우스로 가리킨 것 (다음 화면 그래프가 강조한다).
+    hover_plot: Option<graph::Highlight>,
 }
 
 impl App {
@@ -212,6 +214,7 @@ impl App {
             panel_want: HashMap::new(),
             panel_top: HashMap::new(),
             drag_panel: None,
+            hover_plot: None,
         };
         app.scan();
         app.apply_shot_options();
@@ -1419,6 +1422,7 @@ impl App {
         heads.extend([t.h_type, t.h_len]);
         // 줄 오른쪽 클릭 → 송신 목록에 추가. 표를 다 그린 뒤(잠금을 푼 뒤) 더한다.
         let mut add: Option<(String, Frame)> = None;
+        let mut hover: Option<graph::Highlight> = None;
         let (z, data_w) = Self::table_sizes(ui, &r.stats);
         // 좁은 창에서 오른쪽 열(데이터)이 잘리지 않게 가로로 스크롤한다
         egui::ScrollArea::horizontal().id_salt("msgs_h").auto_shrink(false).show(ui, |ui| {
@@ -1489,6 +1493,15 @@ impl App {
                         });
                     }
                     let resp = row.response();
+                    // 가리키면 그래프에서 이 메시지의 신호 띠를 강조
+                    if resp.hovered() && msg.is_some() {
+                        hover = Some(graph::Highlight {
+                            ch: ch.clone(),
+                            ext: frame.id_type == IdType::Ext,
+                            id: frame.id,
+                            sig: None,
+                        });
+                    }
                     // 신호 정의가 있으면 마우스를 올렸을 때 해석한 값
                     if let Some(m) = msg {
                         resp.clone().on_hover_ui(|ui| {
@@ -1508,6 +1521,9 @@ impl App {
             });
         });
         drop(r);
+        if hover.is_some() {
+            self.hover_plot = hover;
+        }
         if let Some((ch, f)) = add {
             self.add_tx_from(ch, f);
         }
@@ -1548,6 +1564,7 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 
         let mut add: Option<(String, Frame)> = None;
+        let mut hover: Option<graph::Highlight> = None;
         let mut define: Option<Frame> = None;
         let mut toggle: Option<Key> = None;
         let mut pin: Option<graph::SigKey> = None;
@@ -1613,6 +1630,15 @@ impl App {
                         row.col(|ui| {
                             ui.label(RichText::new(value).color(sig_col));
                         });
+                        // 가리키면 그래프에서 이 신호 띠를 강조
+                        if row.response().hovered() {
+                            hover = Some(graph::Highlight {
+                                ch: names.get(&k.ch).cloned().unwrap_or_default(),
+                                ext: k.ext,
+                                id: k.id,
+                                sig: Some(name.clone()),
+                            });
+                        }
                         // 신호 줄을 누르면 그래프에 올리거나 뺀다
                         if row.response().clicked() {
                             let ch = names.get(&k.ch).cloned().unwrap_or_default();
@@ -1658,6 +1684,14 @@ impl App {
                         ui.label(job);
                     });
                     let resp = row.response();
+                    if resp.hovered() && msg.is_some() {
+                        hover = Some(graph::Highlight {
+                            ch: names.get(&k.ch).cloned().unwrap_or_default(),
+                            ext: k.ext,
+                            id: k.id,
+                            sig: None,
+                        });
+                    }
                     // 신호 정의가 있는 메시지는 줄을 누르면 펼치고 접는다
                     if msg.is_some() && resp.clicked() {
                         toggle = Some(**k);
@@ -1677,6 +1711,9 @@ impl App {
         });
         drop(lines);
         drop(r);
+        if hover.is_some() {
+            self.hover_plot = hover;
+        }
         if let Some(k) = pin {
             self.toggle_plot(k);
         }
@@ -2439,6 +2476,19 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
         self.signal_editor(&ui.ctx().clone());
+        // TRACE · 신호 창에서 가리킨 신호를 그래프가 다음 화면에 강조한다
+        let mut hl = self.hover_plot.take();
+        // 개발용 캡처: 가리킨 것처럼 (채널:ID:신호)
+        if let Some(h) = self.shot.as_ref().and_then(|s| s.hover.as_deref()) {
+            let mut p = h.split(':');
+            if let (Some(ch), Some(id)) = (p.next(), p.next().and_then(|i| u32::from_str_radix(i, 16).ok())) {
+                hl = Some(graph::Highlight { ch: ch.into(), ext: id > 0x7FF, id, sig: p.next().map(str::to_string) });
+            }
+        }
+        if self.graph.highlight != hl {
+            self.graph.highlight = hl;
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 끝날 때 디스크 기록을 닫는다 (ASC 끝 줄, 버퍼 내리기).

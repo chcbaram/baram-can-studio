@@ -21,6 +21,7 @@
 //! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc). 리플레이로 열린다 |
 //! | `BARAM_CAN_SCREENSHOT_SEEK` | 리플레이 커서를 둘 시각 (초) |
 //! | `BARAM_CAN_SCREENSHOT_TX` | 송신 목록을 예제 줄(MOTOR · FD 64 바이트)로 채우고 그 번호(1 부터) 줄의 편집 칸을 연다 |
+//! | `BARAM_CAN_SCREENSHOT_HOVER` | 마우스로 가리킨 것처럼 그래프 띠 강조: `채널:ID(16진):신호` (신호를 빼면 메시지 전체) |
 //! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
@@ -56,6 +57,7 @@ pub struct Shot {
     pub panels: Option<String>,
     pub seek: Option<f64>,
     pub tx: Option<usize>,
+    pub hover: Option<String>,
     pub font: Option<f32>,
     /// 프레임마다 CPU 시간 (s).
     cpu: Vec<f32>,
@@ -86,6 +88,7 @@ impl Shot {
             panels: var("BARAM_CAN_SCREENSHOT_PANELS"),
             seek: var("BARAM_CAN_SCREENSHOT_SEEK").and_then(|v| v.parse().ok()),
             tx: var("BARAM_CAN_SCREENSHOT_TX").and_then(|v| v.parse().ok()),
+            hover: var("BARAM_CAN_SCREENSHOT_HOVER"),
             font: var("BARAM_CAN_SCREENSHOT_FONT").and_then(|v| v.parse().ok()),
             cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),

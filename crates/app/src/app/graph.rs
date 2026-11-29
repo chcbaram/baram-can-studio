@@ -37,6 +37,21 @@ struct Series {
     auto: AutoRange,
 }
 
+/// TRACE · 신호 창에서 마우스로 가리키는 것. 그 신호(sig 가 없으면 그 메시지의 모든 신호) 띠를 강조한다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Highlight {
+    pub ch: String,
+    pub ext: bool,
+    pub id: u32,
+    pub sig: Option<String>,
+}
+
+impl Highlight {
+    fn matches(&self, k: &SigKey) -> bool {
+        k.ch == self.ch && k.ext == self.ext && k.id == self.id && self.sig.as_ref().is_none_or(|s| *s == k.sig)
+    }
+}
+
 /// 그래프 상태 (점은 저장하지 않는다. 고른 신호 목록은 설정에).
 pub struct Graph {
     series: Vec<Series>,
@@ -46,11 +61,13 @@ pub struct Graph {
     view: Option<(f64, f64)>,
     /// 마우스가 가리키는 시각 (세로 커서).
     hover_t: Option<f64>,
+    /// 다른 곳에서 가리키는 신호 (지난 화면). 그 띠의 제목 줄을 선택색으로, 선을 굵게.
+    pub highlight: Option<Highlight>,
 }
 
 impl Default for Graph {
     fn default() -> Self {
-        Self { series: Vec::new(), scanned: 0, generation: u64::MAX, view: None, hover_t: None }
+        Self { series: Vec::new(), scanned: 0, generation: u64::MAX, view: None, hover_t: None, highlight: None }
     }
 }
 
@@ -178,11 +195,20 @@ impl Graph {
                         (Some(g), Some(p)) => format!("{} {}", fmt_phys(g, p.1), g.unit),
                         _ => "-".into(),
                     };
-                    ui.label(egui::RichText::new(format!("■ {} {v}", s.key.sig)).color(theme::series(ui, i)));
-                    // 빼기 (한 줄 요약에서도)
-                    if ui.add(egui::Button::new("×").small().frame(false)).on_hover_text(t.remove_plot).clicked() {
-                        compact_remove = Some(i);
-                    }
+                    // 신호마다 같은 여백의 칸. 다른 곳에서 가리키면 칸 전체를 선택색으로 (글자 폭만 칠하면 들쭉날쭉했다)
+                    let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&s.key));
+                    let fill = if hl { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
+                    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let text = format!("■ {} {v}", s.key.sig);
+                            ui.label(egui::RichText::new(text).color(theme::series(ui, i)));
+                            // 빼기 (한 줄 요약에서도)
+                            let x = egui::Button::new("×").small().frame(false);
+                            if ui.add(x).on_hover_text(t.remove_plot).clicked() {
+                                compact_remove = Some(i);
+                            }
+                        });
+                    });
                 }
             });
             if !paused {
@@ -208,6 +234,7 @@ impl Graph {
                 Pos2::new(rect.left() + gutter, top),
                 Pos2::new(rect.right() - 4.0, (rect.bottom() - bottom_pad).max(top + 1.0)),
             );
+            let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&self.series[i].key));
             let s = &mut self.series[i];
             // 범례 줄: ■ 메시지.신호 (채널)  지금 값
             let sig = db.find(s.key.ext, s.key.id).and_then(|m| m.signals.iter().find(|g| g.name == s.key.sig));
@@ -219,8 +246,19 @@ impl Graph {
             let painter = ui.painter_at(rect);
             let font = egui::TextStyle::Body.resolve(ui.style());
             let small = egui::TextStyle::Small.resolve(ui.style());
-            let head = theme::tone(ui, Tone::Head);
             let dim = theme::tone(ui, Tone::Dim);
+            // 다른 곳(TRACE · 신호 창)에서 가리키는 신호: 제목 줄을 선택색으로
+            let head = if hl {
+                let sel = ui.visuals().selection;
+                painter.rect_filled(
+                    Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), top)),
+                    0.0,
+                    sel.bg_fill,
+                );
+                sel.stroke.color
+            } else {
+                theme::tone(ui, Tone::Head)
+            };
             painter.text(
                 rect.left_top() + Vec2::new(theme::TEXT_INSET, 0.0),
                 egui::Align2::LEFT_TOP,
@@ -288,7 +326,7 @@ impl Graph {
             let pts = decimate(&s.pts, x0, x1, plot.width().max(2.0) as usize);
             let line: Vec<Pos2> = pts.iter().map(|&(t, v)| Pos2::new(to_x(t), to_y(v))).collect();
             if line.len() >= 2 {
-                ui.painter_at(plot).add(egui::Shape::line(line, Stroke::new(1.5, color)));
+                ui.painter_at(plot).add(egui::Shape::line(line, Stroke::new(if hl { 2.5 } else { 1.5 }, color)));
             } else if let Some(p) = line.first() {
                 ui.painter_at(plot).circle_filled(*p, 2.0, color);
             }

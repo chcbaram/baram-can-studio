@@ -173,6 +173,7 @@ impl App {
         };
         let mut edit = None;
         let mut pin = None;
+        let mut hover = None;
         // 가로로도 스크롤: 긴 줄이 패널 폭을 밀어 창 밖으로 나가지 않게
         egui::ScrollArea::both().id_salt("signals").auto_shrink(false).show(ui, |ui| {
             if latest.is_empty() {
@@ -203,6 +204,14 @@ impl App {
                             .inner
                             .interact(egui::Sense::click())
                             .on_hover_text(t.graph);
+                        if r.hovered() {
+                            hover = Some(super::graph::Highlight {
+                                ch: key.ch.clone(),
+                                ext: key.ext,
+                                id: key.id,
+                                sig: Some(key.sig.clone()),
+                            });
+                        }
                         if r.clicked() {
                             pin = Some(key);
                         }
@@ -213,6 +222,9 @@ impl App {
         });
         if let Some(f) = edit {
             self.edit_message_for(&f);
+        }
+        if hover.is_some() {
+            self.hover_plot = hover;
         }
         if let Some(k) = pin {
             self.toggle_plot(k);
