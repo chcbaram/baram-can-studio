@@ -74,6 +74,8 @@ impl App {
         let (m, n) = (db.messages.len(), db.signal_count());
         self.s.signals.merge(db);
         self.editor.vals.clear();
+        // 불러온 것이 바로 보이게 신호 창을 켠다 (꺼져 있으면 로그 한 줄 말고는 아무 변화가 없었다)
+        self.s.show_signals = true;
         self.logln(Lvl::Ok, format!("signals: {m} messages, {n} signals from {from}"));
         if !bad.is_empty() {
             self.logln(Lvl::Warn, format!("signals: could not read lines {bad:?}"));
@@ -185,12 +187,12 @@ impl App {
                 }
                 theme::inset(ui, |ui| {
                     for v in m.decode(f.payload()) {
-                        // 누르면 그래프에 올리거나 뺀다. 올린 신호는 그래프 색 ■
+                        // 누르면 그래프에 올리거나 뺀다. 올린 신호는 그래프 색 ●
                         let key =
                             super::graph::SigKey { ch: ch.clone(), ext: m.ext, id: m.id, sig: v.signal.name.clone() };
                         let slot = self.s.graph_keys.iter().position(|k| *k == key);
                         let mark = match slot {
-                            Some(i) => RichText::new("■ ").color(theme::series(ui, i)),
+                            Some(i) => RichText::new("● ").color(theme::series(ui, i)),
                             None => RichText::new("  "),
                         };
                         let r = ui

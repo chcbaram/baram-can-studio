@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod ctl;
 mod dev;
 mod i18n;
 mod recorder;
@@ -10,6 +11,11 @@ mod settings;
 mod theme;
 
 fn main() -> eframe::Result {
+    // `baram-can-studio ctl ...`: 떠 있는 창을 다룬다 (창을 띄우지 않는다)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "ctl") {
+        std::process::exit(ctl::cli(&args[2..]));
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("baram-can-studio")

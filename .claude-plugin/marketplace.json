@@ -1,0 +1,14 @@
+{
+  "name": "baram-can",
+  "owner": { "name": "chcbaram" },
+  "metadata": {
+    "description": "Claude Code plugin for baram-can-studio, the CAN / CAN-FD bus analyzer"
+  },
+  "plugins": [
+    {
+      "name": "baram-can-studio",
+      "source": "./",
+      "description": "Read CAN traffic, send frames and decode signals through a running baram-can-studio window"
+    }
+  ]
+}

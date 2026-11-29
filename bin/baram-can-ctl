@@ -1,0 +1,11 @@
+#!/bin/sh
+# `baram-can-studio ctl` 과 같다. Claude Code 플러그인으로 설치하면 이 폴더가 PATH 에 들어간다.
+# PATH 의 baram-can-studio 를 먼저 쓰고, 없으면 이 저장소에서 빌드한 것을 쓴다.
+here=$(cd "$(dirname "$0")/.." && pwd)
+for b in baram-can-studio "$here/target/release/baram-can-studio" "$here/target/debug/baram-can-studio"; do
+  if command -v "$b" >/dev/null 2>&1; then
+    exec "$b" ctl "$@"
+  fi
+done
+echo "baram-can-ctl: baram-can-studio not found (install it, or build: cargo build --release -p baram-can-studio)" >&2
+exit 4

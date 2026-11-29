@@ -31,7 +31,9 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
 - **기록 파일**: 트레이스 저장 · 열기, 파일로 바로 기록 — CSV · candump 로그 · Vector ASC
 - **리플레이**: 연 기록 파일을 재생 (속도 · 반복). 진행바를 끌면 트레이스 · 신호 · 그래프가 그 시각의 모습으로 (←/→ 한 프레임씩)
 
-예정: 오류 상태(펌웨어 후), AI · 스크립트로 제어.
+- **외부 제어**: 떠 있는 창을 스크립트 · AI 도구가 다룬다 (`baram-can-studio ctl`, Claude Code 플러그인)
+
+예정: 오류 상태(펌웨어 후).
 자세한 계획은 [docs/00-handoff.md](docs/00-handoff.md).
 
 <details>
@@ -58,6 +60,27 @@ Linux 는 `libudev-dev` 가 필요하다.
 python3 tools/fake_fdcan.py                                    # 찍힌 pty 경로를 아래에
 BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio      # 여러 개면 쉼표로
 ```
+
+
+## Claude Code 와 함께 쓰기
+
+창을 띄워 둔 채로 Claude Code 가 트레이스를 읽고, 프레임을 보내 응답을 확인하고, 신호 값을 계산하고, 리플레이를 옮겨 가며 볼 수 있다.
+한 일은 화면에 그대로 보이고 상태 줄에 `CTL` 이 뜬다. 켜고 끄기는 **View > External control (ctl)**.
+
+```bash
+baram-can-studio ctl status
+baram-can-studio ctl send CAN1 7DF#02010D --reply 7E8      # OBD 차속 요청 → 응답
+baram-can-studio ctl read --last 20 --decode
+```
+
+이 저장소가 Claude Code 플러그인 마켓플레이스를 겸한다 (`skills/baram-can-studio`, `bin/baram-can-ctl`):
+
+```
+/plugin marketplace add chcbaram/baram-can-studio
+/plugin install baram-can-studio@baram-can
+```
+
+명령과 프로토콜: [docs/60-external-control.md](docs/60-external-control.md).
 
 ## 구성
 

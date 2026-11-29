@@ -1,0 +1,472 @@
+//! 외부 제어 요청 처리 (`crate::ctl` 이 받아 화면 스레드로 넘긴 것). 화면이 쓰는 기록 · 채널 · 신호 정의를
+//! 그대로 써서, 한 일이 사용자 화면에도 그대로 보인다.
+//!
+//! 프레임은 `{seq, t, ch, dir, id, ext, fd, brs, len, data, name?, signals?}` 로 준다. `id` 는 16진 글자,
+//! `t` 는 초, `data` 는 "01 02 …". `seq` 는 기록 순번 — 응답의 `mark` 와 같은 축이라 `read --since` 로 이어 읽는다.
+
+use baram_can_core::log::{Dir, Entry};
+use baram_can_core::signal::Db;
+use baram_can_core::txlist::parse_hex;
+use baram_can_core::{dbc, fmt};
+use baram_can_proto::can::{Bitrate, Frame, FrameFormat, IdType};
+use serde_json::{json, Map, Value};
+
+use super::{signals, App, ChState};
+use crate::backend::{ChId, Job, Lvl};
+use crate::ctl::err;
+
+type Res = Result<Value, (&'static str, String)>;
+
+fn bad(msg: impl Into<String>) -> (&'static str, String) {
+    ("bad_request", msg.into())
+}
+
+/// "7E8", "0x7E8", 2024 → (id, 확장으로 적었나). 문자열은 16진.
+fn parse_id(v: &Value) -> Option<u32> {
+    match v {
+        Value::String(s) => u32::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok(),
+        Value::Number(n) => n.as_u64().map(|n| n as u32),
+        _ => None,
+    }
+}
+
+fn dir_name(d: Dir) -> &'static str {
+    match d {
+        Dir::Rx => "rx",
+        Dir::Tx => "tx",
+    }
+}
+
+/// 해석한 신호 값: 이름표가 있으면 "1 RUN" 처럼 글자, 아니면 수.
+fn decoded(db: &Db, f: &Frame) -> Option<(String, Map<String, Value>)> {
+    let m = db.for_frame(f)?;
+    let mut out = Map::new();
+    for v in m.decode(f.payload()) {
+        let val = if v.label().is_some() { json!(signals::value_only(&v)) } else { json!(v.phys) };
+        out.insert(v.signal.name.clone(), val);
+    }
+    Some((m.name.clone(), out))
+}
+
+fn frame_json(f: &Frame, db: &Db, decode: bool) -> Value {
+    let mut o = json!({
+        "id": fmt::id(f).trim().to_string(),
+        "ext": f.id_type == IdType::Ext,
+        "fd": f.format.is_fd(),
+        "brs": f.format == FrameFormat::FdBrs,
+        "len": f.len,
+        "data": fmt::data_hex(f),
+    });
+    if let Some(m) = db.for_frame(f) {
+        o["name"] = json!(m.name);
+    }
+    if decode {
+        if let Some((_, sig)) = decoded(db, f) {
+            o["signals"] = Value::Object(sig);
+        }
+    }
+    o
+}
+
+impl App {
+    /// 매 화면: 들어온 외부 요청을 처리한다.
+    pub(super) fn ctl_poll(&mut self, ctx: &eframe::egui::Context) {
+        let Some(srv) = &self.ctl else { return };
+        let reqs: Vec<_> = srv.rx.try_iter().collect();
+        let active = srv.active();
+        for r in reqs {
+            let resp = self.ctl(&r.body);
+            let _ = r.reply.send(resp);
+        }
+        // 상태 줄의 CTL 이 3 초 뒤 꺼지도록
+        if active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// 상태 줄에 CTL 을 보일까.
+    pub(super) fn ctl_active(&self) -> bool {
+        self.ctl.as_ref().is_some_and(|s| s.active())
+    }
+
+    fn ctl(&mut self, req: &Value) -> Value {
+        let cmd = req["cmd"].as_str().unwrap_or("").to_string();
+        if !self.s.control {
+            return err("denied", "external control is off (View > External control)");
+        }
+        let r = match cmd.as_str() {
+            "status" => Ok(self.ctl_status()),
+            "send" => self.ctl_send(req),
+            "read" => self.ctl_read(req),
+            "ids" => Ok(self.ctl_ids(req["decode"].as_bool().unwrap_or(false))),
+            "signals" => self.ctl_signals(req),
+            "open" | "close" => self.ctl_bus(req, cmd == "open"),
+            "devices" => {
+                if req["scan"].as_bool().unwrap_or(false) {
+                    self.scan();
+                }
+                let list: Vec<Value> = self
+                    .targets
+                    .iter()
+                    .map(|t| json!({"port": t.name, "kind": t.kind.label(), "desc": t.desc, "added": self.is_added(&t.name)}))
+                    .collect();
+                Ok(json!({"devices": list}))
+            }
+            "add" => self.ctl_add(req),
+            "remove" => self.ctl_remove(req),
+            "pause" | "resume" => self.ctl_pause(cmd == "pause"),
+            "clear" => {
+                self.clear_trace();
+                Ok(json!({}))
+            }
+            "dbc" => self.ctl_dbc(req),
+            "save" => self.ctl_save(req),
+            "record" => self.ctl_record(req),
+            "replay" => self.ctl_replay(req),
+            _ => Err(bad(format!("unknown cmd '{cmd}'"))),
+        };
+        match r {
+            Ok(mut v) => {
+                if !v.is_object() {
+                    v = json!({});
+                }
+                v["ok"] = json!(true);
+                v["cmd"] = json!(cmd);
+                v
+            }
+            Err((code, msg)) => err(code, msg),
+        }
+    }
+
+    /// 채널 이름 → 번호 (붙은 채널, 대소문자 무시).
+    fn ctl_channel(&self, name: &str) -> Option<ChId> {
+        self.channels.iter().find(|c| c.cfg.alias.eq_ignore_ascii_case(name)).map(|c| c.id)
+    }
+
+    /// 기록의 채널 이름 → 번호 (리플레이 파일의 채널도).
+    fn ctl_rec_channel(&self, name: &str) -> Option<ChId> {
+        self.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(id, _)| *id)
+    }
+
+    fn ctl_status(&mut self) -> Value {
+        let now = self.rec.now_us();
+        let chans: Vec<Value> = self
+            .channels
+            .iter()
+            .map(|c| {
+                let (_, st, _) = c.status();
+                let load = self.rec.lock().bus.get_mut(&c.id).map(|b| b.meter.now(now));
+                let rate = |v: u8| Bitrate::ALL[(v as usize).min(7)].label();
+                json!({
+                    "name": c.cfg.alias, "port": c.cfg.port, "kind": c.target.kind.label(), "state": st,
+                    "nominal": rate(c.cfg.nominal), "fd": c.cfg.fd, "brs": c.cfg.brs,
+                    "data": if c.cfg.fd && c.cfg.brs { json!(rate(c.cfg.data)) } else { Value::Null },
+                    "mode": super::MODES[c.cfg.mode as usize % 3],
+                    "load_pct": load.map(|l| (l.0 * 10.0).round() / 10.0), "fps": load.map(|l| l.1.round()),
+                })
+            })
+            .collect();
+        let r = self.rec.lock();
+        let recording = r.logger.as_ref().map(|l| l.path.display().to_string());
+        let (rx, tx, mark, paused, kept) =
+            (r.msgs.rx_count(), r.msgs.tx_count(), r.msgs.next_seq(), r.paused, r.msgs.len());
+        drop(r);
+        let replay = self.replay.as_ref().map(|rp| {
+            json!({
+                "file": rp.path.display().to_string(), "frames": rp.len(),
+                "at": rp.cur_us as f64 / 1e6, "end": rp.end_us() as f64 / 1e6,
+                "playing": rp.playing, "speed": rp.speed, "loop": rp.looping,
+            })
+        });
+        json!({
+            "ok": true, "cmd": "status", "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"),
+            "control": self.s.control, "channels": chans,
+            "rx": rx, "tx": tx, "kept": kept, "mark": mark, "paused": paused,
+            "recording": recording, "replay": replay,
+            "dbc": {"messages": self.s.signals.messages.len(), "signals": self.s.signals.signal_count()},
+        })
+    }
+
+    fn ctl_send(&mut self, req: &Value) -> Res {
+        let ch = req["ch"].as_str().ok_or(bad("send needs ch"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        let c = self.ch(id).ok_or(("no_channel", ch.to_string()))?;
+        if c.state != ChState::Online || !c.can_open {
+            return Err(("not_open", format!("{ch} is not open (ctl open {ch})")));
+        }
+        let fid = parse_id(&req["id"]).ok_or(bad("bad id"))?;
+        let ext = req["ext"].as_bool().unwrap_or(fid > 0x7FF);
+        let (max, idt) = if ext { (0x1FFF_FFFF, IdType::Ext) } else { (0x7FF, IdType::Std) };
+        if fid > max {
+            return Err(bad(format!("id {fid:X} too big")));
+        }
+        let fd = req["fd"].as_bool().unwrap_or(false);
+        let format = match (fd, req["brs"].as_bool().unwrap_or(false)) {
+            (false, _) => FrameFormat::Classic,
+            (true, false) => FrameFormat::FdNoBrs,
+            (true, true) => FrameFormat::FdBrs,
+        };
+        let data = parse_hex(req["data"].as_str().unwrap_or("")).ok_or(bad("bad data hex"))?;
+        let f = Frame::new(fid, idt, format, &data).map_err(|e| bad(format!("frame: {e:?}")))?;
+        let mark = self.rec.lock().msgs.next_seq();
+        c.job(Job::CanSend(f, None));
+        let mut sent = frame_json(&f, &self.s.signals, false);
+        sent["ch"] = json!(c.cfg.alias);
+        sent["dir"] = json!("tx");
+        Ok(json!({"sent": sent, "mark": mark}))
+    }
+
+    fn ctl_read(&mut self, req: &Value) -> Res {
+        let want_id = match &req["id"] {
+            Value::Null => None,
+            v => Some(parse_id(v).ok_or(bad("bad id"))?),
+        };
+        let want_ch = match req["ch"].as_str() {
+            None => None,
+            Some(n) => Some(self.ctl_rec_channel(n).ok_or(("no_channel", format!("no channel '{n}'")))?),
+        };
+        let want_dir = match req["dir"].as_str() {
+            None => None,
+            Some("rx") => Some(Dir::Rx),
+            Some("tx") => Some(Dir::Tx),
+            Some(d) => return Err(bad(format!("dir is rx or tx, not '{d}'"))),
+        };
+        let decode = req["decode"].as_bool().unwrap_or(false);
+        let first = req["first"].as_bool().unwrap_or(false);
+        let limit = req["limit"].as_u64().unwrap_or(1000).min(100_000) as usize;
+        let rec = self.rec.clone();
+        let r = rec.lock();
+        let msgs = &r.msgs;
+        let mark = msgs.next_seq();
+        let ok = |e: &Entry| {
+            want_id.is_none_or(|i| e.frame.id == i)
+                && want_ch.is_none_or(|c| e.ch == c)
+                && want_dir.is_none_or(|d| e.dir == d)
+        };
+        let mut picked: Vec<&Entry> = Vec::new();
+        let mut truncated = false;
+        if req["since_now"].as_bool().unwrap_or(false) {
+            // 기다리기 시작: 지금 끝부터
+        } else if let Some(since) = req["since"].as_u64() {
+            truncated = since < msgs.first_seq();
+            for seq in since.max(msgs.first_seq())..mark {
+                if let Some(e) = msgs.get_seq(seq).filter(|e| ok(e)) {
+                    picked.push(e);
+                    if first || picked.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let last = req["last"].as_u64().unwrap_or(50).min(limit as u64) as usize;
+            picked = msgs.iter().rev().filter(|e| ok(e)).take(last).collect();
+            picked.reverse();
+        }
+        let db = &self.s.signals;
+        let frames: Vec<Value> = picked
+            .iter()
+            .map(|e| {
+                let mut o = frame_json(&e.frame, db, decode);
+                o["seq"] = json!(e.seq);
+                o["t"] = json!(e.t_us as f64 / 1e6);
+                o["ch"] = json!(self.names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)));
+                o["dir"] = json!(dir_name(e.dir));
+                o
+            })
+            .collect();
+        // 기다리는 쪽이 이어 묻는 자리: 첫 것만 찾았으면 그 다음부터
+        let next = if first { picked.first().map_or(mark, |e| e.seq + 1) } else { mark };
+        let mut out = json!({"frames": frames, "mark": next, "paused": r.paused});
+        if truncated {
+            out["truncated"] = json!(true);
+        }
+        Ok(out)
+    }
+
+    fn ctl_ids(&mut self, decode: bool) -> Value {
+        let r = self.rec.lock();
+        let db = &self.s.signals;
+        let ids: Vec<Value> = r
+            .stats
+            .iter()
+            .map(|(k, st)| {
+                let mut o = frame_json(&st.frame, db, decode);
+                o["ch"] = json!(self.names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)));
+                o["dir"] = json!(dir_name(k.dir));
+                o["count"] = json!(st.count);
+                o["cycle_ms"] = json!(st.cycle_us.map(|c| c as f64 / 1000.0));
+                o["last_t"] = json!(st.last_us as f64 / 1e6);
+                o
+            })
+            .collect();
+        json!({"ids": ids})
+    }
+
+    fn ctl_signals(&mut self, req: &Value) -> Res {
+        if self.s.signals.is_empty() {
+            return Err(("no_dbc", "no signal definitions (ctl dbc FILE)".into()));
+        }
+        let want_id = match &req["id"] {
+            Value::Null => None,
+            v => Some(parse_id(v).ok_or(bad("bad id"))?),
+        };
+        let want_ch = req["ch"].as_str().map(str::to_string);
+        let r = self.rec.lock();
+        let db = &self.s.signals;
+        let mut out = Vec::new();
+        for (k, st) in r.stats.iter() {
+            let ch = self.names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch));
+            if want_id.is_some_and(|i| i != k.id) || want_ch.as_ref().is_some_and(|c| !c.eq_ignore_ascii_case(&ch)) {
+                continue;
+            }
+            let Some(m) = db.for_frame(&st.frame) else { continue };
+            for v in m.decode(st.frame.payload()) {
+                out.push(json!({
+                    "ch": ch, "dir": dir_name(k.dir), "id": fmt::id(&st.frame).trim(), "message": m.name,
+                    "signal": v.signal.name, "value": v.phys, "raw": v.raw, "unit": v.signal.unit,
+                    "label": v.label(), "text": signals::value_only(&v), "t": st.last_us as f64 / 1e6,
+                }));
+            }
+        }
+        Ok(json!({"signals": out}))
+    }
+
+    fn ctl_bus(&mut self, req: &Value, open: bool) -> Res {
+        let ch = req["ch"].as_str().ok_or(bad("needs ch"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        let c = self.ch(id).ok_or(("no_channel", ch.to_string()))?;
+        if c.state != ChState::Online {
+            return Err(("not_connected", format!("{ch} is not connected")));
+        }
+        if c.can_open != open {
+            c.job(if open { Job::CanOpen(c.cfg.open_opt()) } else { Job::CanClose });
+        }
+        self.logln(Lvl::Info, format!("ctl: {} {ch}", if open { "open" } else { "close" }));
+        // 열고 닫기는 장치가 답해야 끝난다: status 로 확인
+        Ok(json!({"ch": ch, "requested": if open { "open" } else { "close" }}))
+    }
+
+    fn ctl_pause(&mut self, pause: bool) -> Res {
+        if self.replay.is_some() {
+            return Err(("replay", "a replay is open: use replay play / stop".into()));
+        }
+        if self.paused() != pause {
+            self.toggle_pause();
+        }
+        Ok(json!({"paused": pause}))
+    }
+
+    fn ctl_dbc(&mut self, req: &Value) -> Res {
+        let path = req["path"].as_str().ok_or(bad("dbc needs path"))?;
+        let text = std::fs::read_to_string(path).map_err(|e| ("io", format!("{path}: {e}")))?;
+        let (_, bad_lines) = dbc::parse(&text);
+        if req["replace"].as_bool().unwrap_or(false) {
+            self.s.signals = Db::default();
+        }
+        self.merge_dbc(&text, path);
+        Ok(json!({
+            "messages": self.s.signals.messages.len(), "signals": self.s.signals.signal_count(),
+            "unreadable_lines": bad_lines,
+        }))
+    }
+
+    /// 장치 붙이기: 포트 이름(대소문자 무시, 정확히 같거나 하나만 들어 있으면). 연결은 바로 끝나지 않는다.
+    fn ctl_add(&mut self, req: &Value) -> Res {
+        let want = req["port"].as_str().ok_or(bad("add needs port"))?.to_lowercase();
+        let exact: Vec<_> = self.targets.iter().filter(|t| t.name.to_lowercase() == want).cloned().collect();
+        let cands = if exact.is_empty() {
+            self.targets.iter().filter(|t| t.name.to_lowercase().contains(&want)).cloned().collect()
+        } else {
+            exact
+        };
+        let t = match cands.as_slice() {
+            [t] => t.clone(),
+            [] => return Err(("no_device", format!("no device '{want}' (ctl devices)"))),
+            _ => return Err(("ambiguous", format!("several devices match '{want}' (ctl devices)"))),
+        };
+        if self.is_added(&t.name) {
+            return Err(("busy", format!("{} is already added", t.name)));
+        }
+        let before: Vec<ChId> = self.channels.iter().map(|c| c.id).collect();
+        self.add_channel(t);
+        let c = self.channels.iter().find(|c| !before.contains(&c.id)).ok_or(("internal", "not added".to_string()))?;
+        Ok(json!({"ch": c.cfg.alias, "port": c.cfg.port}))
+    }
+
+    fn ctl_remove(&mut self, req: &Value) -> Res {
+        let ch = req["ch"].as_str().ok_or(bad("remove needs ch"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        self.remove_channel(id);
+        Ok(json!({"removed": ch}))
+    }
+
+    fn ctl_save(&mut self, req: &Value) -> Res {
+        let path = req["path"].as_str().ok_or(bad("save needs path"))?;
+        let (p, n) = self.save_trace_to(path.into()).map_err(|e| ("io", e))?;
+        Ok(json!({"path": p.display().to_string(), "frames": n}))
+    }
+
+    fn ctl_record(&mut self, req: &Value) -> Res {
+        let recording = self.rec.lock().logger.is_some();
+        if req["stop"].as_bool().unwrap_or(false) {
+            if recording {
+                self.toggle_recording();
+            }
+            return Ok(json!({"recording": false}));
+        }
+        let path = req["path"].as_str().ok_or(bad("record needs path or stop"))?;
+        if recording {
+            return Err(("busy", "already recording (record stop first)".into()));
+        }
+        let p = self.start_recording(path.into()).map_err(|e| ("io", e))?;
+        Ok(json!({"recording": p.display().to_string()}))
+    }
+
+    fn ctl_replay(&mut self, req: &Value) -> Res {
+        if let Some(p) = req["open"].as_str() {
+            self.open_log_path(std::path::Path::new(p));
+            if self.replay.is_none() {
+                return Err(("io", format!("could not open {p} (see the log panel)")));
+            }
+        }
+        if req["close"].as_bool().unwrap_or(false) {
+            self.close_replay();
+            return Ok(json!({"replay": Value::Null}));
+        }
+        let rec = self.rec.clone();
+        let rp = self.replay.as_mut().ok_or(("no_replay", "no replay open (replay open FILE)".to_string()))?;
+        if let Some(s) = req["speed"].as_f64() {
+            rp.set_speed(s.clamp(0.01, 100.0));
+        }
+        if let Some(sec) = req["seek"].as_f64() {
+            rp.seek(&mut rec.lock(), (sec.max(0.0) * 1e6) as u64);
+        }
+        if let Some(play) = req["play"].as_bool() {
+            rp.play(play);
+        }
+        let mark = rec.lock().msgs.next_seq();
+        Ok(json!({
+            "file": rp.path.display().to_string(), "at": rp.cur_us as f64 / 1e6, "end": rp.end_us() as f64 / 1e6,
+            "playing": rp.playing, "speed": rp.speed, "frames": rp.len(), "mark": mark,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids() {
+        assert_eq!(parse_id(&json!("7E8")), Some(0x7E8));
+        assert_eq!(parse_id(&json!("0x18DAF110")), Some(0x18DA_F110));
+        assert_eq!(parse_id(&json!(256)), Some(256));
+        assert_eq!(parse_id(&json!("zz")), None);
+        let f = Frame::new(0x123, IdType::Std, FrameFormat::FdBrs, &[1, 2, 3]).unwrap();
+        let j = frame_json(&f, &Db::default(), true);
+        assert_eq!(
+            (j["id"].as_str(), j["fd"].as_bool(), j["brs"].as_bool(), j["data"].as_str()),
+            (Some("123"), Some(true), Some(true), Some("01 02 03"))
+        );
+    }
+}

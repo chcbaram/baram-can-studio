@@ -30,6 +30,7 @@ use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+mod ctl_api;
 pub mod graph;
 mod replay_ui;
 mod signals;
@@ -144,6 +145,12 @@ pub struct App {
     show_about: bool,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
     shot: Option<dev::Shot>,
+    /// 외부 제어 서버 (`baram-can-studio ctl`). 캡처 모드에서는 열지 않는다.
+    ctl: Option<crate::ctl::Server>,
+    /// 아래 패널들의 지난 화면 높이 (다른 패널의 최대를 셈할 때).
+    panel_h: HashMap<&'static str, f32>,
+    /// 지난 화면의 아래 패널 자리 높이 (창 크기가 바뀐 것을 알아채려고).
+    prev_avail_h: f32,
 }
 
 impl App {
@@ -193,9 +200,18 @@ impl App {
             theme_applied: (String::new(), 0.0),
             show_about: false,
             shot,
+            ctl: None,
+            panel_h: HashMap::new(),
+            prev_avail_h: 0.0,
         };
         app.scan();
         app.apply_shot_options();
+        if app.shot.is_none() {
+            match crate::ctl::start(cc.egui_ctx.clone()) {
+                Ok(s) => app.ctl = Some(s),
+                Err(e) => app.logln(Lvl::Warn, format!("external control unavailable: {e}")),
+            }
+        }
         app
     }
 
@@ -375,12 +391,17 @@ impl App {
     /// 지금 기록을 파일로 (CSV · candump · ASC). 잠금은 복사하는 동안만.
     fn save_trace(&mut self) {
         let Some(path) = Self::log_dialog().set_file_name("trace.log").save_file() else { return };
+        let _ = self.save_trace_to(path);
+    }
+
+    /// 기록을 파일로. 형식은 확장자로 (없으면 candump). (경로, 프레임 수)
+    fn save_trace_to(&mut self, path: std::path::PathBuf) -> Result<(std::path::PathBuf, usize), String> {
         let (path, fmt) = Self::format_for(path, Format::Candump);
         let rows: Vec<(u64, ChId, Dir, Frame)> =
             self.rec.lock().msgs.iter().map(|e| (e.t_us, e.ch, e.dir, e.frame)).collect();
         let Some(t0) = rows.first().map(|r| r.0) else {
             self.logln(Lvl::Warn, "save trace: nothing to save");
-            return;
+            return Err("nothing to save".into());
         };
         let mut w = LogWriter::new(fmt, t0, self.rec.unix_us(t0));
         let names = &self.names;
@@ -395,8 +416,14 @@ impl App {
             f.flush()
         };
         match write() {
-            Ok(()) => self.logln(Lvl::Ok, format!("saved {} frames to {}", rows.len(), path.display())),
-            Err(e) => self.logln(Lvl::Err, format!("save {}: {e}", path.display())),
+            Ok(()) => {
+                self.logln(Lvl::Ok, format!("saved {} frames to {}", rows.len(), path.display()));
+                Ok((path, rows.len()))
+            }
+            Err(e) => {
+                self.logln(Lvl::Err, format!("save {}: {e}", path.display()));
+                Err(e.to_string())
+            }
         }
     }
 
@@ -456,10 +483,21 @@ impl App {
             return;
         }
         let Some(path) = Self::log_dialog().set_file_name("record.log").save_file() else { return };
+        let _ = self.start_recording(path);
+    }
+
+    /// 파일로 바로 기록 시작. 형식은 확장자로 (없으면 candump).
+    fn start_recording(&mut self, path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
         let (path, fmt) = Self::format_for(path, Format::Candump);
         match self.rec.start_logging(&path, fmt) {
-            Ok(()) => self.logln(Lvl::Step, format!("recording to {}", path.display())),
-            Err(e) => self.logln(Lvl::Err, format!("record {}: {e}", path.display())),
+            Ok(()) => {
+                self.logln(Lvl::Step, format!("recording to {}", path.display()));
+                Ok(path)
+            }
+            Err(e) => {
+                self.logln(Lvl::Err, format!("record {}: {e}", path.display()));
+                Err(e)
+            }
         }
     }
 
@@ -1004,7 +1042,9 @@ impl App {
                     }
                 });
                 theme::menu_sep(ui);
+                m.check(ui, &mut self.s.show_tx, t.tx_panel);
                 m.check(ui, &mut self.s.show_log, t.log_panel);
+                m.check(ui, &mut self.s.control, t.ext_control).on_hover_text(t.ext_control_tip);
                 // 언어 이름은 그 언어로 쓴다 (지금 언어를 못 읽어도 찾을 수 있게).
                 m.sub(ui, t.language, true, |ui, m| {
                     for (code, label) in i18n::LANGS {
@@ -1353,6 +1393,8 @@ impl App {
         let (z, data_w) = Self::table_sizes(ui, &r.stats);
         // 좁은 창에서 오른쪽 열(데이터)이 잘리지 않게 가로로 스크롤한다
         egui::ScrollArea::horizontal().id_salt("msgs_h").auto_shrink(false).show(ui, |ui| {
+            // 칸 글자를 고를 수 없게: 고를 수 있으면 글자가 마우스를 가져가 줄 강조(가리킨 줄)가 꺼진다
+            ui.style_mut().interaction.selectable_labels = false;
             let mut tb = TableBuilder::new(ui)
                 .id_salt("msgs")
                 .striped(true)
@@ -1468,6 +1510,7 @@ impl App {
         let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
         let sig_col = theme::tone(ui, Tone::Ok);
+        let graph_keys = &self.s.graph_keys;
         let hot = theme::tone(ui, Tone::Warn);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let now = self.now_us();
@@ -1482,6 +1525,8 @@ impl App {
         let mut heads = vec!["ID"];
         let (z, data_w) = Self::table_sizes(ui, &r.stats);
         egui::ScrollArea::horizontal().id_salt("by_id_h").auto_shrink(false).show(ui, |ui| {
+            // 칸 글자를 고를 수 없게: 고를 수 있으면 글자가 마우스를 가져가 줄 강조(가리킨 줄)가 꺼진다
+            ui.style_mut().interaction.selectable_labels = false;
             let mut tb = TableBuilder::new(ui)
                 .id_salt("by_id")
                 .striped(true)
@@ -1522,6 +1567,15 @@ impl App {
                         row.col(|_| {});
                         row.col(|ui| {
                             ui.add_space(theme::TEXT_INSET);
+                            // 그래프에 올린 신호는 그 띠의 색 ● (신호 창과 같은 표시)
+                            let ch = names.get(&k.ch).map_or("", String::as_str);
+                            let slot = graph_keys
+                                .iter()
+                                .position(|g| g.ch == ch && g.ext == k.ext && g.id == k.id && g.sig == *name);
+                            match slot {
+                                Some(i) => ui.label(RichText::new("●").color(theme::series(ui, i))),
+                                None => ui.label(RichText::new(" ")),
+                            };
                             ui.label(RichText::new(name).color(sig_col));
                         });
                         for _ in 0..heads.len() - 3 {
@@ -1831,6 +1885,11 @@ impl App {
                 theme::sep(ui);
                 theme::dot(ui, true, Tone::Err);
                 ui.label(theme::text(ui, format!("REC {n}"), Tone::Err)).on_hover_text(path);
+            }
+            // 외부 제어(ctl)가 최근 3 초 안에 썼으면
+            if self.ctl_active() {
+                theme::sep(ui);
+                ui.label(theme::text(ui, "CTL", Tone::Info)).on_hover_text(t.ext_control_tip);
             }
             let periodic = self.tx_rt.iter().filter(|r| r.on).count();
             if periodic > 0 {
@@ -2181,6 +2240,7 @@ impl eframe::App for App {
             self.send_selected();
         }
         self.replay_logic(ctx);
+        self.ctl_poll(ctx);
         self.sync_periodic();
         // 그래프: 고른 신호 목록에 맞추고, 새로 들어온 프레임을 해석해 덧붙인다
         if self.s.show_graph {
@@ -2224,46 +2284,80 @@ impl eframe::App for App {
         // 트레이스가 사라졌다). 패널의 최소 크기는 지킨다 (`sized`).
         // 크기는 14 px 글자 기준이라 글자 크기에 맞춰 늘린다 (큰 글자에서 최소가 내용보다 작으면 넘친다)
         let z = theme::zoom(ui);
-        let (center_min_w, center_min_h) = (320.0 * z, 220.0 * z);
-        let budget_h = (ui.available_height() - center_min_h).max(0.0);
+        let (log, g, sig, ids, tx) =
+            (self.s.show_log, self.s.show_graph, self.s.show_signals, self.show_ids, self.s.show_tx);
+
+        // ── 높이 (아래 패널: 로그 · 송신 · 그래프, 가운데 트레이스)
+        // 최소는 제목만 보이는 높이: 끝까지 줄이면 제목만 남는다 (내용은 스크롤 영역 안이라 넘치지 않는다).
+        // 최대는 창 높이에서 다른 패널들의 지금 높이와 트레이스 제목 자리를 뺀 것: 하나를 끝까지 밀면 트레이스가
+        // 제목만 남고, 모두 밀어도 합이 창을 넘지 않는다. 지금 높이는 지난 화면에 그린 것 (`panel_h`).
+        let title_h = ui.text_style_height(&egui::TextStyle::Body) + 12.0 + 18.0;
+        let avail_h = ui.available_height();
+        // 처음 크기: 창 높이의 비율 (처음 화면은 트레이스가 넓게)
+        let first = |frac: f32| (avail_h * frac).max(title_h);
+        let shown: [(&str, bool, f32); 3] =
+            [("log", log, first(0.16)), ("tx", tx, first(if g { 0.24 } else { 0.3 })), ("graph", g, first(0.26))];
+        let now_h = |name: &str, d: f32| self.panel_h.get(name).copied().unwrap_or(d);
+        let room = (avail_h - title_h).max(0.0);
+        let total: f32 = shown.iter().filter(|(_, on, _)| *on).map(|(n, _, d)| now_h(n, *d)).sum();
+        // 창 높이가 바뀌었으면 아래 패널들도 같은 비율로 (트레이스도 같이 줄어든다).
+        // 안 그러면 창을 줄일 때 패널들이 그대로 남아 트레이스만 제목까지 눌렸다.
+        let resized = (self.prev_avail_h > 0.0 && (avail_h - self.prev_avail_h).abs() > 0.5)
+            .then(|| (avail_h / self.prev_avail_h).min(1.0));
+        let max_of = |name: &str| {
+            let (_, _, d) = shown.iter().find(|(n, _, _)| *n == name).copied().unwrap_or(("", false, 0.0));
+            if let Some(k) = resized.filter(|k| *k < 1.0) {
+                (now_h(name, d) * k).max(title_h)
+            } else if total > room && total > 0.0 {
+                // 넘친다 (창이 줄었다 등): 모두 같은 비율로 줄인다. 다음 화면에서 합이 자리와 같아져 멈춘다
+                (now_h(name, d) * room / total).max(title_h)
+            } else {
+                // 하나를 끝까지 밀 수 있게: 다른 패널들의 지금 높이만 뺀다
+                let others: f32 =
+                    shown.iter().filter(|(n, on, _)| *on && *n != name).map(|(n, _, d)| now_h(n, *d)).sum();
+                (room - others).max(title_h)
+            }
+        };
+        let (max_log, max_tx, max_graph) = (max_of("log"), max_of("tx"), max_of("graph"));
+        let default_h = |name: &str| shown.iter().find(|(n, _, _)| *n == name).map_or(title_h, |s| s.2);
+
+        // ── 폭 (옆 패널: 왼쪽 · 신호 창 · ID 목록). 최소는 내용이 필요한 폭, 창이 모자라면 같은 비율로 줄인다.
+        let center_min_w = 320.0 * z;
         let budget_w = (ui.available_width() - center_min_w).max(0.0);
-        let (log, g, sig, ids) = (self.s.show_log, self.s.show_graph, self.s.show_signals, self.show_ids);
-        // 최소 크기 (14 px 글자 기준 × 배율). 창이 모자라면(작은 창 · 큰 글자) 모두 같은 비율로 줄인다.
-        // 패널 내용은 스크롤 영역에 넣어 두었으므로 최소보다 작아져도 넘쳐 그려지지 않고 스크롤된다.
-        let (min_log, min_tx, min_graph) = (96.0 * z, 140.0 * z, 104.0 * z);
         let (min_left, min_sig, min_ids) = (220.0 * z, 180.0 * z, 130.0 * z);
-        let need_h = if log { min_log } else { 0.0 } + min_tx + if g { min_graph } else { 0.0 };
         let need_w = min_left + if sig { min_sig } else { 0.0 } + if ids { min_ids } else { 0.0 };
-        let fit_h = (budget_h / need_h).min(1.0);
         let fit_w = (budget_w / need_w).min(1.0);
-        // 최대 = 자기 최소 + 최소들을 빼고 남는 자리의 몫. 그래서 모두 끝까지 끌어도 합이 예산을 넘지 않는다
-        // (예전엔 몫이 최소보다 작으면 최소를 최대로 써서, 작은 창에서 트레이스가 몇 줄만 남았다).
-        // 남는 자리 몫: 아래는 로그 1 · 송신 2 · 그래프 3, 옆은 왼쪽 4 · 신호 창 3 · ID 목록 2.
-        let hsum = (log as u8 + 2 + if g { 3 } else { 0 }) as f32;
+        // 최대 = 자기 최소 + 남는 자리의 몫 (왼쪽 4 · 신호 창 3 · ID 목록 2)
         let wsum = (4 + if sig { 3 } else { 0 } + if ids { 2 } else { 0 }) as f32;
-        let (extra_h, extra_w) = ((budget_h - need_h).max(0.0), (budget_w - need_w).max(0.0));
-        let h_max = |min: f32, weight: f32| min * fit_h + extra_h * weight / hsum;
+        let extra_w = (budget_w - need_w).max(0.0);
         let w_max = |min: f32, weight: f32| min * fit_w + extra_w * weight / wsum;
+
         // 패널 내용이 패널보다 크면 패널이 내용에 맞춰 커지며 다른 패널을 밀거나 덮는다. 그래서 늘 스크롤 영역 안에.
+        // 최소 스크롤 높이를 0 으로: 기본(64)이면 제목만 남기도록 줄였을 때 스크롤 영역이 패널을 밀어낸다.
         fn body(ui: &mut egui::Ui, id: &str, f: impl FnOnce(&mut egui::Ui)) {
-            egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, f);
+            egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).min_scrolled_height(0.0).show(ui, f);
         }
+        let mut heights: Vec<(&'static str, f32)> = Vec::new();
 
         if log {
-            let p = egui::Panel::bottom("log").frame(frame).default_size(120.0 * z);
-            self.sized(p, min_log * fit_h, h_max(min_log, 1.0))
-                .show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            let p = egui::Panel::bottom("log").frame(frame).default_size(default_h("log"));
+            let r = self.sized(p, title_h, max_log).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            heights.push(("log", r.response.rect.height()));
         }
         let p = egui::Panel::left("left").frame(frame).default_size(300.0 * z);
         self.sized(p, min_left * fit_w, w_max(min_left, 4.0))
             .show(ui, |ui| body(ui, "left_scroll", |ui| self.left_panel(ui)));
-        let p = egui::Panel::bottom("tx").frame(frame).default_size(if g { 170.0 * z } else { 230.0 * z });
-        self.sized(p, min_tx * fit_h, h_max(min_tx, 2.0)).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+        // 송신 패널은 끌 수 있다 (View > Transmit panel): 받기만 볼 때 트레이스를 넓게
+        if tx {
+            let p = egui::Panel::bottom("tx").frame(frame).default_size(default_h("tx"));
+            let r = self.sized(p, title_h, max_tx).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+            heights.push(("tx", r.response.rect.height()));
+        }
         // 그래프는 송신 표 위, 트레이스 바로 아래. 작으면 한 줄 요약으로 줄어든다.
         if g {
-            let p = egui::Panel::bottom("graph").frame(frame).default_size(300.0 * z);
-            self.sized(p, min_graph * fit_h, h_max(min_graph, 3.0))
-                .show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
+            let p = egui::Panel::bottom("graph").frame(frame).default_size(default_h("graph"));
+            let r = self.sized(p, title_h, max_graph).show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
+            heights.push(("graph", r.response.rect.height()));
         }
         if sig {
             let p = egui::Panel::right("signals").frame(frame).default_size(280.0 * z);
@@ -2274,6 +2368,14 @@ impl eframe::App for App {
             let p = egui::Panel::right("ids").frame(frame).default_size(170.0 * z);
             self.sized(p, min_ids * fit_w, w_max(min_ids, 2.0))
                 .show(ui, |ui| body(ui, "ids_body", |ui| self.id_panel(ui)));
+        }
+        self.prev_avail_h = avail_h;
+        // 다음 화면의 최대 계산용. 바뀌었으면 한 번 더 그린다 (끄는 동안 다른 패널의 최대가 따라오게)
+        for (n, h) in heights {
+            if self.panel_h.get(n).is_none_or(|old| (old - h).abs() > 0.5) {
+                self.panel_h.insert(n, h);
+                ui.ctx().request_repaint();
+            }
         }
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));

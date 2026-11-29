@@ -31,6 +31,8 @@ pub struct Settings {
     /// 보드 timestamp 열 (Frame.timestamp, 지금 펌웨어는 ms 아래 16비트).
     pub show_hw_ts: bool,
     pub show_log: bool,
+    /// 송신 패널 보이기.
+    pub show_tx: bool,
     pub tx_lines: Vec<TxLine>,
     /// 신호 정의 (DBC 에서 불러온 것 + 편집기로 고친 것).
     pub signals: Db,
@@ -41,6 +43,8 @@ pub struct Settings {
     pub show_graph: bool,
     /// 그래프 시간 구간 (초, 0 이면 전부).
     pub graph_window: f64,
+    /// 외부 제어(`baram-can-studio ctl`) 허용.
+    pub control: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +61,7 @@ impl Default for Settings {
             by_id: false,
             show_hw_ts: false,
             show_log: true,
+            show_tx: true,
             tx_lines: vec![TxLine::default()],
             signals: Db::default(),
             show_signals: false,
@@ -64,6 +69,7 @@ impl Default for Settings {
             // 그래프는 신호를 처음 올릴 때 켜진다 (처음 화면은 단순하게)
             show_graph: false,
             graph_window: 10.0,
+            control: true,
         }
     }
 }
