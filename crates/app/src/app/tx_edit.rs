@@ -21,6 +21,8 @@ pub(super) struct TxEdit {
     pub text: Option<(usize, usize)>,
     /// 바이트 칸을 그 위치로 스크롤한 마지막 `text` (같은 곳이면 다시 스크롤하지 않는다: 손으로 스크롤할 수 있게).
     scrolled: Option<(usize, usize)>,
+    /// 송신 표 데이터 열의 글자가 밀린 양 (지난 화면 것). 머리의 오프셋 눈금을 맞춘다.
+    pub ruler: f32,
     /// 개발용 캡처: 바이트 칸에서 이 바이트를 가리키는 것처럼 (마우스 · 포커스를 흉내 낼 수 없어서).
     pub pin: Option<(usize, usize)>,
 }

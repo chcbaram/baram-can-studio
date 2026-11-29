@@ -1725,6 +1725,7 @@ impl App {
             "",
         ];
         let mut text_cursor = None;
+        let mut ruler_shift = None;
         let grid_mark = self.tx_edit.grid_mark();
         egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             let mut tb = TableBuilder::new(ui)
@@ -1740,9 +1741,17 @@ impl App {
             for w in [84.0, 36.0, 64.0, 32.0, 32.0] {
                 tb = tb.column(Column::exact(w * z));
             }
+            let ruler = self.tx_edit.ruler;
             tb.header(row_h, |mut h| {
-                for name in heads {
-                    h.col(|ui| theme::head(ui, name));
+                for (c, name) in heads.into_iter().enumerate() {
+                    h.col(|ui| {
+                        theme::head(ui, name);
+                        // 데이터 열: 8 바이트마다 오프셋 (오른쪽 바이트 칸의 줄 번호와 같은 16진). "00 11 22" 처럼
+                        // 바이트 사이에 빈칸 하나인 글자 위치에 맞춘다. 글자 칸이 스크롤돼 있으면 그만큼 민다.
+                        if c == 8 {
+                            data_ruler(ui, ruler);
+                        }
+                    });
                 }
             })
             .body(|mut body| {
@@ -1755,6 +1764,7 @@ impl App {
                             editing: cur == Some(i),
                             cursor: &mut text_cursor,
                             mark: grid_mark.filter(|(l, _)| *l == i).map(|(_, k)| k),
+                            shift: &mut ruler_shift,
                         };
                         if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
                             act = Some((a, i));
@@ -1763,6 +1773,11 @@ impl App {
                 }
             });
         });
+        let shift = ruler_shift.unwrap_or(0.0);
+        if (self.tx_edit.ruler - shift).abs() > 0.5 {
+            self.tx_edit.ruler = shift;
+            ui.ctx().request_repaint();
+        }
         if self.tx_edit.text != text_cursor {
             self.tx_edit.text = text_cursor;
             ui.ctx().request_repaint();
@@ -1919,6 +1934,26 @@ enum TxAct {
     Focus,
 }
 
+/// 송신 표 데이터 열 머리의 오프셋 눈금 (8 바이트마다 `08 10 18 …`). `shift` 는 글자가 밀린 양.
+/// 글자 칸 안쪽 여백(4)과 바이트당 세 글자("00 ")로 위치를 셈한다.
+fn data_ruler(ui: &mut egui::Ui, shift: f32) {
+    let cell = ui.max_rect();
+    let label_end = ui.min_rect().right();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let cw = ui.painter().layout_no_wrap("0".into(), font.clone(), egui::Color32::WHITE).size().x;
+    let col = theme::tone(ui, Tone::Dim);
+    let y = cell.center().y;
+    let p = ui.painter().with_clip_rect(cell);
+    for k in (8..64).step_by(8) {
+        let x = cell.left() + 4.0 + (k * 3) as f32 * cw - shift;
+        // 머리 글자와 겹치거나 열 밖이면 그리지 않는다
+        if x < label_end + cw || x + 2.0 * cw > cell.right() {
+            continue;
+        }
+        p.text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, format!("{k:02X}"), font.clone(), col);
+    }
+}
+
 /// 송신 줄을 그릴 때 필요한 바깥 상태.
 struct RowState<'a> {
     /// 채널 이름들 (채널 고르기).
@@ -1931,6 +1966,8 @@ struct RowState<'a> {
     cursor: &'a mut Option<(usize, usize)>,
     /// 오른쪽 바이트 칸에서 고치는(가리키는) 바이트. 데이터 글자 칸에 그 자리를 표시한다.
     mark: Option<usize>,
+    /// 데이터 글자가 왼쪽으로 밀린 양 (머리의 오프셋 눈금을 맞춘다). 치는 중이거나 가리키는 줄만 채운다.
+    shift: &'a mut Option<f32>,
 }
 
 fn tx_row(
@@ -1941,7 +1978,7 @@ fn tx_row(
     rt: &mut TxRt,
     st: RowState<'_>,
 ) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing, cursor, mark } = st;
+    let RowState { aliases, ch_open, editing, cursor, mark, shift } = st;
     let mut act = None;
     row.col(|ui| {
         if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
@@ -2022,6 +2059,7 @@ fn tx_row(
             let x1 = galley.pos_from_cursor(egui::text::CCursor::new(ci + 2)).min.x;
             // 그 바이트가 칸 오른쪽에 걸리게 밀되, 글자 끝을 넘지는 않게
             let off = (x1 + 8.0 - inner.width()).max(0.0).min((galley.size().x - inner.width()).max(0.0));
+            *shift = Some(off);
             let top = egui::pos2(inner.min.x - off, inner.center().y - galley.size().y / 2.0);
             let clip = p.with_clip_rect(inner.expand(2.0));
             clip.galley(top, galley.clone(), col);
@@ -2046,6 +2084,9 @@ fn tx_row(
         }
         let out = te.id(te_id).desired_width(w).show(ui);
         let r = out.response;
+        if r.has_focus() {
+            *shift = Some((out.text_clip_rect.left() - out.galley_pos.x).max(0.0));
+        }
         // 커서가 몇 번째 바이트에 있나: 커서 앞 16진 글자 수 / 2 (공백 있든 없든)
         if r.has_focus() {
             if let Some(c) = out.cursor_range {
