@@ -15,6 +15,8 @@ use crate::theme::{self, Tone};
 #[derive(Default)]
 pub(super) struct TxEdit {
     cell: Option<(usize, usize, String)>,
+    /// 마우스를 올린 칸 (줄, 바이트). 지난 화면 것 (번호 표시는 칸보다 먼저 그린다).
+    hover: Option<(usize, usize)>,
 }
 
 fn cell_id(line: usize, k: usize) -> egui::Id {
@@ -32,6 +34,14 @@ impl super::App {
             ui.label(theme::text(ui, (t.tx_edit_title)(i + 1), Tone::Head));
             let id = format!("{} · {} B", l.id_hex.trim().to_uppercase(), l.len());
             ui.label(theme::text(ui, id, Tone::Dim));
+            // 지금 고치는(없으면 마우스를 올린) 바이트의 번호 (16진 · 10진).
+            // 칸이 스크롤돼 오프셋 줄 · 열 번호가 안 보여도 알 수 있게 위에 둔다
+            let editing = self.tx_edit.cell.as_ref().filter(|(line, _, _)| *line == i).map(|(_, k, _)| *k);
+            let hover = self.tx_edit.hover.filter(|(line, _)| *line == i).map(|(_, k)| k);
+            if let Some(k) = editing.or(hover) {
+                theme::sep(ui);
+                ui.label(theme::text(ui, format!("[0x{k:02X}] {k}"), Tone::Warn));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = ui.small_button("x").clicked();
             });
@@ -62,6 +72,7 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let cw = ui.painter().layout_no_wrap("00".into(), font, egui::Color32::WHITE).size().x;
     let mut next_focus = None;
+    st.hover = None;
     let cell_w = cw + 10.0;
     egui::Grid::new(("tx_bytes", line)).spacing([4.0, 4.0]).min_col_width(0.0).show(ui, |ui| {
         // 열 번호 (+0 ~ +7): 줄 앞 오프셋과 더하면 바이트 번호
@@ -88,6 +99,9 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
                     .char_limit(2)
                     .hint_text(format!("{b:02X}"));
                 let resp = ui.add_sized([cell_w, ui.spacing().interact_size.y], te);
+                if resp.hovered() {
+                    st.hover = Some((line, k));
+                }
                 if resp.gained_focus() {
                     st.cell = Some((line, k, String::new()));
                     continue;
