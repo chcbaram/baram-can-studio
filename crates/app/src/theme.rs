@@ -314,3 +314,31 @@ pub fn sep(ui: &mut egui::Ui) {
 pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
     ui.label(text(ui, if on { "●" } else { "○" }, t));
 }
+
+/// 메뉴 항목 글자. 모든 항목 앞에 두 칸(표시 칸)을 둬서, 체크 표시가 있는 줄과 없는 줄의 글자가 맞는다.
+/// egui 체크 상자 · 라디오 버튼을 메뉴에 그대로 넣으면 상자가 왼쪽으로 튀어나와 줄이 어긋난다.
+pub fn menu_label(label: &str) -> String {
+    format!("  {label}")
+}
+
+fn marked(on: bool, label: &str) -> String {
+    format!("{} {label}", if on { "√" } else { " " })
+}
+
+/// 켜고 끄는 메뉴 항목. 켜져 있으면 `√`.
+pub fn menu_check(ui: &mut egui::Ui, v: &mut bool, label: &str) -> egui::Response {
+    let r = ui.button(marked(*v, label));
+    if r.clicked() {
+        *v = !*v;
+    }
+    r
+}
+
+/// 여럿 중 하나를 고르는 메뉴 항목. 골라져 있으면 `√`.
+pub fn menu_radio<T: PartialEq>(ui: &mut egui::Ui, cur: &mut T, val: T, label: &str) -> egui::Response {
+    let r = ui.button(marked(*cur == val, label));
+    if r.clicked() {
+        *cur = val;
+    }
+    r
+}

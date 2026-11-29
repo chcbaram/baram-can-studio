@@ -12,7 +12,9 @@ pub const KEY: &str = "baram-can-studio";
 pub struct Settings {
     pub theme: String,
     pub font_px: f32,
-    pub only_fdcan: bool,
+    /// 장치 목록에 모든 USB 시리얼 포트를 보여 준다 (끄면 알려진 장치만: stm32g4-fdcan VID/PID).
+    /// VID/PID 가 다른 보드나 USB-시리얼 변환기를 시험할 때 켠다.
+    pub show_all_ports: bool,
     /// 장치 목록에서 마지막으로 고른 포트.
     pub last_port: String,
     /// 채널 설정. 장치 경로(`port`)로 찾는다. 한 번 붙였던 장치는 다시 붙일 때 이름 · 설정을 되살린다.
@@ -29,7 +31,7 @@ impl Default for Settings {
         Self {
             theme: "dark".into(),
             font_px: 14.0,
-            only_fdcan: true,
+            show_all_ports: false,
             last_port: String::new(),
             channels: Vec::new(),
             rx_max: 10_000,

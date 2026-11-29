@@ -69,8 +69,9 @@ pub struct Target {
 pub type ChId = u8;
 
 /// 모든 백엔드의 장치 목록.
-pub fn scan(only_fdcan: bool) -> Vec<Target> {
-    let mut v = fdcan::scan(only_fdcan);
+/// `all_ports` 면 VID/PID 가 달라도 모든 USB 시리얼 포트를 fdcan 후보로 넣는다.
+pub fn scan(all_ports: bool) -> Vec<Target> {
+    let mut v = fdcan::scan(all_ports);
     // 시험용: USB 가 아닌 포트(pty, 가상 시리얼)를 fdcan 으로 붙인다. 쉼표로 여러 개.
     // 예) BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013
     if let Ok(ports) = std::env::var("BARAM_CAN_PORT") {
@@ -78,10 +79,9 @@ pub fn scan(only_fdcan: bool) -> Vec<Target> {
             v.push(Target { kind: Kind::Fdcan, name: p.into(), desc: "BARAM_CAN_PORT".into() });
         }
     }
-    if !only_fdcan {
-        v.extend(slcan::scan());
-        v.extend(socketcan::scan());
-    }
+    // slcan · SocketCAN 은 자기 방식으로 장치를 알아보므로 늘 찾는다.
+    v.extend(slcan::scan());
+    v.extend(socketcan::scan());
     v
 }
 

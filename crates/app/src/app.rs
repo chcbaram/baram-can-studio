@@ -176,7 +176,7 @@ impl App {
     }
 
     fn scan(&mut self) {
-        self.targets = backend::scan(self.s.only_fdcan);
+        self.targets = backend::scan(self.s.show_all_ports);
         self.sel_target = self
             .targets
             .iter()
@@ -360,52 +360,59 @@ impl App {
     // ── 화면 조각 ─────────────────────────────────────────────
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        use theme::{menu_check, menu_label as l, menu_radio};
         let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
         egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("Clear messages").clicked() {
+                if ui.button(l("Clear messages")).clicked() {
                     self.msgs.clear();
                 }
-                if ui.button("Clear log").clicked() {
+                if ui.button(l("Clear log")).clicked() {
                     self.log.clear();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button(l("Quit")).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
             ui.menu_button("Channel", |ui| {
-                let scan = egui::Button::new("Scan devices").shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
+                let scan = egui::Button::new(l("Scan devices")).shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
                 if ui.add(scan).clicked() {
                     self.scan();
                 }
-                ui.checkbox(&mut self.s.only_fdcan, "FDCAN only");
-                if ui.add_enabled(self.target_addable(), egui::Button::new("Add selected device")).clicked() {
+                let all = self.s.show_all_ports;
+                menu_check(ui, &mut self.s.show_all_ports, "Show all serial ports")
+                    .on_hover_text("List every USB serial port, not only stm32g4-fdcan boards (VID 0483 / PID 5740)");
+                if self.s.show_all_ports != all {
+                    self.scan();
+                }
+                if ui.add_enabled(self.target_addable(), egui::Button::new(l("Add selected device"))).clicked() {
                     self.add_selected();
                 }
                 ui.separator();
-                self.channel_actions(ui);
+                self.channel_actions(ui, true);
                 ui.separator();
-                let send = egui::Button::new("Send selected lines").shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
+                let send =
+                    egui::Button::new(l("Send selected lines")).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
                 if ui.add_enabled(self.any_open(), send).clicked() {
                     self.send_selected(true);
                 }
             });
             ui.menu_button("View", |ui| {
                 for p in theme::ALL {
-                    ui.radio_value(&mut self.s.theme, p.name.to_string(), p.label);
+                    menu_radio(ui, &mut self.s.theme, p.name.to_string(), p.label);
                 }
-                ui.menu_button("Font size", |ui| {
+                ui.menu_button(l("Font size"), |ui| {
                     for px in theme::FONT_SIZES {
-                        ui.radio_value(&mut self.s.font_px, px, format!("{px} px"));
+                        menu_radio(ui, &mut self.s.font_px, px, &format!("{px} px"));
                     }
                 });
                 ui.separator();
-                ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
-                ui.checkbox(&mut self.s.show_log, "Log panel");
+                menu_check(ui, &mut self.s.auto_scroll, "Auto scroll");
+                menu_check(ui, &mut self.s.show_log, "Log panel");
             });
             ui.menu_button("Help", |ui| {
-                if ui.button("About").clicked() {
+                if ui.button(l("About")).clicked() {
                     self.show_about = true;
                 }
             });
@@ -413,25 +420,27 @@ impl App {
     }
 
     /// 고른 채널에 대한 버튼: 다시 연결 · 연결 끊기 · 지우기 · LED. 메뉴와 왼쪽 패널이 같이 쓴다.
-    fn channel_actions(&mut self, ui: &mut egui::Ui) {
+    /// `in_menu` 이면 메뉴 항목처럼 앞에 표시 칸을 둔다.
+    fn channel_actions(&mut self, ui: &mut egui::Ui, in_menu: bool) {
+        let l = |s: &str| if in_menu { theme::menu_label(s) } else { s.to_string() };
         let Some((id, state, led)) = self.sel().map(|c| (c.id, c.state, c.caps.led)) else {
-            ui.add_enabled(false, egui::Button::new("Remove"));
+            ui.add_enabled(false, egui::Button::new(l("Remove")));
             return;
         };
         let online = state == ChState::Online;
         if state == ChState::Offline {
-            if ui.button("Reconnect").clicked() {
+            if ui.button(l("Reconnect")).clicked() {
                 self.reconnect(id);
             }
-        } else if ui.add_enabled(online, egui::Button::new("Disconnect")).clicked() {
+        } else if ui.add_enabled(online, egui::Button::new(l("Disconnect"))).clicked() {
             if let Some(c) = self.ch(id) {
                 c.job(Job::Disconnect);
             }
         }
-        if ui.button("Remove").clicked() {
+        if ui.button(l("Remove")).clicked() {
             self.remove_channel(id);
         }
-        if online && led && ui.button("Blink LED").clicked() {
+        if online && led && ui.button(l("Blink LED")).clicked() {
             if let Some(c) = self.ch(id) {
                 c.job(Job::Led);
             }
@@ -460,7 +469,6 @@ impl App {
             if ui.button("Scan").clicked() {
                 self.scan();
             }
-            ui.checkbox(&mut self.s.only_fdcan, "FDCAN only");
             if ui.add_enabled(self.target_addable(), egui::Button::new("Add")).clicked() {
                 self.add_selected();
             }
@@ -489,7 +497,7 @@ impl App {
         if pick.is_some() {
             self.sel_ch = pick;
         }
-        ui.horizontal(|ui| self.channel_actions(ui));
+        ui.horizontal(|ui| self.channel_actions(ui, false));
 
         let Some(id) = self.sel_ch.filter(|id| self.ch(*id).is_some()) else { return };
         if self.alias_edit.0 != id {

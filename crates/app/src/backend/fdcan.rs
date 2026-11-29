@@ -21,8 +21,8 @@ pub const PID: u16 = 0x5740;
 const RX_BUF: usize = 4096;
 const TIMEOUT: Duration = Duration::from_millis(500);
 
-/// `only_fdcan` 이 꺼져 있으면 USB 시리얼 전부를 fdcan 후보로 보여 준다 (원본 동작).
-pub fn scan(only_fdcan: bool) -> Vec<Target> {
+/// `all_ports` 면 VID/PID 가 달라도 USB 시리얼 전부를 fdcan 후보로 보여 준다 (원본의 "모든 포트" 동작).
+pub fn scan(all_ports: bool) -> Vec<Target> {
     let mut out = Vec::new();
     let Ok(ports) = serialport::available_ports() else { return out };
     for p in ports {
@@ -32,7 +32,7 @@ pub fn scan(only_fdcan: bool) -> Vec<Target> {
             continue;
         }
         let is_fdcan = u.vid == VID && u.pid == PID;
-        if only_fdcan && !is_fdcan {
+        if !all_ports && !is_fdcan {
             continue;
         }
         let desc = format!(
