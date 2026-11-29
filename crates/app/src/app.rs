@@ -151,6 +151,12 @@ pub struct App {
     panel_h: HashMap<&'static str, f32>,
     /// 지난 화면의 아래 패널 자리 높이 (창 크기가 바뀐 것을 알아채려고).
     prev_avail_h: f32,
+    /// 아래 패널마다 사용자가 끌어서 정한 높이 (밀렸다가 자리가 생기면 여기로 돌아온다).
+    panel_want: HashMap<&'static str, f32>,
+    /// 아래 패널의 지난 화면 자리 (끄는 손잡이를 찾으려고).
+    panel_top: HashMap<&'static str, egui::Rect>,
+    /// 지금 사용자가 끄는 아래 패널.
+    drag_panel: Option<&'static str>,
 }
 
 impl App {
@@ -203,6 +209,9 @@ impl App {
             ctl: None,
             panel_h: HashMap::new(),
             prev_avail_h: 0.0,
+            panel_want: HashMap::new(),
+            panel_top: HashMap::new(),
+            drag_panel: None,
         };
         app.scan();
         app.apply_shot_options();
@@ -358,6 +367,26 @@ impl App {
             Some("max") => p.exact_size(max),
             _ => p,
         }
+    }
+
+    /// 아래 패널이 다른 패널에 밀려(또는 창이 줄어) 사용자가 정한 높이보다 작으면, 자리가 생기는 대로 그 높이로
+    /// 되돌린다 (송신 창을 올렸다 내리면 그래프가 다시 커진다). 지금 끄는 패널은 건드리지 않는다.
+    fn restore(&self, p: egui::Panel, name: &'static str, max: f32) -> egui::Panel {
+        if self.shot.as_ref().is_some_and(|s| s.panels.is_some()) || self.drag_panel == Some(name) {
+            return p;
+        }
+        match (self.panel_want.get(name), self.panel_h.get(name)) {
+            (Some(&want), Some(&now)) if now < want.min(max) - 0.5 => p.exact_size(want.min(max)),
+            _ => p,
+        }
+    }
+
+    /// 그린 아래 패널: 자리(끄는 손잡이 찾기용)와, 사용자가 끄는 중이면 그 높이를 원하는 높이로.
+    fn note_panel(&mut self, name: &'static str, rect: egui::Rect) {
+        if self.drag_panel == Some(name) || !self.panel_want.contains_key(name) {
+            self.panel_want.insert(name, rect.height());
+        }
+        self.panel_top.insert(name, rect);
     }
 
     /// 채널 이름표 (화면 · 기록 파일 둘 다).
@@ -2301,9 +2330,9 @@ impl eframe::App for App {
         let room = (avail_h - title_h).max(0.0);
         // 창 높이가 바뀌었으면 아래 패널들도 같은 비율로 (트레이스도 같이 줄어든다).
         // 안 그러면 창을 줄일 때 패널들이 그대로 남아 트레이스만 제목까지 눌렸다.
-        let shrink = (self.prev_avail_h > 0.0 && (avail_h - self.prev_avail_h).abs() > 0.5)
-            .then(|| avail_h / self.prev_avail_h)
-            .filter(|k| *k < 1.0);
+        let ratio =
+            (self.prev_avail_h > 0.0 && (avail_h - self.prev_avail_h).abs() > 0.5).then(|| avail_h / self.prev_avail_h);
+        let shrink = ratio.filter(|k| *k < 1.0);
         let resize_cap = |name: &str| {
             let d = shown.iter().find(|(n, _, _)| *n == name).map_or(title_h, |s| s.2);
             shrink.map(|k| (now_h(name, d) * k).max(title_h))
@@ -2336,12 +2365,34 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).min_scrolled_height(0.0).show(ui, f);
         }
         let mut heights: Vec<(&'static str, f32)> = Vec::new();
+        // 창 높이가 바뀌면 원하는 높이도 같은 비율로 (안 그러면 창을 줄인 뒤 예전 높이로 되돌아가 트레이스를 눌렀다)
+        if let Some(k) = ratio {
+            for w in self.panel_want.values_mut() {
+                *w = (*w * k).max(title_h);
+            }
+        }
+        // 어느 패널을 끄는 중인가: 누른 자리가 그 패널 위쪽 경계(크기 손잡이) 근처면
+        let (pressed, down, pos) =
+            ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
+        if pressed {
+            self.drag_panel = pos.and_then(|p| {
+                self.panel_top
+                    .iter()
+                    .find(|(_, r)| (p.y - r.top()).abs() < 6.0 && p.x >= r.left() && p.x <= r.right())
+                    .map(|(n, _)| *n)
+            });
+        }
+        if !down {
+            self.drag_panel = None;
+        }
 
         if log {
             let p = egui::Panel::bottom("log").frame(frame).default_size(default_h("log"));
             let max = cap(used, tx as usize + g as usize, rc_log);
-            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            let p = self.restore(self.sized(p, title_h, max), "log", max);
+            let r = p.show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
             used += r.response.rect.height();
+            self.note_panel("log", r.response.rect);
             heights.push(("log", r.response.rect.height()));
         }
         let p = egui::Panel::left("left").frame(frame).default_size(300.0 * z);
@@ -2351,15 +2402,19 @@ impl eframe::App for App {
         if tx {
             let p = egui::Panel::bottom("tx").frame(frame).default_size(default_h("tx"));
             let max = cap(used, g as usize, rc_tx);
-            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+            let p = self.restore(self.sized(p, title_h, max), "tx", max);
+            let r = p.show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
             used += r.response.rect.height();
+            self.note_panel("tx", r.response.rect);
             heights.push(("tx", r.response.rect.height()));
         }
         // 그래프는 송신 표 위, 트레이스 바로 아래. 작으면 한 줄 요약으로 줄어든다.
         if g {
             let p = egui::Panel::bottom("graph").frame(frame).default_size(default_h("graph"));
             let max = cap(used, 0, rc_graph);
-            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
+            let p = self.restore(self.sized(p, title_h, max), "graph", max);
+            let r = p.show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
+            self.note_panel("graph", r.response.rect);
             heights.push(("graph", r.response.rect.height()));
         }
         if sig {
