@@ -159,6 +159,8 @@ pub struct App {
     panel_top: HashMap<&'static str, egui::Rect>,
     /// 지금 사용자가 끄는 아래 패널.
     drag_panel: Option<&'static str>,
+    /// 지금 끌기에 밀려 줄어든 아래 패널들.
+    pushed: Vec<&'static str>,
     /// 이번 화면에 TRACE · 신호 창에서 마우스로 가리킨 것 (다음 화면 그래프가 강조한다).
     hover_plot: Option<graph::Highlight>,
     /// 그래프 제목 줄을 눌러 TRACE · 신호 창에서 강조 중인 신호.
@@ -221,6 +223,7 @@ impl App {
             panel_want: HashMap::new(),
             panel_top: HashMap::new(),
             drag_panel: None,
+            pushed: Vec::new(),
             hover_plot: None,
             focus_plot: None,
             focus_scroll: false,
@@ -2474,12 +2477,42 @@ impl eframe::App for App {
             });
         }
         if !down {
-            self.drag_panel = None;
+            // 끌기가 끝났다: 밀려 줄어든 패널은 그 높이를 새로 원하는 높이로 (되돌아가 다시 커지지 않게)
+            if self.drag_panel.take().is_some() {
+                for n in std::mem::take(&mut self.pushed) {
+                    if let Some(&h) = self.panel_h.get(n) {
+                        self.panel_want.insert(n, h);
+                    }
+                }
+            }
         }
+        // 끄는 패널을 아래로 내려 제목만 남은 뒤에도 더 내리면, 그 아래 패널들을 밀어 줄인다
+        // (그래프를 내리면 송신이, 그다음 로그가 줄어든다). 아래 패널 j 의 최대 = j 의 바닥 - 마우스 높이
+        // - (끄는 패널부터 j 바로 위까지 패널들의 제목 높이). 마우스가 다시 올라가면 기억한 높이로 돌아온다.
+        let order: Vec<&'static str> =
+            [("log", log), ("tx", tx), ("graph", g)].into_iter().filter(|(_, on)| *on).map(|(n, _)| n).collect();
+        let mut push_cap: HashMap<&'static str, f32> = HashMap::new();
+        if let (Some(d), Some(p)) = (self.drag_panel, pos) {
+            if let Some(i) = order.iter().position(|n| *n == d) {
+                for (j, name) in order.iter().enumerate().take(i) {
+                    if let Some(r) = self.panel_top.get(name) {
+                        let c = r.bottom() - p.y - title_h * (i - j) as f32;
+                        push_cap.insert(name, c.max(title_h));
+                    }
+                }
+            }
+        }
+        let pushed = |name: &str, max: f32| push_cap.get(name).map_or(max, |c| max.min(*c));
+        // 이번 끌기에서 밀려 원하는 높이보다 작아진 패널 (끌기가 끝나면 그 높이를 기억한다)
+        self.pushed = push_cap
+            .iter()
+            .filter(|(n, c)| self.panel_want.get(*n).is_some_and(|w| **c < *w - 0.5))
+            .map(|(n, _)| *n)
+            .collect();
 
         if log {
             let p = egui::Panel::bottom("log").frame(frame).default_size(default_h("log"));
-            let max = cap(used, tx as usize + g as usize, rc_log);
+            let max = pushed("log", cap(used, tx as usize + g as usize, rc_log));
             let p = self.restore(self.sized(p, title_h, max), "log", max);
             let r = p.show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
             used += r.response.rect.height();
@@ -2492,7 +2525,7 @@ impl eframe::App for App {
         // 송신 패널은 끌 수 있다 (View > Transmit panel): 받기만 볼 때 트레이스를 넓게
         if tx {
             let p = egui::Panel::bottom("tx").frame(frame).default_size(default_h("tx"));
-            let max = cap(used, g as usize, rc_tx);
+            let max = pushed("tx", cap(used, g as usize, rc_tx));
             let p = self.restore(self.sized(p, title_h, max), "tx", max);
             let r = p.show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
             used += r.response.rect.height();
