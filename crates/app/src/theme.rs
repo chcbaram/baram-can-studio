@@ -18,8 +18,6 @@ use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, St
 pub struct Palette {
     /// 설정에 저장하는 이름.
     pub name: &'static str,
-    /// 메뉴에 보이는 이름.
-    pub label: &'static str,
     /// egui 기본값(Visuals::dark / light)을 고를 때 쓴다.
     pub dark: bool,
     /// 가운데(기록 표) 바탕.
@@ -57,7 +55,6 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
 /// 짙은 회색 바탕. 본문 글자 대비 약 10.4 : 1 (예전 검정 바탕은 12.6 : 1), 흐린 글자 4.5 : 1.
 pub const DARK: Palette = Palette {
     name: "dark",
-    label: "Dark",
     dark: true,
     bg: c(30, 30, 30),
     panel_bg: c(24, 24, 24),
@@ -82,7 +79,6 @@ pub const DARK: Palette = Palette {
 /// 종이색 바탕. 순백을 피하고 선은 흐리게. 본문 글자 대비 약 10.7 : 1, 흐린 글자 4.8 : 1.
 pub const LIGHT: Palette = Palette {
     name: "light",
-    label: "Light",
     dark: false,
     bg: c(248, 248, 246),
     panel_bg: c(238, 238, 234),

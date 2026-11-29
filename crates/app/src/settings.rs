@@ -10,6 +10,8 @@ pub const KEY: &str = "baram-can-studio";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// 화면 언어 코드 (`i18n::LANGS`: en · ko).
+    pub lang: String,
     pub theme: String,
     pub font_px: f32,
     /// 장치 목록에 모든 USB 시리얼 포트를 보여 준다 (끄면 알려진 장치만: stm32g4-fdcan VID/PID).
@@ -35,6 +37,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            lang: "en".into(),
             theme: "dark".into(),
             font_px: 14.0,
             show_all_ports: false,

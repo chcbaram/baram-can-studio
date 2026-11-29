@@ -10,7 +10,8 @@
 //! | 변수 | 뜻 |
 //! |---|---|
 //! | `BARAM_CAN_SCREENSHOT` | 저장할 PNG 경로. 이것이 있어야 캡처 모드 |
-//! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 이름 (File · Channel · View · Help) |
+//! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 (File · Channel · Trace · View · Help), `About` 이면 정보 창 |
+//! | `BARAM_CAN_SCREENSHOT_LANG` | 화면 언어 (en · ko). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_THEME` | 테마 (dark · light). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_SIZE` | 창 크기 `가로x세로` (기본 1200x760) |
 //! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다. 숫자면 그 줄 수만큼 (예: 1000000) |
@@ -38,6 +39,7 @@ pub struct Shot {
     path: String,
     pub menu: Option<String>,
     pub theme: Option<String>,
+    pub lang: Option<String>,
     /// 가짜 기록 줄 수 (0 이면 안 넣음).
     pub demo: usize,
     pub find: Option<String>,
@@ -58,6 +60,7 @@ impl Shot {
             path,
             menu: var("BARAM_CAN_SCREENSHOT_MENU"),
             theme: var("BARAM_CAN_SCREENSHOT_THEME"),
+            lang: var("BARAM_CAN_SCREENSHOT_LANG"),
             demo: match var("BARAM_CAN_SCREENSHOT_DEMO").as_deref() {
                 None | Some("0") => 0,
                 Some(v) => v.parse().unwrap_or(1).max(1),

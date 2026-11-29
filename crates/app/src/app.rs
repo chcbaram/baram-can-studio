@@ -27,6 +27,7 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 use crate::dev;
+use crate::i18n::{self, Tr};
 use crate::recorder::Shared;
 use crate::settings::{ChCfg, Settings, KEY};
 use crate::theme::{self, Tone};
@@ -171,6 +172,10 @@ impl App {
         if let Some(f) = &shot.find {
             self.find = f.clone();
         }
+        if let Some(l) = &shot.lang {
+            self.s.lang = l.clone();
+        }
+        self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
         if demo > 0 {
@@ -181,6 +186,11 @@ impl App {
                 r.record(t, ch, dir, f);
             }
         }
+    }
+
+    /// 지금 언어의 화면 문구.
+    fn t(&self) -> &'static Tr {
+        i18n::tr(&self.s.lang)
     }
 
     fn now_ms(&self) -> u64 {
@@ -426,66 +436,66 @@ impl App {
     // ── 화면 조각 ─────────────────────────────────────────────
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
         let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
         let want = self.shot.as_ref().and_then(|s| s.menu.clone());
         let force = |name: &str| want.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(name));
         egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
             // 두 번째 인자: 그 메뉴에 체크 · 라디오 항목이 있으면 true (모든 줄 앞에 표시 칸).
-            theme::menu_top(ui, "File", false, force("File"), |ui, m| {
-                if ui.button(m.item("Clear log")).clicked() {
+            theme::menu_top(ui, t.m_file, false, force("File"), |ui, m| {
+                if ui.button(m.item(t.clear_log)).clicked() {
                     self.log.clear();
                 }
                 theme::menu_sep(ui);
-                if ui.button(m.item("Quit")).clicked() {
+                if ui.button(m.item(t.quit)).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            theme::menu_top(ui, "Channel", false, force("Channel"), |ui, m| {
-                let scan = egui::Button::new(m.item("Scan devices")).shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
+            theme::menu_top(ui, t.m_channel, false, force("Channel"), |ui, m| {
+                let scan = egui::Button::new(m.item(t.scan_devices)).shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
                 if ui.add(scan).clicked() {
                     self.scan();
                 }
                 // 장치 목록을 어떻게 거를지. 바꾸면 바로 다시 읽는다.
                 let all = self.s.show_all_ports;
-                m.sub(ui, "Device list", true, |ui, m| {
-                    m.radio(ui, &mut self.s.show_all_ports, false, "Supported only")
-                        .on_hover_text("stm32g4-fdcan boards (USB 0483:5740)");
-                    m.radio(ui, &mut self.s.show_all_ports, true, "All serial ports")
-                        .on_hover_text("Every USB serial port, e.g. a board with another VID/PID");
+                m.sub(ui, t.device_list, true, |ui, m| {
+                    m.radio(ui, &mut self.s.show_all_ports, false, t.supported_only)
+                        .on_hover_text(t.supported_only_tip);
+                    m.radio(ui, &mut self.s.show_all_ports, true, t.all_ports).on_hover_text(t.all_ports_tip);
                 });
                 if self.s.show_all_ports != all {
                     self.scan();
                 }
-                if ui.add_enabled(self.target_addable(), egui::Button::new(m.item("Add selected device"))).clicked() {
+                if ui.add_enabled(self.target_addable(), egui::Button::new(m.item(t.add_selected))).clicked() {
                     self.add_selected();
                 }
                 theme::menu_sep(ui);
                 self.channel_actions(ui, Some(m));
                 theme::menu_sep(ui);
                 let send =
-                    egui::Button::new(m.item("Send selected lines")).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
+                    egui::Button::new(m.item(t.send_selected)).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
                 if ui.add_enabled(self.any_open(), send).clicked() {
                     self.send_selected(true);
                 }
             });
-            theme::menu_top(ui, "Trace", true, force("Trace"), |ui, m| {
-                let pause = egui::Button::new(m.item(if self.paused() { "Resume" } else { "Pause" }))
+            theme::menu_top(ui, t.m_trace, true, force("Trace"), |ui, m| {
+                let pause = egui::Button::new(m.item(if self.paused() { t.resume } else { t.pause }))
                     .shortcut_text(ui.ctx().format_shortcut(&KEY_PAUSE));
                 if ui.add(pause).clicked() {
                     self.toggle_pause();
                 }
-                if ui.button(m.item("Clear")).clicked() {
+                if ui.button(m.item(t.clear)).clicked() {
                     self.clear_trace();
                 }
                 theme::menu_sep(ui);
-                m.radio(ui, &mut self.s.by_id, false, "Chronological");
-                m.radio(ui, &mut self.s.by_id, true, "By ID");
+                m.radio(ui, &mut self.s.by_id, false, t.chronological);
+                m.radio(ui, &mut self.s.by_id, true, t.by_id);
                 theme::menu_sep(ui);
-                m.check(ui, &mut self.s.auto_scroll, "Auto scroll");
-                m.check(ui, &mut self.show_ids, "ID list");
-                m.check(ui, &mut self.s.show_hw_ts, "HW timestamp column");
+                m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
+                m.check(ui, &mut self.show_ids, t.id_list);
+                m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
                 let before = self.s.trace_rows;
-                m.sub(ui, "Max rows", true, |ui, m| {
+                m.sub(ui, t.max_rows, true, |ui, m| {
                     for (n, label) in TRACE_ROWS {
                         m.radio(ui, &mut self.s.trace_rows, n, label);
                     }
@@ -494,20 +504,26 @@ impl App {
                     self.rec.lock().msgs.set_capacity(self.s.trace_rows);
                 }
             });
-            theme::menu_top(ui, "View", true, force("View"), |ui, m| {
+            theme::menu_top(ui, t.m_view, true, force("View"), |ui, m| {
                 for p in theme::ALL {
-                    m.radio(ui, &mut self.s.theme, p.name.to_string(), p.label);
+                    m.radio(ui, &mut self.s.theme, p.name.to_string(), t.theme_label(p.name));
                 }
-                m.sub(ui, "Font size", true, |ui, m| {
+                m.sub(ui, t.font_size, true, |ui, m| {
                     for px in theme::FONT_SIZES {
                         m.radio(ui, &mut self.s.font_px, px, &format!("{px} px"));
                     }
                 });
                 theme::menu_sep(ui);
-                m.check(ui, &mut self.s.show_log, "Log panel");
+                m.check(ui, &mut self.s.show_log, t.log_panel);
+                // 언어 이름은 그 언어로 쓴다 (지금 언어를 못 읽어도 찾을 수 있게).
+                m.sub(ui, t.language, true, |ui, m| {
+                    for (code, label) in i18n::LANGS {
+                        m.radio(ui, &mut self.s.lang, code.to_string(), label);
+                    }
+                });
             });
-            theme::menu_top(ui, "Help", false, force("Help"), |ui, m| {
-                if ui.button(m.item("About")).clicked() {
+            theme::menu_top(ui, t.m_help, false, force("Help"), |ui, m| {
+                if ui.button(m.item(t.about)).clicked() {
                     self.show_about = true;
                 }
             });
@@ -516,25 +532,26 @@ impl App {
 
     /// 메뉴 안이면 `menu` 의 규칙(표시 칸)을 따른다.
     fn channel_actions(&mut self, ui: &mut egui::Ui, menu: Option<theme::Menu>) {
+        let t = self.t();
         let l = |s: &str| menu.map_or_else(|| s.to_string(), |m| m.item(s));
         let Some((id, state, led)) = self.sel().map(|c| (c.id, c.state, c.caps.led)) else {
-            ui.add_enabled(false, egui::Button::new(l("Remove")));
+            ui.add_enabled(false, egui::Button::new(l(t.remove)));
             return;
         };
         let online = state == ChState::Online;
         if state == ChState::Offline {
-            if ui.button(l("Reconnect")).clicked() {
+            if ui.button(l(t.reconnect)).clicked() {
                 self.reconnect(id);
             }
-        } else if ui.add_enabled(online, egui::Button::new(l("Disconnect"))).clicked() {
+        } else if ui.add_enabled(online, egui::Button::new(l(t.disconnect))).clicked() {
             if let Some(c) = self.ch(id) {
                 c.job(Job::Disconnect);
             }
         }
-        if ui.button(l("Remove")).clicked() {
+        if ui.button(l(t.remove)).clicked() {
             self.remove_channel(id);
         }
-        if online && led && ui.button(l("Blink LED")).clicked() {
+        if online && led && ui.button(l(t.blink_led)).clicked() {
             if let Some(c) = self.ch(id) {
                 c.job(Job::Led);
             }
@@ -542,8 +559,9 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
         ui.horizontal(|ui| {
-            theme::field(ui, "Device");
+            theme::field(ui, t.device);
             let used: Vec<bool> = self.targets.iter().map(|t| self.is_added(&t.name)).collect();
             let text = |t: &Target, used: bool| {
                 format!("{} [{}]{}", t.name, t.kind.label(), if used { " (added)" } else { "" })
@@ -552,7 +570,7 @@ impl App {
                 .targets
                 .get(self.sel_target)
                 .map(|t| text(t, used[self.sel_target]))
-                .unwrap_or_else(|| "(no device)".into());
+                .unwrap_or_else(|| t.no_device.into());
             egui::ComboBox::from_id_salt("dev").width(360.0).selected_text(label).show_ui(ui, |ui| {
                 for (i, t) in self.targets.iter().enumerate() {
                     ui.add_enabled_ui(!used[i], |ui| {
@@ -560,19 +578,20 @@ impl App {
                     });
                 }
             });
-            if ui.button("Scan").clicked() {
+            if ui.button(t.scan).clicked() {
                 self.scan();
             }
-            if ui.add_enabled(self.target_addable(), egui::Button::new("Add")).clicked() {
+            if ui.add_enabled(self.target_addable(), egui::Button::new(t.add)).clicked() {
                 self.add_selected();
             }
         });
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Channels");
+        let t = self.t();
+        theme::section(ui, t.s_channels);
         if self.channels.is_empty() {
-            theme::inset(ui, |ui| ui.weak("No channel. Pick a device above and press Add."));
+            theme::inset(ui, |ui| ui.weak(t.no_channel_hint));
         }
         let mut pick = None;
         for c in &self.channels {
@@ -599,22 +618,22 @@ impl App {
         }
 
         ui.add_space(12.0);
-        theme::section(ui, "Device");
+        theme::section(ui, t.s_device);
         let mut commit = false;
         egui::Grid::new("dev_info").num_columns(2).show(ui, |ui| {
-            theme::field(ui, "Name");
+            theme::field(ui, t.name);
             let r = ui.add(egui::TextEdit::singleline(&mut self.alias_edit.1).desired_width(120.0));
             commit = r.lost_focus();
             ui.end_row();
             let Some(c) = self.ch(id) else { return };
-            theme::field(ui, "Port");
+            theme::field(ui, t.port);
             ui.label(&c.cfg.port).on_hover_text(&c.target.desc);
             ui.end_row();
             if let Some(v) = &c.version {
-                theme::field(ui, "Boot");
+                theme::field(ui, t.boot);
                 ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
                 ui.end_row();
-                theme::field(ui, "Firm");
+                theme::field(ui, t.firm);
                 ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
                 ui.end_row();
             }
@@ -625,7 +644,7 @@ impl App {
         }
 
         ui.add_space(12.0);
-        theme::section(ui, "Bus");
+        theme::section(ui, t.s_bus);
         let Some(c) = self.ch_mut(id) else { return };
         let online = c.state == ChState::Online;
         let caps = c.caps;
@@ -633,7 +652,7 @@ impl App {
         ui.add_enabled_ui(editable, |ui| {
             egui::Grid::new("open").num_columns(2).show(ui, |ui| {
                 if caps.modes || !online {
-                    theme::field(ui, "Mode");
+                    theme::field(ui, t.mode);
                     egui::ComboBox::from_id_salt("mode").selected_text(MODES[c.cfg.mode as usize % 3]).show_ui(
                         ui,
                         |ui| {
@@ -644,7 +663,7 @@ impl App {
                     );
                     ui.end_row();
                 }
-                theme::field(ui, "Nominal");
+                theme::field(ui, t.nominal);
                 rate_combo(ui, "nom", &mut c.cfg.nominal, true);
                 ui.end_row();
                 theme::field(ui, "FD");
@@ -653,17 +672,17 @@ impl App {
                     ui.add_enabled(c.cfg.fd, egui::Checkbox::new(&mut c.cfg.brs, "BRS"));
                 });
                 ui.end_row();
-                theme::field(ui, "Data");
+                theme::field(ui, t.data_rate);
                 ui.add_enabled_ui(c.cfg.fd && c.cfg.brs, |ui| rate_combo(ui, "data", &mut c.cfg.data, false));
                 ui.end_row();
             });
         });
         ui.horizontal(|ui| {
             if !c.can_open {
-                if ui.add_enabled(online, egui::Button::new("Open")).clicked() {
+                if ui.add_enabled(online, egui::Button::new(t.open)).clicked() {
                     c.job(Job::CanOpen(c.cfg.open_opt()));
                 }
-            } else if ui.button("Close").clicked() {
+            } else if ui.button(t.close).clicked() {
                 c.job(Job::CanClose);
             }
             let (_, st, t) = c.status();
@@ -672,11 +691,11 @@ impl App {
 
         if caps.hw_filter || !online {
             ui.add_space(12.0);
-            theme::section(ui, "HW filter");
+            theme::section(ui, t.s_hw_filter);
             let mut bad = false;
             ui.add_enabled_ui(c.can_open, |ui| {
                 egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
-                    theme::field(ui, "Type");
+                    theme::field(ui, t.f_type);
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut c.cfg.filter_range, false, "MASK");
                         ui.radio_value(&mut c.cfg.filter_range, true, "RANGE");
@@ -685,21 +704,21 @@ impl App {
                     theme::field(ui, "ID");
                     ui.checkbox(&mut c.cfg.filter_ext, "Ext");
                     ui.end_row();
-                    theme::field(ui, if c.cfg.filter_range { "From" } else { "ID" });
+                    theme::field(ui, if c.cfg.filter_range { t.f_from } else { "ID" });
                     ui.text_edit_singleline(&mut c.cfg.filter_id1);
                     ui.end_row();
-                    theme::field(ui, if c.cfg.filter_range { "To" } else { "Mask" });
+                    theme::field(ui, if c.cfg.filter_range { t.f_to } else { t.f_mask });
                     ui.text_edit_singleline(&mut c.cfg.filter_id2);
                     ui.end_row();
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Set").clicked() {
+                    if ui.button(t.set).clicked() {
                         match c.cfg.filter() {
                             Some(f) => c.job(Job::CanSetFilter(f)),
                             None => bad = true,
                         }
                     }
-                    if ui.button("Get").clicked() {
+                    if ui.button(t.get).clicked() {
                         c.job(Job::CanGetFilter);
                     }
                 });
@@ -712,33 +731,33 @@ impl App {
     }
 
     fn msg_table(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Trace");
+        let t = self.t();
+        theme::section(ui, t.s_trace);
         let finder = Finder::new(&self.find);
         let paused = self.paused();
         ui.horizontal(|ui| {
-            let pause = if paused { "Resume" } else { "Pause" };
-            let hint = format!("{} pause / resume", ui.ctx().format_shortcut(&KEY_PAUSE));
+            let pause = if paused { t.resume } else { t.pause };
+            let hint = (t.pause_tip)(&ui.ctx().format_shortcut(&KEY_PAUSE));
             if ui.button(pause).on_hover_text(hint).clicked() {
                 self.toggle_pause();
             }
-            if ui.button("Clear").clicked() {
+            if ui.button(t.clear).clicked() {
                 self.clear_trace();
             }
             theme::sep(ui);
-            ui.selectable_value(&mut self.s.by_id, false, "Chronological");
-            ui.selectable_value(&mut self.s.by_id, true, "By ID");
+            ui.selectable_value(&mut self.s.by_id, false, t.chronological);
+            ui.selectable_value(&mut self.s.by_id, true, t.by_id);
             theme::sep(ui);
-            ui.label(theme::text(ui, "FIND", Tone::Dim));
-            let mut te = egui::TextEdit::singleline(&mut self.find).hint_text("ID or data hex").desired_width(130.0);
+            ui.label(theme::text(ui, t.find.to_uppercase(), Tone::Dim));
+            let mut te = egui::TextEdit::singleline(&mut self.find).hint_text(t.find_hint).desired_width(170.0);
             if finder.is_none() {
                 te = te.text_color(theme::tone(ui, Tone::Err));
             }
-            ui.add(te).on_hover_text("ID: 7DF, 12 · data (byte aligned): 02 01 0D");
-            let ids =
-                if self.hidden.is_empty() { "IDs".to_string() } else { format!("IDs ({} hidden)", self.hidden.len()) };
+            ui.add(te).on_hover_text(t.find_tip);
+            let ids = if self.hidden.is_empty() { t.ids.to_string() } else { (t.ids_hidden)(self.hidden.len()) };
             ui.toggle_value(&mut self.show_ids, ids);
             if !self.s.by_id {
-                ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
+                ui.checkbox(&mut self.s.auto_scroll, t.auto_scroll);
             }
             if paused {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
@@ -759,6 +778,7 @@ impl App {
 
     /// 시간 순 기록. 모든 채널 · 방향이 한 표에.
     fn trace_table(&mut self, ui: &mut egui::Ui, finder: &Finder) {
+        let t = self.t();
         // 표를 그리는 동안 기록을 잠근다. 보이는 줄만 그리므로 짧다 (수신 스레드는 OS 버퍼에서 기다린다).
         let rec = self.rec.clone();
         let r = rec.lock();
@@ -776,7 +796,7 @@ impl App {
         let hw = self.s.show_hw_ts;
         let names = &self.names;
 
-        let mut heads = vec!["Time", "Δt ms", "Ch", "Dir", "ID", "Type", "Len"];
+        let mut heads = vec![t.h_time, "Δt ms", t.h_ch, t.h_dir, "ID", t.h_type, t.h_len];
         let mut tb = TableBuilder::new(ui)
             .id_salt("msgs")
             .striped(true)
@@ -794,7 +814,7 @@ impl App {
             heads.push("HW ts");
             tb = tb.column(Column::exact(60.0));
         }
-        heads.push("Data");
+        heads.push(t.h_data);
         tb = tb.column(Column::remainder());
         tb.header(row_h, |mut h| {
             for (i, t) in heads.iter().enumerate() {
@@ -839,6 +859,7 @@ impl App {
 
     /// ID 마다 한 줄 (채널 · 방향별). 마지막 값으로 덮어쓰고 개수 · 주기를 보인다. 최근에 바뀐 바이트는 강조.
     fn by_id_table(&mut self, ui: &mut egui::Ui, finder: &Finder) {
+        let t = self.t();
         let rec = self.rec.clone();
         let r = rec.lock();
         let rows: Vec<(&Key, &IdStat)> =
@@ -866,7 +887,9 @@ impl App {
             .column(Column::exact(80.0))
             .column(Column::remainder())
             .header(row_h, |mut h| {
-                for (i, t) in ["ID", "Ch", "Dir", "Type", "Len", "Count", "Cycle ms", "Data"].into_iter().enumerate() {
+                for (i, t) in
+                    ["ID", t.h_ch, t.h_dir, t.h_type, t.h_len, t.h_count, t.h_cycle, t.h_data].into_iter().enumerate()
+                {
                     h.col(|ui| {
                         if i == 0 {
                             ui.add_space(theme::TEXT_INSET);
@@ -913,12 +936,13 @@ impl App {
 
     /// 받은 ID 목록. 체크를 끄면 그 ID 를 Trace · By ID 에서 숨긴다 (장치 필터와는 별개).
     fn id_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "IDs");
+        let t = self.t();
+        theme::section(ui, t.s_ids);
         ui.horizontal(|ui| {
-            if ui.button("All").clicked() {
+            if ui.button(t.all).clicked() {
                 self.set_hidden(BTreeSet::new());
             }
-            if ui.button("None").clicked() {
+            if ui.button(t.none).clicked() {
                 let all = self.rec.lock().stats.iter().map(|(k, _)| (k.ext, k.id)).collect();
                 self.set_hidden(all);
             }
@@ -932,7 +956,7 @@ impl App {
             ids.entry(*h).or_default();
         }
         if ids.is_empty() {
-            theme::inset(ui, |ui| ui.weak("No frames yet."));
+            theme::inset(ui, |ui| ui.weak(t.no_frames));
         }
         egui::ScrollArea::vertical().id_salt("ids").auto_shrink(false).show(ui, |ui| {
             for ((ext, id), n) in ids {
@@ -954,18 +978,19 @@ impl App {
     }
 
     fn tx_list(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Transmit");
+        let t = self.t();
+        theme::section(ui, t.s_transmit);
         let can_send = self.any_open();
         ui.horizontal(|ui| {
-            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
+            if ui.add_enabled(can_send, egui::Button::new(t.send)).clicked() {
                 self.send_selected(true);
             }
-            let rep = if self.repeat.is_some() { "Stop" } else { "Repeat" };
+            let rep = if self.repeat.is_some() { t.stop } else { t.repeat };
             if ui.add_enabled(can_send, egui::Button::new(rep)).clicked() {
                 self.repeat = if self.repeat.is_some() { None } else { Some(Instant::now()) };
             }
             ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(1..=60_000).suffix(" ms"));
-            if ui.button("+ Line").clicked() {
+            if ui.button(t.add_line).clicked() {
                 let mut l = self.s.tx_lines.last().cloned().unwrap_or_default();
                 if let Some(c) = self.sel() {
                     l.ch = c.cfg.alias.clone();
@@ -977,7 +1002,7 @@ impl App {
         let mut del = None;
         egui::ScrollArea::vertical().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("txgrid").striped(true).num_columns(9).show(ui, |ui| {
-                for h in ["Sel", "Ch", "ID (hex)", "Ext", "FD", "BRS", "DLC", "Data (hex)", ""] {
+                for h in [t.h_sel, t.h_ch, t.h_id_hex, "Ext", "FD", "BRS", "DLC", t.h_data_hex, ""] {
                     theme::head(ui, h);
                 }
                 ui.end_row();
@@ -996,10 +1021,11 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let t = self.t();
         ui.horizontal(|ui| {
             if self.channels.is_empty() {
                 theme::dot(ui, false, Tone::Dim);
-                ui.label(theme::text(ui, "no channel", Tone::Dim));
+                ui.label(theme::text(ui, t.no_channel, Tone::Dim));
                 theme::sep(ui);
             }
             for c in &self.channels {
@@ -1024,11 +1050,10 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
-                let hint = format!(
-                    "{} pause · {} send · {} scan",
-                    ctx.format_shortcut(&KEY_PAUSE),
-                    ctx.format_shortcut(&KEY_SEND),
-                    ctx.format_shortcut(&KEY_SCAN)
+                let hint = (t.key_hints)(
+                    &ctx.format_shortcut(&KEY_PAUSE),
+                    &ctx.format_shortcut(&KEY_SEND),
+                    &ctx.format_shortcut(&KEY_SCAN),
                 );
                 ui.label(theme::text(ui, hint, Tone::Dim));
             });
@@ -1036,9 +1061,10 @@ impl App {
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Log");
+        let t = self.t();
+        theme::section(ui, t.s_log);
         ui.horizontal(|ui| {
-            if ui.button("Clear").clicked() {
+            if ui.button(t.clear).clicked() {
                 self.log.clear();
             }
         });
@@ -1052,17 +1078,18 @@ impl App {
     }
 
     fn about(&mut self, ctx: &egui::Context) {
-        egui::Window::new("About")
+        let t = self.t();
+        egui::Window::new(t.about)
             .open(&mut self.show_about)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.heading("baram-can-studio");
-                ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("CAN-FD bus analyzer");
+                ui.label((t.version)(env!("CARGO_PKG_VERSION")));
+                ui.label(t.tagline);
                 ui.hyperlink(env!("CARGO_PKG_REPOSITORY"));
-                ui.weak("Font: BaramCanMono, based on D2Coding (SIL OFL 1.1)");
+                ui.weak(t.font_credit);
             });
     }
 }

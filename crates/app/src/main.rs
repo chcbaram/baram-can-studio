@@ -3,6 +3,7 @@
 mod app;
 mod backend;
 mod dev;
+mod i18n;
 mod recorder;
 mod settings;
 mod theme;
