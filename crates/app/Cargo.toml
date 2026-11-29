@@ -1,6 +1,6 @@
 [package]
 name = "baram-can-studio"
-description = "Retro GUI for the stm32g4-fdcan board: CAN-FD monitor/sender, RS485, firmware update"
+description = "Retro GUI for the stm32g4-fdcan board: CAN-FD bus analyzer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

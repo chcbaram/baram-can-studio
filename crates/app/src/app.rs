@@ -1,7 +1,8 @@
 //! 화면. 배치는 원본 fdcan-gui 의 CAN 탭을 따른다.
 //!
 //! ```text
-//! ┌ 상단: 장치 선택 · Scan · Connect · 테마 ───────────────────────────┐
+//! ┌ 메뉴: File · Device · View · Help ─────────────────────────────────┐
+//! ├ 상단: 장치 선택 · Scan · Connect ──────────────────────────────────┤
 //! │ 왼쪽: 장치 정보      │ 가운데 위: 수신/송신 기록 표 (가상 스크롤)   │
 //! │       CAN 열기 설정  │ 가운데 아래: 송신 목록 (Send · Repeat)       │
 //! │       필터           │                                             │
@@ -40,11 +41,13 @@ pub struct App {
     t0: Instant,
     repeat: Option<Instant>,
     theme_applied: (String, f32),
+    show_about: bool,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let s: Settings = cc.storage.and_then(|st| eframe::get_value(st, KEY)).unwrap_or_default();
+        theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let (jobs, events) = backend::spawn_worker(move || ctx.request_repaint());
         let mut app = Self {
@@ -61,6 +64,7 @@ impl App {
             t0: Instant::now(),
             repeat: None,
             theme_applied: (String::new(), 0.0),
+            show_about: false,
         };
         app.scan();
         app
@@ -118,7 +122,6 @@ impl App {
                     let t = self.now_ms();
                     self.msgs.push(t, Dir::Rx, f);
                 }
-                Event::Rs485Rx(b) => self.logln(format!("rs485 rx: {}", fmt::hex(&b))),
             }
         }
     }
@@ -146,8 +149,6 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong("baram-can-studio");
-            ui.separator();
             let is_conn = self.connected.is_some();
             ui.add_enabled_ui(!is_conn, |ui| {
                 let label = self
@@ -174,20 +175,84 @@ impl App {
                 let t = self.targets[self.sel_target].clone();
                 self.job(Job::Connect(t));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("theme").selected_text(&self.s.theme).show_ui(ui, |ui| {
+        });
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
+        egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("Clear messages").clicked() {
+                    self.msgs.clear();
+                }
+                if ui.button("Clear log").clicked() {
+                    self.log.clear();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Device", |ui| {
+                let is_conn = self.connected.is_some();
+                if ui.add_enabled(!is_conn, egui::Button::new("Scan")).clicked() {
+                    self.scan();
+                }
+                ui.add_enabled(!is_conn, egui::Checkbox::new(&mut self.s.only_fdcan, "FDCAN only"));
+                ui.separator();
+                if is_conn {
+                    if ui.button("Disconnect").clicked() {
+                        self.job(Job::Disconnect);
+                    }
+                } else if ui.add_enabled(!self.targets.is_empty(), egui::Button::new("Connect")).clicked() {
+                    let t = self.targets[self.sel_target].clone();
+                    self.job(Job::Connect(t));
+                }
+                let led = self.connected.as_ref().is_some_and(|(_, c)| c.led);
+                if ui.add_enabled(led, egui::Button::new("Blink LED")).clicked() {
+                    self.job(Job::Led);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.menu_button("Theme", |ui| {
                     for p in theme::ALL {
-                        ui.selectable_value(&mut self.s.theme, p.name.to_string(), p.name);
+                        ui.radio_value(&mut self.s.theme, p.name.to_string(), p.name);
                     }
                 });
-                ui.add(egui::DragValue::new(&mut self.s.font_px).range(10.0..=24.0).suffix(" px"));
+                ui.menu_button("Font size", |ui| {
+                    for px in theme::FONT_SIZES {
+                        ui.radio_value(&mut self.s.font_px, px, format!("{px} px"));
+                    }
+                });
+                ui.separator();
+                ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About").clicked() {
+                    self.show_about = true;
+                }
             });
         });
     }
 
+    fn about(&mut self, ctx: &egui::Context) {
+        egui::Window::new("About")
+            .open(&mut self.show_about)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.heading("baram-can-studio");
+                ui.label(format!("version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("CAN-FD bus analyzer");
+                ui.hyperlink(env!("CARGO_PKG_REPOSITORY"));
+                ui.weak("Font: BaramCanMono, based on D2Coding (SIL OFL 1.1)");
+            });
+    }
+
     fn left_panel(&mut self, ui: &mut egui::Ui) {
         let caps = self.connected.as_ref().map(|(_, c)| *c).unwrap_or_default();
-        ui.heading("Device");
+        theme::section(ui, "Device");
         match (&self.connected, &self.version) {
             (Some((t, _)), Some(v)) => {
                 ui.label(&t.name);
@@ -204,9 +269,8 @@ impl App {
         if caps.led && ui.button("LED").clicked() {
             self.job(Job::Led);
         }
-        ui.separator();
-
-        ui.heading("CAN");
+        ui.add_space(12.0);
+        theme::section(ui, "CAN");
         let editable = self.connected.is_some() && !self.can_open;
         ui.add_enabled_ui(editable, |ui| {
             egui::Grid::new("open").num_columns(2).show(ui, |ui| {
@@ -253,10 +317,9 @@ impl App {
             };
             ui.label(RichText::new(txt).color(col));
         });
-        ui.separator();
-
         if caps.hw_filter || self.connected.is_none() {
-            ui.heading("Filter");
+            ui.add_space(12.0);
+            theme::section(ui, "Filter");
             ui.add_enabled_ui(self.can_open, |ui| {
                 egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
                     ui.label("Type");
@@ -291,8 +354,8 @@ impl App {
     }
 
     fn msg_table(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Messages");
         ui.horizontal(|ui| {
-            ui.heading("Messages");
             if ui.button("Clear").clicked() {
                 self.msgs.clear();
             }
@@ -342,8 +405,8 @@ impl App {
 
     fn tx_list(&mut self, ui: &mut egui::Ui) {
         let can_send = self.can_open;
+        theme::section(ui, "Send");
         ui.horizontal(|ui| {
-            ui.heading("Send");
             if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
                 self.send_selected();
             }
@@ -449,11 +512,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::bottom("log").resizable(true).default_size(140.0).show(ui, |ui| {
+        let frame = theme::panel_frame(ui.style());
+        egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("top").frame(frame).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status").frame(frame).show(ui, |ui| self.status_bar(ui));
+        egui::Panel::bottom("log").frame(frame).resizable(true).default_size(140.0).show(ui, |ui| {
+            theme::section(ui, "Log");
             ui.horizontal(|ui| {
-                ui.heading("Log");
                 if ui.button("Clear").clicked() {
                     self.log.clear();
                 }
@@ -464,9 +529,10 @@ impl eframe::App for App {
                 }
             });
         });
-        egui::Panel::left("left").resizable(true).default_size(280.0).show(ui, |ui| self.left_panel(ui));
-        egui::Panel::bottom("tx").resizable(true).default_size(200.0).show(ui, |ui| self.tx_list(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.msg_table(ui));
+        egui::Panel::left("left").frame(frame).resizable(true).default_size(280.0).show(ui, |ui| self.left_panel(ui));
+        egui::Panel::bottom("tx").frame(frame).resizable(true).default_size(200.0).show(ui, |ui| self.tx_list(ui));
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| self.msg_table(ui));
+        self.about(&ui.ctx().clone());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

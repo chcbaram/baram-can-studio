@@ -1,6 +1,6 @@
 # baram-can-studio
 
-[stm32g4-fdcan](https://github.com/chcbaram/stm32g4-fdcan) 보드를 위한 레트로 GUI. CAN-FD 송수신, 필터, (예정) RS485 · 펌웨어 업데이트.
+[stm32g4-fdcan](https://github.com/chcbaram/stm32g4-fdcan) 보드를 위한 레트로 GUI. CAN-FD 버스 분석기: 송수신, 필터, (예정) 여러 장치 동시 연결 · 펌웨어 업데이트.
 원본 Python GUI(fdcan-gui)를 Rust + egui 단일 실행 파일로 다시 만든다. slcan · SocketCAN 장치도 붙일 예정이다.
 
 ![screenshot](docs/images/screenshot-mono.png)

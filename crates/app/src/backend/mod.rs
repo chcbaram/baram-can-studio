@@ -43,14 +43,13 @@ impl Kind {
 }
 
 /// 백엔드가 할 수 있는 일. 화면은 이것만 보고 기능을 켠다.
-// rs485 · firmware_update 는 다음 단계(탭)에서 쓴다.
+// firmware_update 는 다음 단계에서 쓴다.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Caps {
     pub fd: bool,
     pub hw_filter: bool,
     pub modes: bool,
-    pub rs485: bool,
     pub firmware_update: bool,
     pub led: bool,
 }
@@ -107,7 +106,6 @@ pub enum Event {
     CanRx(Frame),
     /// 장치가 보낸 로그 문자열.
     DeviceLog(String),
-    Rs485Rx(Vec<u8>),
 }
 
 /// 이벤트를 보내고 화면을 깨운다. 백엔드의 수신 스레드가 복제해서 쓴다.

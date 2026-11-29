@@ -2,7 +2,9 @@
 //!
 //! 이 파일만 고치면 모양이 바뀌게 유지한다. 나중에 baram-ecat 과 공용 크레이트로 뺄 후보.
 
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, Visuals};
 
 // dim · ok 는 그래프·상태 표시에서 쓸 예정.
 #[allow(dead_code)]
@@ -159,7 +161,76 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         ] {
             s.text_styles.insert(ts, FontId::new(font_px * scale, FontFamily::Monospace));
         }
-        s.spacing.item_spacing = egui::vec2(8.0, 4.0);
-        s.spacing.button_padding = egui::vec2(6.0, 2.0);
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(8.0, 3.0);
+        s.spacing.interact_size.y = 22.0;
     });
+}
+
+/// 패널 안쪽 여백. egui 기본(가로 8 · 세로 2)은 레트로 테두리와 붙어 답답해 보인다.
+const PANEL_MARGIN: egui::Margin = egui::Margin::symmetric(12, 8);
+
+/// 모든 패널이 쓰는 틀. 배경은 `apply` 에서 정한 `panel_fill`.
+pub fn panel_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::new().inner_margin(PANEL_MARGIN).fill(style.visuals.panel_fill)
+}
+
+/// 고를 수 있는 글자 크기. 메뉴 View > Font size.
+pub const FONT_SIZES: [f32; 7] = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+
+/// D2Coding 에서 글자를 줄인 `BaramCanMono`(OFL, `assets/fonts/README.md`)를 실행 파일에 넣고
+/// 모든 글꼴 패밀리 맨 앞에 둔다. 한글은 영문 2칸 폭. egui 기본 글꼴(Hack 등)은 대체 글꼴로 남는다.
+pub fn install_fonts(ctx: &egui::Context) {
+    const NAME: &str = "baram-can-mono";
+    let mut f = egui::FontDefinitions::default();
+    f.font_data.insert(
+        NAME.into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/BaramCanMono-Regular.ttf"))),
+    );
+    for fam in [FontFamily::Monospace, FontFamily::Proportional] {
+        f.families.entry(fam).or_default().insert(0, NAME.into());
+    }
+    ctx.set_fonts(f);
+}
+
+/// 메뉴 막대의 항목(File, Device ...). 평소에는 글자만, 가리키거나 열리면 반전.
+pub fn menu_bar_style(s: &mut Style) {
+    egui::menu::menu_style(s);
+    invert_hover(s);
+    s.spacing.button_padding = egui::vec2(8.0, 3.0);
+}
+
+/// 펼친 메뉴 안의 항목. 줄 간격을 넉넉히 두고, 가리킨 줄은 반전.
+pub fn menu_style(s: &mut Style) {
+    egui::menu::menu_style(s);
+    invert_hover(s);
+    s.spacing.button_padding = egui::vec2(12.0, 4.0);
+    s.spacing.item_spacing.y = 2.0;
+}
+
+/// baram-term 처럼 가리킨 항목을 선택색(밝은 바탕 · 어두운 글자)으로 뒤집는다.
+/// 메뉴 안에서만 쓴다: active 글자색이 strong 글자색도 되므로 화면 전체에 쓰면 제목이 안 보인다.
+fn invert_hover(s: &mut Style) {
+    let bg = s.visuals.selection.bg_fill;
+    let fg = s.visuals.selection.stroke.color;
+    let w = &mut s.visuals.widgets;
+    for w in [&mut w.hovered, &mut w.active, &mut w.open] {
+        w.bg_fill = bg;
+        w.weak_bg_fill = bg;
+        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke = Stroke::new(1.0, fg);
+    }
+}
+
+/// 구역 제목. 선택색으로 뒤집은 가로 막대에 대문자로 쓴다 (DOS 화면의 창 제목 줄처럼).
+/// 일반 글자와 굵기 차이가 없는 고정폭 글꼴이라 `heading()` 만으로는 구역이 잘 안 보인다.
+pub fn section(ui: &mut egui::Ui, title: &str) {
+    let bg = ui.visuals().selection.bg_fill;
+    let fg = ui.visuals().selection.stroke.color;
+    let font = TextStyle::Body.resolve(ui.style());
+    let h = ui.text_style_height(&TextStyle::Body) + 6.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    let pos = rect.left_center() + egui::vec2(6.0, 0.0);
+    ui.painter().text(pos, egui::Align2::LEFT_CENTER, title.to_uppercase(), font, fg);
 }

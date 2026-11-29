@@ -18,11 +18,11 @@
 
 | 항목 | 상태 | 확인 방법 |
 |---|---|---|
-| `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · RS485 · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
+| `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
 | `core`: 메시지 기록(링 버퍼), 표시 포맷, 송신 목록 한 줄 → 프레임 | 완료 | 단위 테스트 4개 |
 | 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 4종 · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (`docs/images/screenshot-mono.png`) |
 | 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
-| RS485 탭 | 안 함 | 수신은 로그에만 찍힘 |
+| RS485 | 빼기로 함 (2026-11-29) | CAN 전용 분석기로 간다. 보드가 보내는 UART 패킷은 버린다 |
 | 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |
 | CI (`.github/workflows/ci.yml`) | 작성만 | 아직 돌려 보지 않음 |
 
@@ -60,15 +60,19 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [ ] 보드를 뽑았을 때 `rx error` → Disconnected 로 돌아오는지
 - 문제가 나오면 원본 Python 과 같은 바이트가 나가는지부터 본다 (`proto` 테스트에 원본 바이트를 추가).
 
-### S2. 수신 표 보강
-- [ ] 보드 timestamp 열 추가 (`Frame.timestamp`, 원본은 쓰지 않고 PC 시각만 찍었다)
-- [ ] 일시정지, ID 로 거르기(화면 필터), 같은 ID 묶어 보기(마지막 값 + 개수 + 주기)
-- [ ] CSV 저장 (원본 `btnSaveRxTable`). 파일 대화상자는 `rfd` 크레이트
-- [ ] 송신 목록 파일 저장/불러오기 (원본 `saveSendMsg` / `loadSendMsg`)
+### S2. 화면 재구성 → `docs/40-ui-design.md` (2026-11-29 계획)
+여러 장치 동시 연결 + 시중 CAN 분석 도구식 화면. 예전 S2(수신 표 보강) 항목은 U2 · U3 · U5 에 들어갔다.
+- [x] 구역 제목을 반전 막대로 (`theme::section`) (2026-11-29)
+- [x] 풀다운 메뉴 (File · Device · View · Help), 패널 여백 (2026-11-29)
+- [ ] U1. 여러 장치 구조 + 채널 목록 패널 + Ch 열
+- [ ] U2. 수신 표: Trace/By ID, Δt · Count · Cycle, 바뀐 바이트 강조, Pause, 화면 필터, 보드 timestamp 열(기본 숨김)
+- [ ] U3. 송신 표: 줄별 주기 · 채널 · 횟수, 작업 스레드 타이머, 목록 저장/불러오기
+- [ ] U4. 상태 줄: 채널별 상태 · fps · 부하 추정 (오류 카운터는 펌웨어 `CMD_CAN_ERR_INFO` 구현 후)
+- [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)
+- [ ] U6. 나중: DBC 신호 해석, 그래프, 재생, 단축키
+- 펌웨어도 같이 고친다: `40-ui-design.md` 10절 F1 ~ F7 (오류 정보 · µs timestamp · 송신 확인 · 보드 주기 송신 · 놓친 프레임 · 장치 정보). 원본 펌웨어와의 호환을 지킨다
 
-### S3. RS485 탭
-- [ ] `Caps.rs485` 일 때만 보이는 탭. Open(baud) · Close · 16진/문자 송신 · 수신 창
-- [ ] 원본: `tab/tab_rs485.py`, `lib/cmd_rs485.py`. payload 는 `proto::rs485`
+### S3. ~~RS485 탭~~ — 하지 않음 (2026-11-29). CAN 전용 분석기로 정했다. `proto::rs485` 도 지웠다
 
 ### S4. 펌웨어 업데이트
 원본 `lib/down_firm.py` 순서를 그대로 따른다. 작업 스레드에서 돌리고 진행 막대를 `Event` 로 보낸다.
@@ -89,7 +93,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 
 ### S8. 나중에
 - [ ] 레트로 테마를 baram-ecat 과 공용 크레이트로 분리 (`crates/app/src/theme.rs` 한 파일에 모아 둠)
-- [ ] 한글 글꼴: retro-ui 의 D2Coding(OFL) 을 넣을지. 지금은 egui 기본 글꼴이라 화면 문구는 영문
+- [x] 한글 글꼴: D2Coding 에서 영문·기호 + 현대 한글만 남긴 `BaramCanMono`(2.0 MB, OFL)를 넣었다 (2026-11-29). 화면 문구는 아직 영문
 - [ ] MCU 화면이 필요해지면 `core` 를 embedded-graphics 화면에서 쓰기 (`docs/20-architecture.md` 3절)
 
 ## 5. 원본과 대응
@@ -100,7 +104,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 | `lib/cmd.py` `sendCmdRxResp` | `app/src/backend/fdcan.rs` `Fdcan::request` |
 | `lib/err_code.py` | `proto/src/err.rs` |
 | `lib/cmd_can.py` | `proto/src/can.rs` + `Fdcan` 의 `Device` 구현 |
-| `lib/cmd_rs485.py` | `proto/src/rs485.rs` (화면은 S3) |
+| `lib/cmd_rs485.py` | 옮기지 않음 (CAN 전용). 명령 번호만 `proto/src/cmd.rs` 에 |
 | `lib/cmd_boot.py`, `lib/down_firm.py` | `proto/src/boot.rs` (흐름은 S4) |
 | `lib/util.py` `utilGetCrc` | `proto/src/crc.rs` |
 | `tab/tab_can.py` 수신 표 (pandas) | `core/src/log.rs` `MsgLog` + `app.rs` `msg_table` |

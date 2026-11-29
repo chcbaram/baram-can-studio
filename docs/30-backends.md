@@ -5,7 +5,7 @@
 1. `crates/app/src/backend/<name>.rs` 에 `Device` trait 를 구현한다.
 2. `scan()` 이 `Target { kind, name, desc }` 목록을 돌려준다.
 3. `open()` 이 수신 스레드를 띄우고, 받은 프레임을 `Emitter::send_quiet(Event::CanRx(..))` 로 보낸 뒤 묶음마다 `wake()`.
-4. `caps()` 로 할 수 있는 일을 알린다. 화면은 `Caps` 만 보고 모드 · FD · 필터 · RS485 · 업데이트 UI 를 켜고 끈다.
+4. `caps()` 로 할 수 있는 일을 알린다. 화면은 `Caps` 만 보고 모드 · FD · 필터 · 업데이트 UI 를 켜고 끈다.
 5. `backend/mod.rs` 의 `Kind` 와 `connect()` 에 한 줄씩 더한다.
 
 | `Caps` | fdcan | slcan (예상) | SocketCAN (예상) |
@@ -13,7 +13,7 @@
 | fd | O | 펌웨어에 따라 | 인터페이스에 따라 |
 | hw_filter | O | X (화면 필터로 대신) | 소켓 필터로 가능 |
 | modes (monitor/loopback) | O | listen-only(`L`) 정도 | `ip link` 설정 |
-| rs485 · firmware_update · led | O | X | X |
+| firmware_update · led | O | X | X |
 
 ## 2. 프레임 타입
 

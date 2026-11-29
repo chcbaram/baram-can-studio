@@ -6,5 +6,6 @@
 | [10-protocol](10-protocol.md) | stm32g4-fdcan USB CDC 패킷 · 명령 · payload 형식 |
 | [20-architecture](20-architecture.md) | 크레이트 나누기, 스레드 구조, MCU 로 넓힐 때 |
 | [30-backends](30-backends.md) | 장치 종류 늘리기 (slcan · SocketCAN) |
+| [40-ui-design](40-ui-design.md) | 화면 설계: 여러 장치, Trace · Transmit, 참고한 도구 |
 
 ![baram-can-studio](images/screenshot-mono.png)

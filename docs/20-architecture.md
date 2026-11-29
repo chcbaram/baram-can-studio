@@ -5,11 +5,12 @@
 ```text
 crates/
   proto/   baram-can-proto   #![no_std], 할당 없음, 의존성 없음
-                             패킷 파서·인코더, 명령 번호, 오류 코드, CAN · RS485 · 부트 payload, CRC16
+                             패킷 파서·인코더, 명령 번호, 오류 코드, CAN · 부트 payload, CRC16
   core/    baram-can-core    #![no_std] + alloc. 의존: proto (+ 선택 serde)
                              메시지 기록(링 버퍼), 화면용 포맷, 송신 목록 한 줄 → 프레임
   app/     baram-can-studio  std. eframe/egui, serialport
                              backend/ (장치), app.rs (화면), theme.rs, settings.rs
+                             assets/fonts (BaramCanMono = D2Coding 서브셋, tools/subset_font.py)
 tools/fake_fdcan.py          보드 흉내 (pty)
 ```
 

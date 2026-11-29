@@ -1,4 +1,5 @@
 //! 명령 번호. 원본: `lib/cmd_boot.py`, `lib/cmd_can.py`, `lib/cmd_rs485.py`.
+//! 이 프로젝트는 CAN 전용이라 RS485 는 번호만 남겨 둔다 (보드 프로토콜 기록용).
 
 // 부트로더 / 장치 정보 (PacketType::Cmd)
 pub const BOOT_INFO: u16 = 0x0000;

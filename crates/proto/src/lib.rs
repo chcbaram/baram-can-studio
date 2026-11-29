@@ -12,7 +12,6 @@ pub mod cmd;
 pub mod crc;
 pub mod err;
 pub mod packet;
-pub mod rs485;
 
 pub use packet::{encode, encoded_len, Packet, PacketType, ParseError, Parser, HEADER_LEN};
 

@@ -121,7 +121,7 @@ impl Fdcan {
 
 impl Device for Fdcan {
     fn caps(&self) -> Caps {
-        Caps { fd: true, hw_filter: true, modes: true, rs485: true, firmware_update: true, led: true }
+        Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true }
     }
 
     fn version(&self) -> Option<VersionResp> {
@@ -200,10 +200,6 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                         em.send_quiet(Event::CanRx(f));
                         woke = true;
                     }
-                }
-                PacketType::Uart if p.cmd == cmd::RS485_DATA => {
-                    em.send_quiet(Event::Rs485Rx(p.data.to_vec()));
-                    woke = true;
                 }
                 PacketType::Log => {
                     em.send_quiet(Event::DeviceLog(String::from_utf8_lossy(p.data).into_owned()));
