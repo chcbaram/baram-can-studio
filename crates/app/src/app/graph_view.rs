@@ -88,7 +88,15 @@ pub fn panel(ui: &mut egui::Ui, v: &mut GraphView) {
         let r = v.rec.lock();
         v.graph.update(&r, &v.db);
     }
-    theme::section(ui, t.graph);
+    // 제목 막대 오른쪽 끝 아이콘: 별도 창으로 떼기 ↔ 메인 화면에 붙이기
+    let (icon, tip) = if v.detached {
+        (theme::BarIcon::Dock, t.graph_dock_tip)
+    } else {
+        (theme::BarIcon::Detach, t.graph_detach_tip)
+    };
+    if theme::section_with_icon(ui, t.graph, icon, tip) {
+        v.out.toggle_detach = true;
+    }
     ui.horizontal(|ui| {
         ui.label(theme::text(ui, t.graph_window.to_uppercase(), Tone::Dim));
         let mut w = v.window_s;
@@ -111,13 +119,6 @@ pub fn panel(ui: &mut egui::Ui, v: &mut GraphView) {
             v.graph.follow();
         }
         ui.label(theme::text(ui, "?", Tone::Dim)).on_hover_text(t.graph_tip);
-        // 별도 창으로 떼기 ↔ 메인 화면에 붙이기
-        theme::sep(ui);
-        let (label, tip) =
-            if v.detached { (t.graph_dock, t.graph_dock_tip) } else { (t.graph_detach, t.graph_detach_tip) };
-        if ui.button(label).on_hover_text(tip).clicked() {
-            v.out.toggle_detach = true;
-        }
     });
     if v.graph.is_empty() {
         theme::inset(ui, |ui| ui.weak(t.graph_hint));

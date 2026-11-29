@@ -374,7 +374,7 @@ fn invert_hover(s: &mut Style) {
 /// 구역 제목. 바탕보다 조금 밝은 막대에 대문자로 쓰고, 왼쪽에 강조선을 긋는다.
 /// 일반 글자와 굵기 차이가 없는 고정폭 글꼴이라 `heading()` 만으로는 구역이 잘 안 보인다.
 /// 예전엔 흰 반전 막대였는데, 어두운 화면에 큰 밝은 면이 생겨 눈이 피곤했다.
-pub fn section(ui: &mut egui::Ui, title: &str) {
+pub fn section(ui: &mut egui::Ui, title: &str) -> egui::Rect {
     let p = pal(ui);
     let font = TextStyle::Body.resolve(ui.style());
     let h = ui.text_style_height(&TextStyle::Body) + 6.0;
@@ -385,6 +385,54 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     painter.rect_filled(mark, CornerRadius::ZERO, p.info);
     let pos = rect.left_center() + egui::vec2(TEXT_INSET, 0.0);
     painter.text(pos, egui::Align2::LEFT_CENTER, title.to_uppercase(), font, p.head);
+    rect
+}
+
+/// 구역 제목 막대 오른쪽 끝의 작은 아이콘 단추 모양.
+#[derive(Clone, Copy)]
+pub enum BarIcon {
+    /// 별도 창으로 떼기: 겹친 창 두 개.
+    Detach,
+    /// 메인 화면에 붙이기: 큰 창 안으로 들어가는 작은 창.
+    Dock,
+}
+
+/// 구역 제목 + 오른쪽 끝 아이콘 단추 (예: 그래프 떼기 · 붙이기). 눌렸으면 true.
+/// 아이콘은 선으로 그린다 (글꼴에 맞는 기호가 없을 수 있어서).
+pub fn section_with_icon(ui: &mut egui::Ui, title: &str, icon: BarIcon, tip: &str) -> bool {
+    let bar = section(ui, title);
+    let p = pal(ui);
+    // 막대 오른쪽 끝 (막대 높이의 정사각형)
+    let h = bar.height();
+    let btn = egui::Rect::from_min_size(egui::pos2(bar.right() - h, bar.top()), egui::vec2(h, h));
+    let resp = ui.interact(btn, ui.scope_id().with(("bar_icon", title)), egui::Sense::click()).on_hover_text(tip);
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(btn, CornerRadius::ZERO, p.hover_bg);
+    }
+    let col = if resp.hovered() { p.head } else { p.dim };
+    let stroke = Stroke::new(1.2, col);
+    let c = btn.center();
+    let u = h * 0.16;
+    match icon {
+        BarIcon::Detach => {
+            // 뒤 창 (위 오른쪽) 과 앞 창 (아래 왼쪽)
+            let back = egui::Rect::from_min_size(c + egui::vec2(-u, -2.0 * u), egui::vec2(3.0 * u, 2.4 * u));
+            let front = egui::Rect::from_min_size(c + egui::vec2(-2.0 * u, -0.6 * u), egui::vec2(3.0 * u, 2.4 * u));
+            painter.rect_stroke(back, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+            painter.rect_filled(front, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.head_bg });
+            painter.rect_stroke(front, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+        }
+        BarIcon::Dock => {
+            // 큰 창과, 그 아래쪽에 붙은 채운 띠 (패널로 들어간 모양)
+            let outer = egui::Rect::from_center_size(c, egui::vec2(4.4 * u, 3.6 * u));
+            painter.rect_stroke(outer, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+            let band =
+                egui::Rect::from_min_max(egui::pos2(outer.left(), outer.bottom() - 1.4 * u), outer.right_bottom());
+            painter.rect_filled(band, CornerRadius::ZERO, col);
+        }
+    }
+    resp.clicked()
 }
 
 /// 상자 없는 글자(표 · 로그 · 안내 · 항목 이름 · 구역 제목)가 시작하는 위치.
