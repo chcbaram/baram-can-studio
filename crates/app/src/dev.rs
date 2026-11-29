@@ -13,6 +13,8 @@
 //! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 이름 (File · Channel · View · Help) |
 //! | `BARAM_CAN_SCREENSHOT_THEME` | 테마 (dark · light). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_SIZE` | 창 크기 `가로x세로` (기본 1200x760) |
+//! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다 |
+//! | `BARAM_CAN_SCREENSHOT_VIEW` | 수신 표 보기 `trace` · `byid`, 뒤에 `+ids` 를 붙이면 ID 목록도 |
 //!
 //! 캡처 모드에서는 설정을 저장하지 않는다.
 
@@ -20,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use baram_can_core::log::Dir;
+use baram_can_proto::can::{Frame, FrameFormat, IdType};
 use eframe::egui;
 
 /// 창이 뜨고 글꼴 · 배치가 자리 잡을 때까지 기다리는 시간.
@@ -31,6 +35,8 @@ pub struct Shot {
     path: String,
     pub menu: Option<String>,
     pub theme: Option<String>,
+    pub demo: bool,
+    pub view: Option<String>,
     size: Option<[f32; 2]>,
     start: Instant,
     requested: bool,
@@ -45,6 +51,8 @@ impl Shot {
             path,
             menu: var("BARAM_CAN_SCREENSHOT_MENU"),
             theme: var("BARAM_CAN_SCREENSHOT_THEME"),
+            demo: var("BARAM_CAN_SCREENSHOT_DEMO").is_some_and(|v| v != "0"),
+            view: var("BARAM_CAN_SCREENSHOT_VIEW"),
             size: Self::size_from_env(),
             start: Instant::now(),
             requested: false,
@@ -94,4 +102,31 @@ fn save_png(path: &str, img: &egui::ColorImage) -> Result<(), String> {
     enc.set_depth(png::BitDepth::Eight);
     let mut wr = enc.write_header().map_err(|e| e.to_string())?;
     wr.write_image_data(&rgba).map_err(|e| e.to_string())
+}
+
+/// 캡처용 가짜 기록: (시각 µs, 채널, 방향, 프레임). 채널 1 · 2, 1.4 초 동안.
+/// 0x100 은 10 ms 주기로 카운터가 바뀌고, 0x7DF 는 TX 요청, 0x7E8 은 응답, EXT · FD 도 섞었다.
+pub fn demo_frames() -> Vec<(u64, u8, Dir, Frame)> {
+    let mut v = Vec::new();
+    let std = |id, d: &[u8]| Frame::new(id, IdType::Std, FrameFormat::Classic, d).unwrap();
+    for i in 0..140u64 {
+        let t = i * 10_000;
+        let c = i as u8;
+        v.push((t, 1, Dir::Rx, std(0x100, &[c, 0x00, 0x12, 0x34, 0x56, 0x78, 0x9A, c.wrapping_mul(3)])));
+        if i % 5 == 0 {
+            v.push((t + 2_000, 1, Dir::Rx, std(0x123, &[0x11, 0x22, (i / 5) as u8, 0x44])));
+        }
+        if i % 10 == 0 {
+            let ext = Frame::new(0x18DA_F110, IdType::Ext, FrameFormat::Classic, &[0x02, 0x10, 0x03]).unwrap();
+            v.push((t + 4_000, 2, Dir::Rx, ext));
+            let fd = Frame::new(0x2A0, IdType::Std, FrameFormat::FdBrs, &[(i / 10) as u8; 12]).unwrap();
+            v.push((t + 5_000, 2, Dir::Rx, fd));
+        }
+        if i % 20 == 0 {
+            v.push((t + 6_000, 1, Dir::Tx, std(0x7DF, &[0x02, 0x01, 0x0D, 0, 0, 0, 0, 0])));
+            v.push((t + 7_500, 1, Dir::Rx, std(0x7E8, &[0x03, 0x41, 0x0D, (i / 2) as u8, 0, 0, 0, 0])));
+        }
+    }
+    v.sort_by_key(|x| x.0);
+    v
 }

@@ -56,6 +56,44 @@ pub fn time_ms(t_ms: u64) -> String {
     s
 }
 
+/// 마이크로초를 "mm:ss.mmm" 로 (표의 Time 열).
+pub fn time_us(t_us: u64) -> String {
+    time_ms(t_us / 1000)
+}
+
+/// 간격(µs)을 밀리초로 "12.3" (Δt · Cycle 열). PC 가 받은 시각이라 USB 묶음 때문에 0.1 ms 밑은 의미가 없다.
+pub fn dt_ms(us: u64) -> String {
+    let mut s = String::new();
+    let _ = write!(s, "{}.{}", us / 1000, (us % 1000) / 100);
+    s
+}
+
+/// Find 칸의 글자가 이 프레임에 맞는지. 대소문자 · 공백은 무시한다.
+/// - ID 16진(`fmt::id` 모양)에 들어 있으면 맞음. 예) "7DF", "12"
+/// - 데이터 16진에 바이트 단위로 들어 있으면 맞음. 예) "02 01 0D", "0201"
+///
+/// `needle` 은 `find_needle` 로 미리 정리해 둔 것 (대문자 16진만).
+pub fn find_match(f: &Frame, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if id(f).contains(needle) {
+        return true;
+    }
+    if needle.len() % 2 != 0 {
+        return false;
+    }
+    let data = hex(f.payload()).replace(' ', "");
+    // 바이트 경계(짝수 위치)에서만 맞춘다: "0102" 에서 "10" 은 맞지 않게.
+    data.match_indices(needle).any(|(i, _)| i % 2 == 0)
+}
+
+/// Find 칸 글자를 `find_match` 용으로: 공백을 빼고 대문자로. 16진이 아닌 글자가 있으면 None.
+pub fn find_needle(s: &str) -> Option<String> {
+    let n: String = s.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).collect();
+    n.chars().all(|c| c.is_ascii_hexdigit()).then_some(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +105,20 @@ mod tests {
         assert_eq!(kind(&f), "STD FD BRS");
         assert_eq!(data_hex(&f), "01 AB");
         assert_eq!(time_ms(61_005), "01:01.005");
+        assert_eq!(time_us(61_005_400), "01:01.005");
+        assert_eq!(dt_ms(10_250), "10.2");
+    }
+
+    #[test]
+    fn find() {
+        let f = Frame::new(0x7DF, IdType::Std, FrameFormat::Classic, &[0x02, 0x01, 0x0D]).unwrap();
+        let m = |s: &str| find_match(&f, &find_needle(s).unwrap());
+        assert!(m("7df"));
+        assert!(m("01 0d"));
+        assert!(m("02010D"));
+        assert!(!m("10")); // 바이트 경계가 아님 (02 01 → "0201" 의 가운데)
+        assert!(!m("FF"));
+        assert!(m(""));
+        assert_eq!(find_needle("zz"), None);
     }
 }

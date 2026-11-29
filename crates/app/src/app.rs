@@ -11,15 +11,16 @@
 //!
 //! 장치 하나 = 채널 하나. 채널마다 작업 스레드가 따로 돈다 (`backend::spawn_worker`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use baram_can_core::fmt;
 use baram_can_core::log::{Dir, MsgLog};
+use baram_can_core::stats::{IdStat, IdStats, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
-use baram_can_proto::can::{dlc_to_len, Bitrate};
+use baram_can_proto::can::{dlc_to_len, Bitrate, Frame, IdType};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
@@ -32,6 +33,10 @@ const MODES: [&str; 3] = ["NORMAL", "MONITOR", "LOOPBACK"];
 
 /// 장치 목록 다시 읽기.
 const KEY_SCAN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F5);
+/// 수신 표 일시정지 / 다시 시작 (글자 입력 칸에 있지 않을 때만).
+const KEY_PAUSE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Space);
+/// By ID 보기에서 바뀐 바이트를 강조하는 시간.
+const CHANGED_HOLD_US: u64 = 1_000_000;
 /// 고른 송신 줄 보내기. macOS 는 Cmd, 나머지는 Ctrl.
 const KEY_SEND: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
 
@@ -95,6 +100,15 @@ pub struct App {
     alias_edit: (ChId, String),
     log: Vec<(Lvl, String)>,
     msgs: MsgLog,
+    /// ID 별 개수 · 주기 · 바뀐 바이트 (By ID 보기, Δt).
+    stats: IdStats,
+    /// 일시정지 중에는 표에 넣지 않고 개수만 센다.
+    paused: bool,
+    /// Find 칸 (ID 나 데이터 16진).
+    find: String,
+    /// 화면에서 숨긴 ID (ext, id). ID 목록 패널에서 고른다. 장치 필터(HW filter)와는 별개.
+    hidden: BTreeSet<(bool, u32)>,
+    show_ids: bool,
     t0: Instant,
     repeat: Option<Instant>,
     theme_applied: (String, f32),
@@ -116,6 +130,11 @@ impl App {
         let (bus, events) = backend::event_bus(move || ctx.request_repaint());
         let mut app = Self {
             msgs: MsgLog::new(s.rx_max),
+            stats: IdStats::new(),
+            paused: false,
+            find: String::new(),
+            hidden: BTreeSet::new(),
+            show_ids: false,
             s,
             bus,
             events,
@@ -134,11 +153,54 @@ impl App {
             shot,
         };
         app.scan();
+        app.apply_shot_options();
         app
+    }
+
+    /// 개발용 캡처 옵션: 가짜 기록, 수신 표 보기.
+    fn apply_shot_options(&mut self) {
+        let Some(shot) = &self.shot else { return };
+        let (demo, view) = (shot.demo, shot.view.clone().unwrap_or_default());
+        self.s.by_id = view.starts_with("byid");
+        self.show_ids = view.contains("+ids");
+        if demo {
+            self.names.insert(1, "CAN1".into());
+            self.names.insert(2, "CAN2".into());
+            for (t, ch, dir, f) in dev::demo_frames() {
+                let dt = self.stats.update(t, ch, dir, &f);
+                self.msgs.push(t, ch, dir, f, dt);
+            }
+        }
     }
 
     fn now_ms(&self) -> u64 {
         self.t0.elapsed().as_millis() as u64
+    }
+
+    fn now_us(&self) -> u64 {
+        self.t0.elapsed().as_micros() as u64
+    }
+
+    /// 송수신 프레임 하나를 기록한다. 일시정지 중이면 개수만 센다.
+    fn record(&mut self, ch: ChId, dir: Dir, f: Frame) {
+        if self.paused {
+            self.msgs.count_only(dir);
+            return;
+        }
+        let t = self.now_us();
+        let dt = self.stats.update(t, ch, dir, &f);
+        self.msgs.push(t, ch, dir, f, dt);
+    }
+
+    fn clear_trace(&mut self) {
+        self.msgs.clear();
+        self.stats.clear();
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        let msg = if self.paused { "trace paused" } else { "trace resumed" };
+        self.logln(Lvl::Info, msg);
     }
 
     fn logln(&mut self, lvl: Lvl, s: impl Into<String>) {
@@ -283,8 +345,7 @@ impl App {
             // 가장 많이 오는 것. 이름을 만들지 않고 바로 넣는다.
             let ev = match ev {
                 Event::CanRx(f) => {
-                    let t = self.now_ms();
-                    self.msgs.push(t, id, Dir::Rx, f);
+                    self.record(id, Dir::Rx, f);
                     continue;
                 }
                 ev => ev,
@@ -357,8 +418,7 @@ impl App {
             }
         }
         for (id, f) in out {
-            let t = self.now_ms();
-            self.msgs.push(t, id, Dir::Tx, f);
+            self.record(id, Dir::Tx, f);
             if let Some(c) = self.ch(id) {
                 c.job(Job::CanSend(f));
             }
@@ -374,9 +434,6 @@ impl App {
         egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
             // 두 번째 인자: 그 메뉴에 체크 · 라디오 항목이 있으면 true (모든 줄 앞에 표시 칸).
             theme::menu_top(ui, "File", false, force("File"), |ui, m| {
-                if ui.button(m.item("Clear messages")).clicked() {
-                    self.msgs.clear();
-                }
                 if ui.button(m.item("Clear log")).clicked() {
                     self.log.clear();
                 }
@@ -413,6 +470,23 @@ impl App {
                     self.send_selected(true);
                 }
             });
+            theme::menu_top(ui, "Trace", true, force("Trace"), |ui, m| {
+                let pause = egui::Button::new(m.item(if self.paused { "Resume" } else { "Pause" }))
+                    .shortcut_text(ui.ctx().format_shortcut(&KEY_PAUSE));
+                if ui.add(pause).clicked() {
+                    self.toggle_pause();
+                }
+                if ui.button(m.item("Clear")).clicked() {
+                    self.clear_trace();
+                }
+                theme::menu_sep(ui);
+                m.radio(ui, &mut self.s.by_id, false, "Chronological");
+                m.radio(ui, &mut self.s.by_id, true, "By ID");
+                theme::menu_sep(ui);
+                m.check(ui, &mut self.s.auto_scroll, "Auto scroll");
+                m.check(ui, &mut self.show_ids, "ID list");
+                m.check(ui, &mut self.s.show_hw_ts, "HW timestamp column");
+            });
             theme::menu_top(ui, "View", true, force("View"), |ui, m| {
                 for p in theme::ALL {
                     m.radio(ui, &mut self.s.theme, p.name.to_string(), p.label);
@@ -423,7 +497,6 @@ impl App {
                     }
                 });
                 theme::menu_sep(ui);
-                m.check(ui, &mut self.s.auto_scroll, "Auto scroll");
                 m.check(ui, &mut self.s.show_log, "Log panel");
             });
             theme::menu_top(ui, "Help", false, force("Help"), |ui, m| {
@@ -633,34 +706,157 @@ impl App {
 
     fn msg_table(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Trace");
+        let needle = fmt::find_needle(&self.find);
         ui.horizontal(|ui| {
-            if ui.button("Clear").clicked() {
-                self.msgs.clear();
+            let pause = if self.paused { "Resume" } else { "Pause" };
+            let hint = format!("{} pause / resume", ui.ctx().format_shortcut(&KEY_PAUSE));
+            if ui.button(pause).on_hover_text(hint).clicked() {
+                self.toggle_pause();
             }
-            ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
-            ui.weak(format!("{} / {} rows", self.msgs.len(), self.msgs.capacity()));
+            if ui.button("Clear").clicked() {
+                self.clear_trace();
+            }
+            theme::sep(ui);
+            ui.selectable_value(&mut self.s.by_id, false, "Chronological");
+            ui.selectable_value(&mut self.s.by_id, true, "By ID");
+            theme::sep(ui);
+            ui.label(theme::text(ui, "FIND", Tone::Dim));
+            let mut te = egui::TextEdit::singleline(&mut self.find).hint_text("ID or data hex").desired_width(130.0);
+            if needle.is_none() {
+                te = te.text_color(theme::tone(ui, Tone::Err));
+            }
+            ui.add(te).on_hover_text("ID: 7DF, 12 · data (byte aligned): 02 01 0D");
+            let ids =
+                if self.hidden.is_empty() { "IDs".to_string() } else { format!("IDs ({} hidden)", self.hidden.len()) };
+            ui.toggle_value(&mut self.show_ids, ids);
+            if !self.s.by_id {
+                ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
+            }
+            if self.paused {
+                ui.label(theme::text(ui, "PAUSED", Tone::Warn));
+            }
         });
+        let needle = needle.unwrap_or_default();
+        if self.s.by_id {
+            self.by_id_table(ui, &needle);
+        } else {
+            self.trace_table(ui, &needle);
+        }
+    }
+
+    /// 화면 필터(숨긴 ID · Find)에 걸리지 않으면 true.
+    fn visible(hidden: &BTreeSet<(bool, u32)>, needle: &str, f: &Frame) -> bool {
+        !hidden.contains(&(f.id_type == IdType::Ext, f.id)) && fmt::find_match(f, needle)
+    }
+
+    /// 시간 순 기록. 모든 채널 · 방향이 한 표에.
+    fn trace_table(&mut self, ui: &mut egui::Ui, needle: &str) {
+        let filtering = !needle.is_empty() || !self.hidden.is_empty();
+        // 거를 때만 보이는 줄 번호를 만든다 (10,000 줄이면 1 ms 안팎).
+        let rows: Vec<usize> = if filtering {
+            (0..self.msgs.len())
+                .filter(|&i| self.msgs.get(i).is_some_and(|e| Self::visible(&self.hidden, needle, &e.frame)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let n = if filtering { rows.len() } else { self.msgs.len() };
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-        let rx_col = ui.visuals().text_color();
+        let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
+        let hw = self.s.show_hw_ts;
         let names = &self.names;
-        TableBuilder::new(ui)
+
+        let mut heads = vec!["Time", "Δt ms", "Ch", "Dir", "ID", "Type", "Len"];
+        let mut tb = TableBuilder::new(ui)
             .id_salt("msgs")
             .striped(true)
+            .stick_to_bottom(self.s.auto_scroll)
             // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .stick_to_bottom(self.s.auto_scroll)
+            .column(Column::exact(100.0))
+            .column(Column::exact(70.0))
+            .column(Column::exact(60.0))
+            .column(Column::exact(36.0))
+            .column(Column::exact(80.0))
+            .column(Column::exact(100.0))
+            .column(Column::exact(36.0));
+        if hw {
+            heads.push("HW ts");
+            tb = tb.column(Column::exact(60.0));
+        }
+        heads.push("Data");
+        tb = tb.column(Column::remainder());
+        tb.header(row_h, |mut h| {
+            for (i, t) in heads.iter().enumerate() {
+                h.col(|ui| {
+                    // 첫 열만 들인다: 위쪽 버튼 글자와 시작 위치를 맞춘다 (줄무늬 바탕은 가장자리부터).
+                    if i == 0 {
+                        ui.add_space(theme::TEXT_INSET);
+                    }
+                    theme::head(ui, t);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(row_h, n, |mut row| {
+                let i = if filtering { rows[row.index()] } else { row.index() };
+                let Some(e) = self.msgs.get(i) else { return };
+                let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
+                let mut cells = vec![
+                    fmt::time_us(e.t_us),
+                    e.dt_us.map(fmt::dt_ms).unwrap_or_default(),
+                    names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
+                    if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                    fmt::id(&e.frame),
+                    fmt::kind(&e.frame).into(),
+                    e.frame.len.to_string(),
+                ];
+                if hw {
+                    cells.push(e.frame.timestamp.to_string());
+                }
+                cells.push(fmt::data_hex(&e.frame));
+                for (i, c) in cells.into_iter().enumerate() {
+                    row.col(|ui| {
+                        if i == 0 {
+                            ui.add_space(theme::TEXT_INSET);
+                        }
+                        ui.label(RichText::new(c).color(col));
+                    });
+                }
+            });
+        });
+    }
+
+    /// ID 마다 한 줄 (채널 · 방향별). 마지막 값으로 덮어쓰고 개수 · 주기를 보인다. 최근에 바뀐 바이트는 강조.
+    fn by_id_table(&mut self, ui: &mut egui::Ui, needle: &str) {
+        let rows: Vec<(&Key, &IdStat)> =
+            self.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, needle, &s.frame)).collect();
+        let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+        let rx_col = theme::tone(ui, Tone::Normal);
+        let tx_col = theme::tone(ui, Tone::Info);
+        let hot = theme::tone(ui, Tone::Warn);
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let now = self.now_us();
+        let names = &self.names;
+        // 강조가 시간이 지나면 꺼지도록 가끔 다시 그린다.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+
+        TableBuilder::new(ui)
+            .id_salt("by_id")
+            .striped(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(90.0))
             .column(Column::exact(60.0))
-            .column(Column::exact(80.0))
-            .column(Column::exact(40.0))
+            .column(Column::exact(36.0))
             .column(Column::exact(100.0))
             .column(Column::exact(36.0))
+            .column(Column::exact(70.0))
+            .column(Column::exact(80.0))
             .column(Column::remainder())
             .header(row_h, |mut h| {
-                for (i, t) in ["Time", "Ch", "ID", "Dir", "Type", "Len", "Data"].into_iter().enumerate() {
+                for (i, t) in ["ID", "Ch", "Dir", "Type", "Len", "Count", "Cycle ms", "Data"].into_iter().enumerate() {
                     h.col(|ui| {
-                        // 첫 열만 들인다: 위쪽 버튼 글자와 시작 위치를 맞춘다 (줄무늬 바탕은 가장자리부터).
                         if i == 0 {
                             ui.add_space(theme::TEXT_INSET);
                         }
@@ -669,17 +865,18 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(row_h, self.msgs.len(), |mut row| {
-                    let Some(e) = self.msgs.get(row.index()) else { return };
-                    let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
+                body.rows(row_h, rows.len(), |mut row| {
+                    let (k, st) = rows[row.index()];
+                    let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
+                    let f = &st.frame;
                     let cells = [
-                        fmt::time_ms(e.t_ms),
-                        names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
-                        fmt::id(&e.frame),
-                        if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
-                        fmt::kind(&e.frame).into(),
-                        e.frame.len.to_string(),
-                        fmt::data_hex(&e.frame),
+                        fmt::id(f),
+                        names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)),
+                        if k.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                        fmt::kind(f).into(),
+                        f.len.to_string(),
+                        st.count.to_string(),
+                        st.cycle_us.map(fmt::dt_ms).unwrap_or_default(),
                     ];
                     for (i, c) in cells.into_iter().enumerate() {
                         row.col(|ui| {
@@ -689,8 +886,58 @@ impl App {
                             ui.label(RichText::new(c).color(col));
                         });
                     }
+                    row.col(|ui| {
+                        let mut job = egui::text::LayoutJob::default();
+                        for (i, b) in f.payload().iter().enumerate() {
+                            let t = st.changed_us[i];
+                            let c = if t != 0 && now.saturating_sub(t) < CHANGED_HOLD_US { hot } else { col };
+                            let tf = egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                            job.append(&format!("{b:02X}"), if i == 0 { 0.0 } else { 8.0 }, tf);
+                        }
+                        ui.label(job);
+                    });
                 });
             });
+    }
+
+    /// 받은 ID 목록. 체크를 끄면 그 ID 를 Trace · By ID 에서 숨긴다 (장치 필터와는 별개).
+    fn id_panel(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "IDs");
+        ui.horizontal(|ui| {
+            if ui.button("All").clicked() {
+                self.hidden.clear();
+            }
+            if ui.button("None").clicked() {
+                self.hidden = self.stats.iter().map(|(k, _)| (k.ext, k.id)).collect();
+            }
+        });
+        // (ext, id) → 개수 (채널 · 방향 합). 지금은 안 보이는 숨긴 ID 도 목록에 남긴다.
+        let mut ids: BTreeMap<(bool, u32), u64> = BTreeMap::new();
+        for (k, st) in self.stats.iter() {
+            *ids.entry((k.ext, k.id)).or_default() += st.count;
+        }
+        for h in &self.hidden {
+            ids.entry(*h).or_default();
+        }
+        if ids.is_empty() {
+            theme::inset(ui, |ui| ui.weak("No frames yet."));
+        }
+        egui::ScrollArea::vertical().id_salt("ids").auto_shrink(false).show(ui, |ui| {
+            for ((ext, id), n) in ids {
+                let mut on = !self.hidden.contains(&(ext, id));
+                let label = if ext { format!("{id:08X}") } else { format!("{id:03X}") };
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on, label).changed() {
+                        if on {
+                            self.hidden.remove(&(ext, id));
+                        } else {
+                            self.hidden.insert((ext, id));
+                        }
+                    }
+                    ui.label(theme::text(ui, n.to_string(), Tone::Dim));
+                });
+            }
+        });
     }
 
     fn tx_list(&mut self, ui: &mut egui::Ui) {
@@ -750,13 +997,22 @@ impl App {
                 theme::sep(ui);
             }
             ui.label(format!("RX {}  TX {}", self.msgs.rx_count(), self.msgs.tx_count()));
+            if self.paused {
+                theme::sep(ui);
+                ui.label(theme::text(ui, "PAUSED", Tone::Warn));
+            }
             if self.repeat.is_some() {
                 theme::sep(ui);
                 ui.label(theme::text(ui, format!("REPEAT {} ms", self.s.repeat_ms), Tone::Info));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
-                let hint = format!("{} send · {} scan", ctx.format_shortcut(&KEY_SEND), ctx.format_shortcut(&KEY_SCAN));
+                let hint = format!(
+                    "{} pause · {} send · {} scan",
+                    ctx.format_shortcut(&KEY_PAUSE),
+                    ctx.format_shortcut(&KEY_SEND),
+                    ctx.format_shortcut(&KEY_SCAN)
+                );
                 ui.label(theme::text(ui, hint, Tone::Dim));
             });
         });
@@ -848,6 +1104,10 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SCAN)) {
             self.scan();
         }
+        // Space 는 글자 입력 칸에 있을 때 공백이어야 하므로 그때는 가로채지 않는다.
+        if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_shortcut(&KEY_PAUSE)) {
+            self.toggle_pause();
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SEND)) && self.any_open() {
             self.send_selected(true);
         }
@@ -894,6 +1154,14 @@ impl eframe::App for App {
             .min_size(120.0)
             .max_size((h * 0.35).max(120.0))
             .show(ui, |ui| self.tx_list(ui));
+        if self.show_ids {
+            egui::Panel::right("ids")
+                .frame(frame)
+                .resizable(true)
+                .default_size(180.0)
+                .min_size(140.0)
+                .show(ui, |ui| self.id_panel(ui));
+        }
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());

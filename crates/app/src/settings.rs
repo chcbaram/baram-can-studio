@@ -21,6 +21,10 @@ pub struct Settings {
     pub channels: Vec<ChCfg>,
     pub rx_max: usize,
     pub auto_scroll: bool,
+    /// 수신 표 보기: false 면 Trace(시간 순), true 면 By ID(ID 마다 한 줄).
+    pub by_id: bool,
+    /// 보드 timestamp 열 (Frame.timestamp, 지금 펌웨어는 ms 아래 16비트).
+    pub show_hw_ts: bool,
     pub show_log: bool,
     pub repeat_ms: u32,
     pub tx_lines: Vec<TxLine>,
@@ -36,6 +40,8 @@ impl Default for Settings {
             channels: Vec::new(),
             rx_max: 10_000,
             auto_scroll: true,
+            by_id: false,
+            show_hw_ts: false,
             show_log: true,
             repeat_ms: 100,
             tx_lines: vec![TxLine::default()],

@@ -3,7 +3,7 @@
 use alloc::collections::VecDeque;
 use baram_can_proto::can::Frame;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dir {
     Rx,
     Tx,
@@ -13,8 +13,10 @@ pub enum Dir {
 pub struct Entry {
     /// 기록 순번. 지워져도 계속 올라간다 (표에서 몇 개를 놓쳤는지 알 수 있게).
     pub seq: u64,
-    /// 호스트 시각(ms). 시계는 호출하는 쪽이 준다 (no_std 라서).
-    pub t_ms: u64,
+    /// 호스트 시각(µs). 시계는 호출하는 쪽이 준다 (no_std 라서).
+    pub t_us: u64,
+    /// 같은 ID · 채널 · 방향의 직전 프레임과의 간격(µs). 처음이면 없다 (`stats::IdStats::update`).
+    pub dt_us: Option<u64>,
     /// 채널 번호. 어느 장치에서 온(나간) 것인지. 번호와 이름의 대응은 앱이 갖는다.
     pub ch: u8,
     pub dir: Dir,
@@ -35,7 +37,7 @@ impl MsgLog {
         Self { cap: cap.max(1), next_seq: 0, rx_count: 0, tx_count: 0, items: VecDeque::with_capacity(cap.min(4096)) }
     }
 
-    pub fn push(&mut self, t_ms: u64, ch: u8, dir: Dir, frame: Frame) {
+    pub fn push(&mut self, t_us: u64, ch: u8, dir: Dir, frame: Frame, dt_us: Option<u64>) {
         if self.items.len() == self.cap {
             self.items.pop_front();
         }
@@ -43,8 +45,16 @@ impl MsgLog {
             Dir::Rx => self.rx_count += 1,
             Dir::Tx => self.tx_count += 1,
         }
-        self.items.push_back(Entry { seq: self.next_seq, t_ms, ch, dir, frame });
+        self.items.push_back(Entry { seq: self.next_seq, t_us, dt_us, ch, dir, frame });
         self.next_seq += 1;
+    }
+
+    /// 표에 넣지 않고 개수만 센다 (일시정지 중).
+    pub fn count_only(&mut self, dir: Dir) {
+        match dir {
+            Dir::Rx => self.rx_count += 1,
+            Dir::Tx => self.tx_count += 1,
+        }
     }
 
     pub fn clear(&mut self) {
@@ -90,13 +100,15 @@ mod tests {
         let mut l = MsgLog::new(3);
         for i in 0..5 {
             let f = Frame { id: i, ..Default::default() };
-            l.push(i as u64, (i % 2) as u8, Dir::Rx, f);
+            l.push(i as u64, (i % 2) as u8, Dir::Rx, f, None);
         }
+        l.count_only(Dir::Rx);
         assert_eq!(l.len(), 3);
         assert_eq!(l.get(0).unwrap().frame.id, 2);
         assert_eq!(l.get(0).unwrap().seq, 2);
         assert_eq!(l.get(0).unwrap().ch, 0);
         assert_eq!(l.get(1).unwrap().ch, 1);
-        assert_eq!(l.rx_count(), 5);
+        assert_eq!(l.rx_count(), 6);
+        assert_eq!(l.len(), 3);
     }
 }

@@ -39,3 +39,11 @@ slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는
   앱에서 바꾸려면 netlink 와 CAP_NET_ADMIN 이 필요하다 — 처음에는 「설정은 밖에서」 로 두고 화면에 안내만 한다.
 - 시험: `sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up`, 다른 터미널에서 `candump vcan0` / `cansend vcan0 123#11223344`.
 - macOS · Windows 빌드에서는 목록이 비고 `open` 이 오류를 돌려준다 (지금 자리만 있는 코드가 그렇게 되어 있다).
+
+## 5. candleLight (gs_usb) — 후보
+
+CANable 등은 펌웨어에 따라 slcan(시리얼) 또는 candleLight(gs_usb, USB bulk) 로 동작한다 (canable.io, 2026-11-29 확인).
+candleLight 는 시리얼 포트가 아니므로 `serialport` 로는 안 되고 USB 직접 통신(`nusb` · `rusb`)이 필요하다.
+Linux 는 커널 gs_usb 드라이버가 SocketCAN 으로 보여 주므로 S6 으로 된다. macOS · Windows 는 별도 백엔드.
+S5(slcan) 다음 후보.
+
