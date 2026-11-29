@@ -1,0 +1,401 @@
+//! 가상 장치 — 장치 없이 기능을 시험할 때 쓴다 (모든 OS, python 필요 없음).
+//!
+//! ```text
+//!  Virtual 1 ─┐
+//!  Virtual 2 ─┼── 가상 버스 (앱 안, 전역) ──┬── 가짜 ECU: 주기 프레임
+//!             │                            └── OBD 요청(7DF 02 01 xx)에 응답(7E8)
+//! ```
+//!
+//! - NORMAL: 보낸 프레임을 버스의 다른 가상 장치가 받는다 (CAN 처럼 보낸 장치 자신은 받지 않는다).
+//! - LOOPBACK: 보낸 프레임이 자기에게만 돌아온다 (STM32 내부 루프백과 같음). 버스로는 안 나간다.
+//! - MONITOR: 받기만 한다. 보내기는 오류.
+//! - 하드웨어 필터: 펌웨어와 같은 규칙 (STD · EXT 필터 하나씩, MASK 는 (id & mask) == (filter & mask),
+//!   RANGE 는 id1 ≤ id ≤ id2, 안 걸리면 버림). 처음에는 둘 다 모두 받기.
+//! - 비트레이트는 보지 않는다 (서로 달라도 받는다).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use baram_can_proto::boot::VersionResp;
+use baram_can_proto::can::{Filter, FilterType, Frame, FrameFormat, IdType, Mode, OpenOpt};
+
+use super::{Caps, Device, Emitter, Kind, Target};
+
+/// 목록에 보이는 가상 장치 수.
+const COUNT: usize = 2;
+
+pub fn scan() -> Vec<Target> {
+    (1..=COUNT)
+        .map(|i| Target {
+            kind: Kind::Virtual,
+            name: format!("Virtual {i}"),
+            desc: "simulated device on a shared virtual bus (no hardware)".into(),
+        })
+        .collect()
+}
+
+pub fn open(name: &str, em: Emitter) -> Result<Box<dyn Device>, String> {
+    VirtualDev::open(name, em).map(|d| Box::new(d) as Box<dyn Device>)
+}
+
+// ── 가상 버스 ────────────────────────────────────────────
+
+struct Node {
+    id: u64,
+    tx: Sender<Frame>,
+    /// CAN 이 열려 있고 그 모드. 닫혀 있으면 None.
+    mode: Option<Mode>,
+    /// [STD, EXT] 필터.
+    filters: [Filter; 2],
+}
+
+#[derive(Default)]
+struct Bus {
+    nodes: Vec<Node>,
+    next_id: u64,
+}
+
+impl Bus {
+    /// 버스에 실린 프레임을 열린 장치들에게 (보낸 장치 `from` 은 빼고).
+    fn deliver(&self, from: Option<u64>, f: &Frame) {
+        for n in &self.nodes {
+            if n.mode.is_some() && Some(n.id) != from && pass(&n.filters, f) {
+                let _ = n.tx.send(*f);
+            }
+        }
+    }
+
+    fn any_open(&self) -> bool {
+        self.nodes.iter().any(|n| n.mode.is_some())
+    }
+}
+
+fn bus() -> &'static Mutex<Bus> {
+    static BUS: OnceLock<Mutex<Bus>> = OnceLock::new();
+    BUS.get_or_init(|| {
+        // 가짜 ECU 는 버스가 처음 쓰일 때 한 번 띄우고, 열린 장치가 없으면 쉰다.
+        thread::Builder::new().name("virtual-ecu".into()).spawn(ecu).expect("spawn virtual ecu");
+        Mutex::new(Bus::default())
+    })
+}
+
+fn lock() -> std::sync::MutexGuard<'static, Bus> {
+    bus().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn accept_all(id_type: IdType) -> Filter {
+    Filter { ftype: FilterType::Mask, id_type, id1: 0, id2: 0 }
+}
+
+fn pass(filters: &[Filter; 2], f: &Frame) -> bool {
+    let flt = &filters[if f.id_type == IdType::Ext { 1 } else { 0 }];
+    match flt.ftype {
+        FilterType::Mask => (f.id & flt.id2) == (flt.id1 & flt.id2),
+        FilterType::Range => (flt.id1..=flt.id2).contains(&f.id),
+    }
+}
+
+// ── 가짜 ECU ─────────────────────────────────────────────
+
+/// 버스에 흐르는 주기 프레임과 OBD 응답. 1 ms 마다 깨어 때가 된 것을 보낸다.
+fn ecu() {
+    let t0 = Instant::now();
+    let mut tick: u64 = 0;
+    loop {
+        thread::sleep(Duration::from_millis(1));
+        let ms = t0.elapsed().as_millis() as u64;
+        if ms <= tick {
+            continue;
+        }
+        let bus = lock();
+        if !bus.any_open() {
+            tick = ms;
+            continue;
+        }
+        while tick < ms {
+            tick += 1;
+            for f in ecu_frames(tick) {
+                bus.deliver(None, &f);
+            }
+        }
+    }
+}
+
+/// `ms` 시각에 버스에 나가는 가짜 ECU 프레임.
+fn ecu_frames(ms: u64) -> Vec<Frame> {
+    let std = |id, d: &[u8]| Frame::new(id, IdType::Std, FrameFormat::Classic, d).unwrap();
+    let mut v = Vec::new();
+    let n = ms / 10;
+    if ms % 10 == 0 {
+        // 엔진: 카운터 · 회전수(천천히 오르내림)
+        let rpm = 800 + ((n % 400) as i64 - 200).unsigned_abs() as u16 * 10;
+        let [hi, lo] = rpm.to_be_bytes();
+        v.push(std(0x100, &[n as u8, 0x00, hi, lo, 0x56, 0x78, 0x9A, (n as u8).wrapping_mul(3)]));
+    }
+    if ms % 50 == 3 {
+        v.push(std(0x123, &[0x11, 0x22, (ms / 50) as u8, 0x44]));
+    }
+    if ms % 100 == 5 {
+        let e = Frame::new(0x18DA_F110, IdType::Ext, FrameFormat::Classic, &[0x02, 0x10, 0x03]).unwrap();
+        v.push(e);
+        let fd = Frame::new(0x2A0, IdType::Std, FrameFormat::FdBrs, &[(ms / 100) as u8; 12]).unwrap();
+        v.push(fd);
+    }
+    if ms % 1000 == 7 {
+        v.push(std(0x700, &[0x05])); // 살아 있음 (heartbeat)
+    }
+    v
+}
+
+/// OBD-II 요청(7DF 02 01 PID)에 대한 응답(7E8 03 41 PID 값...). 아니면 None.
+fn obd_reply(f: &Frame) -> Option<Frame> {
+    let d = f.payload();
+    if f.id != 0x7DF || f.id_type != IdType::Std || d.len() < 3 || d[1] != 0x01 {
+        return None;
+    }
+    let pid = d[2];
+    let data: &[u8] = match pid {
+        0x0C => &[0x04, 0x41, 0x0C, 0x1A, 0xF8], // 회전수 1726 rpm
+        0x0D => &[0x03, 0x41, 0x0D, 0x3C],       // 속도 60 km/h
+        0x05 => &[0x03, 0x41, 0x05, 0x7B],       // 냉각수 83 °C
+        _ => &[0x03, 0x41, pid, 0x00],
+    };
+    let mut b = [0u8; 8];
+    b[..data.len()].copy_from_slice(data);
+    Frame::new(0x7E8, IdType::Std, FrameFormat::Classic, &b).ok()
+}
+
+// ── 장치 ────────────────────────────────────────────────
+
+pub struct VirtualDev {
+    id: u64,
+    stop: Arc<AtomicBool>,
+    rx_thread: Option<JoinHandle<()>>,
+}
+
+impl VirtualDev {
+    fn open(name: &str, em: Emitter) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let id = {
+            let mut b = lock();
+            b.next_id += 1;
+            let id = b.next_id;
+            let filters = [accept_all(IdType::Std), accept_all(IdType::Ext)];
+            b.nodes.push(Node { id, tx, mode: None, filters });
+            id
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let h = thread::Builder::new()
+            .name(format!("virtual-rx-{name}"))
+            .spawn(move || rx_loop(rx, em, stop2))
+            .map_err(|e| e.to_string())?;
+        Ok(Self { id, stop, rx_thread: Some(h) })
+    }
+
+    fn with_node<R>(&self, f: impl FnOnce(&mut Node) -> R) -> Option<R> {
+        lock().nodes.iter_mut().find(|n| n.id == self.id).map(f)
+    }
+}
+
+/// 버스에서 온 프레임을 묶음으로 기록에 넣는다 (실제 장치의 수신 스레드와 같은 방식).
+fn rx_loop(rx: Receiver<Frame>, em: Emitter, stop: Arc<AtomicBool>) {
+    let mut batch = Vec::with_capacity(64);
+    while !stop.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(f) => batch.push(f),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        while batch.len() < 256 {
+            match rx.try_recv() {
+                Ok(f) => batch.push(f),
+                Err(_) => break,
+            }
+        }
+        em.rx(&batch);
+        em.wake();
+        batch.clear();
+    }
+}
+
+impl Device for VirtualDev {
+    fn caps(&self) -> Caps {
+        Caps { fd: true, hw_filter: true, modes: true, firmware_update: false, led: true }
+    }
+
+    fn version(&self) -> Option<VersionResp> {
+        virtual_version()
+    }
+
+    fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
+        self.with_node(|n| n.mode = Some(opt.mode)).ok_or("virtual device is gone".into())
+    }
+
+    fn can_close(&mut self) -> Result<(), String> {
+        self.with_node(|n| n.mode = None);
+        Ok(())
+    }
+
+    fn can_send(&mut self, f: &Frame) -> Result<(), String> {
+        let b = lock();
+        let me = b.nodes.iter().find(|n| n.id == self.id).ok_or("virtual device is gone")?;
+        match me.mode {
+            None => Err("CAN is not open".into()),
+            Some(Mode::Monitor) => Err("MONITOR mode: listen only".into()),
+            Some(Mode::Loopback) => {
+                if pass(&me.filters, f) {
+                    let _ = me.tx.send(*f);
+                }
+                Ok(())
+            }
+            Some(Mode::Normal) => {
+                b.deliver(Some(self.id), f);
+                if let Some(r) = obd_reply(f) {
+                    b.deliver(None, &r);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn set_filter(&mut self, f: &Filter) -> Result<(), String> {
+        let i = if f.id_type == IdType::Ext { 1 } else { 0 };
+        self.with_node(|n| n.filters[i] = *f).ok_or("virtual device is gone".into())
+    }
+
+    /// 마지막으로 바꾼 쪽(STD 가 기본)을 돌려준다.
+    fn get_filter(&mut self) -> Result<Filter, String> {
+        self.with_node(|n| {
+            let ext = n.filters[1];
+            if ext != accept_all(IdType::Ext) {
+                ext
+            } else {
+                n.filters[0]
+            }
+        })
+        .ok_or("virtual device is gone".into())
+    }
+
+    fn led(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn close(mut self: Box<Self>) {
+        lock().nodes.retain(|n| n.id != self.id);
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.rx_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// 장치 정보 화면에 보일 가짜 버전.
+fn virtual_version() -> Option<VersionResp> {
+    let ver = |v: &str, n: &str| {
+        let mut b = Vec::with_capacity(72);
+        b.extend_from_slice(&0x5645_5220u32.to_le_bytes());
+        for s in [v, n] {
+            let mut f = [0u8; 32];
+            f[..s.len()].copy_from_slice(s.as_bytes());
+            b.extend_from_slice(&f);
+        }
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b
+    };
+    let mut all = ver("V0.0.0", "VIRTUAL-BOOT");
+    all.extend(ver("V0.0.0", "VIRTUAL-CAN"));
+    all.extend(ver("", ""));
+    VersionResp::decode(&all).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    //! 가상 버스는 전역이라, 서로 끼어들지 않게 시험 하나에 모았다.
+    use super::*;
+    use crate::backend::{event_bus, spawn_worker, ChId, Event, Job};
+    use crate::recorder::Shared;
+    use baram_can_core::log::Dir;
+
+    fn std(id: u32, d: &[u8]) -> Frame {
+        Frame::new(id, IdType::Std, FrameFormat::Classic, d).unwrap()
+    }
+
+    fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !ok() {
+            assert!(Instant::now() < end, "timeout: {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn rx_ids(rec: &Shared, ch: ChId) -> Vec<u32> {
+        rec.lock().msgs.iter().filter(|e| e.ch == ch && e.dir == Dir::Rx).map(|e| e.frame.id).collect()
+    }
+
+    #[test]
+    fn virtual_bus() {
+        let rec = Shared::new(100_000);
+        let (bus, events) = event_bus(rec.clone(), || {});
+        let [t1, t2]: [Target; 2] = scan().try_into().unwrap();
+        let j1 = spawn_worker(&bus, 1);
+        let j2 = spawn_worker(&bus, 2);
+        j1.send(Job::Connect(t1)).unwrap();
+        j2.send(Job::Connect(t2)).unwrap();
+        let normal = crate::settings::ChCfg::default().open_opt();
+        j1.send(Job::CanOpen(normal)).unwrap();
+        j2.send(Job::CanOpen(normal)).unwrap();
+        let mut opened = 0;
+        while opened < 2 {
+            if let (_, Event::CanOpened(true)) = events.recv_timeout(Duration::from_secs(3)).expect("open") {
+                opened += 1;
+            }
+        }
+
+        // 가짜 ECU 프레임이 두 장치 모두에 온다
+        wait_until("ecu 0x100 on both", || rx_ids(&rec, 1).contains(&0x100) && rx_ids(&rec, 2).contains(&0x100));
+
+        // NORMAL: 1 이 보낸 것은 2 만 받는다
+        j1.send(Job::CanSend(std(0x555, &[1]), None)).unwrap();
+        wait_until("0x555 on ch2", || rx_ids(&rec, 2).contains(&0x555));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!rx_ids(&rec, 1).contains(&0x555), "sender must not receive its own frame");
+
+        // OBD 요청 → 7E8 응답이 버스에 (두 장치 모두)
+        j1.send(Job::CanSend(std(0x7DF, &[0x02, 0x01, 0x0D, 0, 0, 0, 0, 0]), None)).unwrap();
+        wait_until("obd reply", || rx_ids(&rec, 1).contains(&0x7E8) && rx_ids(&rec, 2).contains(&0x7E8));
+
+        // 필터: 2 가 STD 0x123 만 받게 (MASK 7FF)
+        let f = Filter { ftype: FilterType::Mask, id_type: IdType::Std, id1: 0x123, id2: 0x7FF };
+        j2.send(Job::CanSetFilter(f)).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let since = rec.lock().msgs.next_seq();
+        thread::sleep(Duration::from_millis(300));
+        let std_after: Vec<u32> = rec
+            .lock()
+            .msgs
+            .iter()
+            .filter(|e| e.seq >= since && e.ch == 2 && e.dir == Dir::Rx && e.frame.id_type == IdType::Std)
+            .map(|e| e.frame.id)
+            .collect();
+        assert!(!std_after.is_empty() && std_after.iter().all(|&id| id == 0x123), "filtered: {std_after:X?}");
+
+        // LOOPBACK: 다시 열면 보낸 것이 자기에게만
+        j1.send(Job::CanClose).unwrap();
+        j1.send(Job::CanOpen(crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt())).unwrap();
+        j1.send(Job::CanSend(std(0x666, &[2]), None)).unwrap();
+        wait_until("loopback on ch1", || rx_ids(&rec, 1).contains(&0x666));
+        assert!(!rx_ids(&rec, 2).contains(&0x666), "loopback must not reach the bus");
+
+        // MONITOR: 보내기는 실패 (기록에 TX 가 안 남는다)
+        j2.send(Job::CanClose).unwrap();
+        j2.send(Job::CanOpen(crate::settings::ChCfg { mode: 1, ..Default::default() }.open_opt())).unwrap();
+        j2.send(Job::CanSend(std(0x777, &[3]), None)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let r = rec.lock();
+        assert!(!r.msgs.iter().any(|e| e.frame.id == 0x777), "monitor mode must not send");
+    }
+}

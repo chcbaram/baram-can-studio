@@ -40,7 +40,13 @@ slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는
 - 시험: `sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up`, 다른 터미널에서 `candump vcan0` / `cansend vcan0 123#11223344`.
 - macOS · Windows 빌드에서는 목록이 비고 `open` 이 오류를 돌려준다 (지금 자리만 있는 코드가 그렇게 되어 있다).
 
-## 5. candleLight (gs_usb) — 후보
+## 5. 가상 장치 (`virtual_dev`)
+
+장치 없이 시험하는 백엔드. 장치 목록에 늘 `Virtual 1` · `Virtual 2` 가 나온다.
+가상 버스(전역)를 같이 쓰고, 가짜 ECU 가 주기 프레임을 흘리고 OBD 요청(7DF 02 01 xx)에 7E8 로 답한다.
+모드 · 하드웨어 필터는 stm32g4-fdcan 펌웨어와 같은 규칙. 새 백엔드를 만들 때 본보기로 볼 만하다 (수신 묶음 · `Emitter::rx`).
+
+## 6. candleLight (gs_usb) — 후보
 
 CANable 등은 펌웨어에 따라 slcan(시리얼) 또는 candleLight(gs_usb, USB bulk) 로 동작한다 (canable.io, 2026-11-29 확인).
 candleLight 는 시리얼 포트가 아니므로 `serialport` 로는 안 되고 USB 직접 통신(`nusb` · `rusb`)이 필요하다.

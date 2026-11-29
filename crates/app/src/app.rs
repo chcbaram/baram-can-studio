@@ -183,6 +183,13 @@ impl App {
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
+        if shot.virt {
+            // 가상 장치를 모두 붙인다. 연결되면 drain_events 에서 연다.
+            let virt: Vec<Target> = self.targets.iter().filter(|t| t.kind == backend::Kind::Virtual).cloned().collect();
+            for t in virt {
+                self.add_channel(t);
+            }
+        }
         if demo > 0 {
             self.demo_channels();
             let mut r = self.rec.lock();
@@ -435,6 +442,12 @@ impl App {
                         c.caps = caps;
                         c.version = version;
                         c.target = target;
+                    }
+                    // 개발용 캡처(_VIRTUAL): 연결되면 바로 연다
+                    if self.shot.as_ref().is_some_and(|s| s.virt) {
+                        if let Some(c) = self.ch(id) {
+                            c.job(Job::CanOpen(c.cfg.open_opt()));
+                        }
                     }
                 }
                 Event::Disconnected => {

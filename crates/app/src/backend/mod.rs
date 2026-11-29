@@ -8,6 +8,7 @@
 //! | `fdcan` | 동작 | stm32g4-fdcan USB CDC 전용 프로토콜 (baram-can-proto) |
 //! | `slcan` | 자리만 | Lawicel ASCII. CANable 등. FD 는 펌웨어마다 다름 |
 //! | `socketcan` | 자리만 | Linux 전용. can0 / vcan0 |
+//! | `virtual_dev` | 동작 | 앱 안의 가상 장치 · 가상 버스 · 가짜 ECU (장치 없이 시험) |
 //!
 //! 스레드 구조 (baram-ecat 과 같은 틀). 장치(채널) 하나마다 작업 스레드 하나:
 //! - 화면(egui): 채널마다 `Job` 을 보내고, 모든 채널의 `(ChId, Event)` 를 한 곳에서 받아 그린다.
@@ -19,6 +20,7 @@
 pub mod fdcan;
 pub mod slcan;
 pub mod socketcan;
+pub mod virtual_dev;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +39,8 @@ pub enum Kind {
     Fdcan,
     Slcan,
     SocketCan,
+    /// 앱 안의 가상 장치 (장치 없이 시험).
+    Virtual,
 }
 
 impl Kind {
@@ -45,6 +49,7 @@ impl Kind {
             Kind::Fdcan => "stm32g4-fdcan",
             Kind::Slcan => "slcan",
             Kind::SocketCan => "SocketCAN",
+            Kind::Virtual => "virtual",
         }
     }
 }
@@ -87,6 +92,8 @@ pub fn scan(all_ports: bool) -> Vec<Target> {
     // slcan · SocketCAN 은 자기 방식으로 장치를 알아보므로 늘 찾는다.
     v.extend(slcan::scan());
     v.extend(socketcan::scan());
+    // 가상 장치는 늘 맨 아래에 (장치 없이 시험)
+    v.extend(virtual_dev::scan());
     v
 }
 
@@ -231,6 +238,7 @@ fn connect(t: &Target, em: Emitter) -> Result<Box<dyn Device>, String> {
         Kind::Fdcan => fdcan::Fdcan::open(&t.name, em).map(|d| Box::new(d) as Box<dyn Device>),
         Kind::Slcan => slcan::open(&t.name, em),
         Kind::SocketCan => socketcan::open(&t.name, em),
+        Kind::Virtual => virtual_dev::open(&t.name, em),
     }
 }
 

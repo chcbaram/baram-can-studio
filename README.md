@@ -10,7 +10,7 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
 |---|---|
 | 상태 | **개발 중** — 보드 흉내(가짜 장치)로 확인. 실제 보드 확인 전 |
 | OS | macOS · Windows · Linux (같은 화면) |
-| 장치 | stm32g4-fdcan (USB CDC). slcan · SocketCAN 은 예정 |
+| 장치 | stm32g4-fdcan (USB CDC), 가상 장치(장치 없이 시험). slcan · SocketCAN 은 예정 |
 | 화면 언어 | English · 한국어 |
 
 ## 할 수 있는 것
@@ -22,10 +22,11 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
   - **By ID**: ID 마다 한 줄. 개수 · 주기, 최근에 바뀐 바이트 강조
   - 일시정지(Space), 찾기(ID · 데이터), ID 목록에서 숨기기
   - 기록 100 만 줄까지 (설정에서 바꿈). 많이 쌓여도 화면이 느려지지 않는다
-- **송신 목록**: 줄마다 채널 · ID · FD · DLC · 데이터, 한 번 보내기(⌘/Ctrl+Enter) · 반복
-- **상태 줄**: 채널별 상태, RX · TX 개수
+- **송신 목록**: 줄마다 채널 · ID · FD · DLC · 데이터. 한 번 보내기(⌘/Ctrl+Enter), 줄별 주기 송신(실행 중 수정), 목록 저장/불러오기, Trace 줄에서 가져오기
+- **상태 줄**: 채널별 상태 · 버스 부하 % · 초당 프레임 수, RX · TX 개수
+- **가상 장치**: 장치 없이 시험 (가상 버스 · 가짜 ECU)
 
-예정: 줄별 주기 송신, 버스 부하 · 오류 상태, 기록 저장/불러오기(CSV · candump · ASC), DBC 신호 해석.
+예정: 오류 상태(펌웨어 후), 기록 저장/불러오기(CSV · candump · ASC), DBC 신호 해석.
 자세한 계획은 [docs/00-handoff.md](docs/00-handoff.md).
 
 <details>
@@ -41,7 +42,12 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
 cargo run --release -p baram-can-studio
 ```
 
-Linux 는 `libudev-dev` 가 필요하다. 보드 없이 써 보려면 보드 흉내를 띄운다 (macOS · Linux):
+Linux 는 `libudev-dev` 가 필요하다.
+
+**장치 없이 써 보기**: 장치 목록에 늘 있는 `Virtual 1` · `Virtual 2` 를 Add → Open 한다 (모든 OS).
+앱 안의 가상 버스에 가짜 ECU 트래픽이 흐르고, 한쪽에서 보낸 프레임을 다른 쪽이 받는다. OBD 요청 `7DF 02 01 0D` 를 보내면 `7E8` 로 답한다.
+
+보드 프로토콜까지 시험하려면 보드 흉내를 띄운다 (macOS · Linux):
 
 ```bash
 python3 tools/fake_fdcan.py                                    # 찍힌 pty 경로를 아래에

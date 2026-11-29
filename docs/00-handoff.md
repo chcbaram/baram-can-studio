@@ -43,7 +43,8 @@ cargo run -p baram-can-studio            # 앱
 cargo test --workspace                    # 테스트
 cargo clippy --workspace --all-targets    # 경고 0 유지
 
-# 보드 없이 시험 (macOS · Linux). 여러 개를 띄우면 여러 채널로 시험할 수 있다
+# 보드 없이 시험: 앱의 장치 목록에 늘 있는 Virtual 1 · 2 를 Add → Open (모든 OS)
+# 보드 프로토콜까지 시험하려면 보드 흉내 (macOS · Linux). 여러 개를 띄우면 여러 채널로
 python3 tools/fake_fdcan.py               # 찍힌 경로를 복사. 예) /dev/ttys012
 BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run -p baram-can-studio   # 쉼표로 여러 개
 cargo test -p baram-can-studio --release -- --ignored --nocapture   # 가짜 장치 둘로 백엔드 · 고부하 시험 (python3 필요)
@@ -87,6 +88,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] 대화상자 틀 `theme::dialog` (2026-11-29): 위 테두리에 박힌 제목, 아래 가운데 닫기 단추, Enter · Esc · 바깥 클릭으로 닫기, 뒤 화면 어둡게. About 창부터 적용. 보기 이름 Chronological → By time
 - [x] U3. 송신 표 (2026-11-29): 줄별 주기(ms) · 켬 · 보낸 수 · ▶ 한 번 보내기, Stop all. 주기 송신은 채널 작업 스레드의 타이머(실행 중 데이터 · 주기 바꾸기), TX 는 실제로 보낸 순간 기록. Trace 줄 오른쪽 클릭 → 송신 목록에 추가. 목록 저장/불러오기 CSV (원본 can_send.csv 7 열 + Ch, Cycle, 원본 파일도 읽음). 시험 `periodic_send`: 10 ms × 1 s → 101 개, TX 기록 · 에코 같음. 남은 것: 보낼 때마다 값 증가(45 문서 T3), 보드 주기 송신(펌웨어 B1)
 - [x] U4. 상태 줄 (2026-11-29): 채널별 버스 부하 % · 초당 프레임 수 (최근 1 초, 70 % 넘으면 노랑, 툴팁에 최대값 · 계산 방식). 부하는 core `busload`: 스터핑 포함 실제 비트 수(Classic 은 CRC-15 까지 계산, FD 는 BRS 구간을 데이터 속도로) ÷ 채널 비트레이트. 시험: CRC-15 검증값, 손 계산 프레임, `bus_load_from_flood`(2000 fps · 1 Mbit/s → 24.7 %)
+- [x] 가상 장치 (2026-11-29): 장치 목록의 `Virtual 1` · `Virtual 2` — 앱 안의 가상 버스 · 가짜 ECU(주기 프레임, OBD 7DF→7E8 응답), NORMAL · LOOPBACK · MONITOR · 하드웨어 필터를 펌웨어와 같은 규칙으로. 장치 없이 모든 OS 에서 시험. 시험 `virtual_bus` (python 필요 없음, CI 에서도 돈다). 캡처 `BARAM_CAN_SCREENSHOT_VIRTUAL=1`
 - [ ] U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
 - [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)
 - [ ] U6. 나중: DBC 신호 해석, 그래프, 재생, 단축키
