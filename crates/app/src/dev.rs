@@ -16,6 +16,7 @@
 //! | `BARAM_CAN_SCREENSHOT_SIZE` | 창 크기 `가로x세로` (기본 1200x760) |
 //! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다. 숫자면 그 줄 수만큼 (예: 1000000) |
 //! | `BARAM_CAN_SCREENSHOT_VIRTUAL` | `1` 이면 가상 장치 둘을 붙여 열고 실제로 받은 것을 찍는다 (`_DEMO` 대신) |
+//! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc) |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
 //! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
@@ -45,6 +46,7 @@ pub struct Shot {
     pub demo: usize,
     pub find: Option<String>,
     pub virt: bool,
+    pub open: Option<String>,
     /// 프레임마다 CPU 시간 (s).
     cpu: Vec<f32>,
     pub view: Option<String>,
@@ -69,6 +71,7 @@ impl Shot {
             },
             find: var("BARAM_CAN_SCREENSHOT_FIND"),
             virt: var("BARAM_CAN_SCREENSHOT_VIRTUAL").is_some_and(|v| v != "0"),
+            open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),
             size: Self::size_from_env(),

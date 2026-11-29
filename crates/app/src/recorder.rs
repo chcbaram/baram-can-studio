@@ -7,11 +7,15 @@
 //! 지금은 수신 스레드가 읽은 묶음마다 시각을 찍어 여기에 바로 넣는다. 잠금은 묶음마다 한 번.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use baram_can_core::busload::{frame_time_ns, LoadMeter};
 use baram_can_core::log::{Dir, MsgLog};
+use baram_can_core::logfile::{Format, LogWriter, Row};
 use baram_can_core::stats::IdStats;
 use baram_can_proto::can::Frame;
 
@@ -24,6 +28,30 @@ pub struct Recorder {
     pub paused: bool,
     /// 열린 채널의 버스 부하. 채널을 열 때 비트레이트와 함께 만든다 (`set_bus`).
     pub bus: HashMap<ChId, Bus>,
+    /// 채널 번호 → 이름 (파일에 쓸 때). 화면의 이름표와 같게 앱이 맞춘다.
+    pub names: HashMap<ChId, String>,
+    /// 디스크로 바로 기록 중이면.
+    pub logger: Option<FileLogger>,
+}
+
+/// 받는 대로 파일에 쓴다 (기록 링 버퍼와 별개, 일시정지와 무관).
+pub struct FileLogger {
+    w: BufWriter<File>,
+    lw: LogWriter,
+    pub path: PathBuf,
+    pub lines: u64,
+    /// 쓰다가 난 오류. 나면 더 쓰지 않는다 (화면이 보고 멈춘다).
+    pub error: Option<String>,
+}
+
+impl FileLogger {
+    fn write(&mut self, s: &str) {
+        if self.error.is_none() {
+            if let Err(e) = self.w.write_all(s.as_bytes()) {
+                self.error = Some(e.to_string());
+            }
+        }
+    }
 }
 
 /// 채널 하나의 버스 부하 측정.
@@ -36,9 +64,15 @@ pub struct Bus {
 impl Recorder {
     /// 프레임 하나. 시각은 `Clock::now_us` 로 찍은 것.
     pub fn record(&mut self, t_us: u64, ch: ChId, dir: Dir, f: Frame) {
-        // 부하는 일시정지와 상관없이 센다 (버스에서는 계속 일어나고 있으므로).
+        // 부하 · 디스크 기록은 일시정지와 상관없이 (버스에서는 계속 일어나고 있으므로).
         if let Some(b) = self.bus.get_mut(&ch) {
             b.meter.add(t_us, frame_time_ns(&f, b.nominal_bps, b.data_bps));
+        }
+        if let Some(l) = &mut self.logger {
+            let name = self.names.get(&ch).map_or("?", String::as_str);
+            let s = l.lw.line(t_us, name, dir, &f);
+            l.write(&s);
+            l.lines += 1;
         }
         if self.paused {
             self.msgs.count_only(dir);
@@ -54,6 +88,38 @@ impl Recorder {
         for b in self.bus.values_mut() {
             b.meter.reset();
         }
+    }
+
+    /// 파일에서 읽은 기록으로 바꾼다. 라이브 수신이 섞이지 않게 일시정지한다.
+    /// 시각은 파일의 첫 프레임이 0. 채널 이름 → 번호는 `ids` 로.
+    pub fn import(&mut self, rows: &[Row], ids: &HashMap<String, ChId>) {
+        self.clear();
+        for r in rows {
+            let ch = ids.get(&r.ch).copied().unwrap_or(0);
+            let dt = self.stats.update(r.t_us, ch, r.dir, &r.frame);
+            self.msgs.push(r.t_us, ch, r.dir, r.frame, dt);
+        }
+        self.paused = true;
+    }
+
+    /// 쓰던 것을 비우고 디스크에 내린다 (화면이 1 초마다). 오류가 있으면 돌려준다.
+    pub fn flush_logger(&mut self) -> Option<String> {
+        let l = self.logger.as_mut()?;
+        if let Err(e) = l.w.flush() {
+            l.error.get_or_insert(e.to_string());
+        }
+        l.error.clone()
+    }
+
+    /// 디스크 기록을 끝낸다 (ASC 는 끝 줄을 쓴다). (경로, 줄 수, 오류)
+    pub fn stop_logging(&mut self) -> Option<(PathBuf, u64, Option<String>)> {
+        let mut l = self.logger.take()?;
+        let footer = l.lw.footer();
+        l.write(&footer);
+        if let Err(e) = l.w.flush() {
+            l.error.get_or_insert(e.to_string());
+        }
+        Some((l.path, l.lines, l.error))
     }
 
     /// 채널을 열었을 때 (비트레이트를 알아야 비트 수를 시간으로 바꾼다). `None` 이면 닫힘.
@@ -74,12 +140,42 @@ impl Recorder {
 pub struct Shared {
     rec: Arc<Mutex<Recorder>>,
     epoch: Instant,
+    /// `epoch` 순간의 유닉스 시각 (µs). 파일에 벽시계 시각을 쓸 때.
+    epoch_unix_us: u64,
 }
 
 impl Shared {
     pub fn new(cap: usize) -> Self {
-        let rec = Recorder { msgs: MsgLog::new(cap), stats: IdStats::new(), paused: false, bus: HashMap::new() };
-        Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now() }
+        let rec = Recorder {
+            msgs: MsgLog::new(cap),
+            stats: IdStats::new(),
+            paused: false,
+            bus: HashMap::new(),
+            names: HashMap::new(),
+            logger: None,
+        };
+        let epoch_unix_us = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+        Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now(), epoch_unix_us }
+    }
+
+    /// 앱 기준 시각 `t_us` 의 유닉스 시각 (µs).
+    pub fn unix_us(&self, t_us: u64) -> u64 {
+        self.epoch_unix_us + t_us
+    }
+
+    /// 디스크로 바로 기록을 시작한다 (지금부터 받는 것). 형식은 확장자로.
+    pub fn start_logging(&self, path: &Path, fmt: Format) -> Result<(), String> {
+        let file = File::create(path).map_err(|e| e.to_string())?;
+        let now = self.now_us();
+        let lw = LogWriter::new(fmt, now, self.unix_us(now));
+        let mut l = FileLogger { w: BufWriter::new(file), lw, path: path.to_path_buf(), lines: 0, error: None };
+        let header = l.lw.header();
+        l.write(&header);
+        if let Some(e) = l.error.take() {
+            return Err(e);
+        }
+        self.lock().logger = Some(l);
+        Ok(())
     }
 
     /// 앱이 시작한 뒤 µs. 모든 장치가 같은 기준을 쓴다.
@@ -101,6 +197,53 @@ impl Shared {
         let mut r = self.lock();
         for f in frames {
             r.record(t, ch, Dir::Rx, *f);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baram_can_core::logfile::parse;
+    use baram_can_proto::can::{FrameFormat, IdType};
+
+    /// 세 형식 모두: 디스크로 기록 → 멈춤 → 다시 읽으면 같은 프레임 (candump 은 방향이 없어 Rx).
+    #[test]
+    fn record_to_file_round_trip() {
+        for (fmt, ext) in [(Format::Csv, "csv"), (Format::Candump, "log"), (Format::Asc, "asc")] {
+            let path = std::env::temp_dir().join(format!("baram-can-rec-{}-{ext}.{ext}", std::process::id()));
+            let sh = Shared::new(1000);
+            sh.lock().names.insert(1, "CAN1".into());
+            sh.lock().names.insert(2, "CAN2".into());
+            sh.start_logging(&path, fmt).unwrap();
+            let frames = [
+                (1, Dir::Rx, Frame::new(0x123, IdType::Std, FrameFormat::Classic, &[1, 2, 3]).unwrap()),
+                (2, Dir::Tx, Frame::new(0x1ABCDEF, IdType::Ext, FrameFormat::FdBrs, &[9; 20]).unwrap()),
+            ];
+            {
+                let mut r = sh.lock();
+                r.paused = true; // 일시정지 중에도 파일에는 쓴다
+                for (i, (ch, dir, f)) in frames.iter().enumerate() {
+                    r.record(1_000 + i as u64 * 500, *ch, *dir, *f);
+                }
+            }
+            let (p, n, err) = sh.lock().stop_logging().unwrap();
+            assert_eq!((p.as_path(), n, err), (path.as_path(), 2, None));
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+            if fmt == Format::Asc {
+                assert!(text.ends_with("End TriggerBlock\n"), "{text}");
+            }
+            let (rows, skipped) = parse(fmt, &text);
+            assert_eq!(skipped, 0, "{fmt:?}\n{text}");
+            assert_eq!(rows.len(), 2, "{fmt:?}");
+            for (r, (ch, dir, f)) in rows.iter().zip(&frames) {
+                assert_eq!(r.frame, *f, "{fmt:?}");
+                assert_eq!(r.ch, format!("CAN{ch}"), "{fmt:?}");
+                let want = if fmt == Format::Candump { Dir::Rx } else { *dir };
+                assert_eq!(r.dir, want, "{fmt:?}");
+            }
+            assert_eq!(rows[1].t_us - rows[0].t_us, 500, "{fmt:?}");
         }
     }
 }

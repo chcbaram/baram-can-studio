@@ -90,7 +90,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] U4. 상태 줄 (2026-11-29): 채널별 버스 부하 % · 초당 프레임 수 (최근 1 초, 70 % 넘으면 노랑, 툴팁에 최대값 · 계산 방식). 부하는 core `busload`: 스터핑 포함 실제 비트 수(Classic 은 CRC-15 까지 계산, FD 는 BRS 구간을 데이터 속도로) ÷ 채널 비트레이트. 시험: CRC-15 검증값, 손 계산 프레임, `bus_load_from_flood`(2000 fps · 1 Mbit/s → 24.7 %)
 - [x] 가상 장치 (2026-11-29): 장치 목록의 `Virtual 1` · `Virtual 2` — 앱 안의 가상 버스 · 가짜 ECU(주기 프레임, OBD 7DF→7E8 응답), NORMAL · LOOPBACK · MONITOR · 하드웨어 필터를 펌웨어와 같은 규칙으로. 장치 없이 모든 OS 에서 시험. 시험 `virtual_bus` (python 필요 없음, CI 에서도 돈다). 캡처 `BARAM_CAN_SCREENSHOT_VIRTUAL=1`
 - [ ] U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
-- [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)
+- [x] U5. 기록 저장/불러오기 (2026-11-29): 파일 > 트레이스 저장 · 기록 파일 열기 · 파일로 기록. 형식 CSV · candump 로그(.log) · Vector ASC(.asc), 확장자로 고르고 열 때는 내용으로도 알아봄. 형식 코드는 core `logfile` (쓰기 · 읽기, 왕복 시험). 파일로 기록은 링 버퍼와 별개로 받는 대로 씀(일시정지와 무관, 1 초마다 내림, 상태 줄 REC n). 열면 라이브는 일시정지. 남은 것: PEAK TRC 읽기, 파일 나누기(45 문서 L6), 큰 파일을 작업 스레드에서 읽기
 - [ ] U6. 나중: DBC 신호 해석, 그래프, 재생, 단축키
 - 펌웨어도 같이 고친다: `50-firmware.md` (A 꼭 필요 · B 있으면 좋음 · C 나중). 원본 펌웨어와의 호환을 지킨다
 

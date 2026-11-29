@@ -20,12 +20,14 @@ use std::time::{Duration, Instant};
 use baram_can_core::fmt;
 use baram_can_core::fmt::Finder;
 use baram_can_core::log::{Dir, MsgLog};
+use baram_can_core::logfile::{Format, LogWriter};
 use baram_can_core::stats::{IdStat, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{dlc_to_len, Bitrate, Frame, IdType};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
+use std::io::Write as _;
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 use crate::dev;
@@ -122,6 +124,7 @@ pub struct App {
     /// 송신 목록 줄마다의 실행 상태 (`s.tx_lines` 와 같은 순서 · 같은 길이). 저장하지 않는다.
     tx_rt: Vec<TxRt>,
     next_tx_key: u64,
+    last_flush: Instant,
     theme_applied: (String, f32),
     show_about: bool,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
@@ -161,6 +164,7 @@ impl App {
             t0: Instant::now(),
             tx_rt: Vec::new(),
             next_tx_key: 1,
+            last_flush: Instant::now(),
             theme_applied: (String::new(), 0.0),
             show_about: false,
             shot,
@@ -183,6 +187,11 @@ impl App {
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
+        if let Some(p) = shot.open.clone() {
+            self.open_log_path(std::path::Path::new(&p));
+            return;
+        }
+        let Some(shot) = &self.shot else { return };
         if shot.virt {
             // 가상 장치를 모두 붙인다. 연결되면 drain_events 에서 연다.
             let virt: Vec<Target> = self.targets.iter().filter(|t| t.kind == backend::Kind::Virtual).cloned().collect();
@@ -216,7 +225,7 @@ impl App {
             let target =
                 Target { kind: backend::Kind::Fdcan, name: port.into(), desc: "0483:5740 stm32g4-fdcan".into() };
             let (jobs, _) = std::sync::mpsc::channel();
-            self.names.insert(id, alias);
+            self.set_name(id, alias);
             self.rec.lock().set_bus(id, Some(cfg.rates_bps()));
             self.channels.push(Channel {
                 id,
@@ -258,6 +267,122 @@ impl App {
             (Lvl::Ok, "CAN2: CAN open: OK"),
         ] {
             self.logln(lvl, m);
+        }
+    }
+
+    /// 채널 이름표 (화면 · 기록 파일 둘 다).
+    fn set_name(&mut self, id: ChId, name: String) {
+        self.rec.lock().names.insert(id, name.clone());
+        self.names.insert(id, name);
+    }
+
+    /// 파일 형식: 확장자로, 없거나 모르면 `default` 로 하고 확장자를 붙인다.
+    fn format_for(path: std::path::PathBuf, default: Format) -> (std::path::PathBuf, Format) {
+        match path.extension().and_then(|e| e.to_str()).and_then(Format::from_ext) {
+            Some(f) => (path, f),
+            None => {
+                let ext = match default {
+                    Format::Csv => "csv",
+                    Format::Candump => "log",
+                    Format::Asc => "asc",
+                };
+                (path.with_extension(ext), default)
+            }
+        }
+    }
+
+    fn log_dialog() -> rfd::FileDialog {
+        rfd::FileDialog::new()
+            .add_filter("candump log", &["log"])
+            .add_filter("Vector ASC", &["asc"])
+            .add_filter("CSV", &["csv"])
+    }
+
+    /// 지금 기록을 파일로 (CSV · candump · ASC). 잠금은 복사하는 동안만.
+    fn save_trace(&mut self) {
+        let Some(path) = Self::log_dialog().set_file_name("trace.log").save_file() else { return };
+        let (path, fmt) = Self::format_for(path, Format::Candump);
+        let rows: Vec<(u64, ChId, Dir, Frame)> =
+            self.rec.lock().msgs.iter().map(|e| (e.t_us, e.ch, e.dir, e.frame)).collect();
+        let Some(t0) = rows.first().map(|r| r.0) else {
+            self.logln(Lvl::Warn, "save trace: nothing to save");
+            return;
+        };
+        let mut w = LogWriter::new(fmt, t0, self.rec.unix_us(t0));
+        let names = &self.names;
+        let mut write = || -> std::io::Result<()> {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&path)?);
+            f.write_all(w.header().as_bytes())?;
+            for (t, ch, dir, frame) in &rows {
+                let name = names.get(ch).map_or("?", String::as_str);
+                f.write_all(w.line(*t, name, *dir, frame).as_bytes())?;
+            }
+            f.write_all(w.footer().as_bytes())?;
+            f.flush()
+        };
+        match write() {
+            Ok(()) => self.logln(Lvl::Ok, format!("saved {} frames to {}", rows.len(), path.display())),
+            Err(e) => self.logln(Lvl::Err, format!("save {}: {e}", path.display())),
+        }
+    }
+
+    /// 기록 파일을 열어 트레이스로 본다. 라이브 수신은 일시정지 (다시 시작하면 이어서 쌓인다).
+    fn open_log(&mut self) {
+        let Some(path) = Self::log_dialog().pick_file() else { return };
+        self.open_log_path(&path);
+    }
+
+    fn open_log_path(&mut self, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.logln(Lvl::Err, format!("open {}: {e}", path.display()));
+                return;
+            }
+        };
+        let ext = path.extension().and_then(|e| e.to_str()).and_then(Format::from_ext);
+        let Some(fmt) = ext.or_else(|| Format::sniff(&text)) else {
+            self.logln(Lvl::Err, format!("open {}: unknown format (csv · log · asc)", path.display()));
+            return;
+        };
+        let (rows, skipped) = baram_can_core::logfile::parse(fmt, &text);
+        // 파일의 채널 이름마다 번호 (200 부터, 라이브 채널과 겹치지 않게)
+        let mut ids: HashMap<String, ChId> = HashMap::new();
+        for r in &rows {
+            if !ids.contains_key(&r.ch) {
+                let id = 200u8.saturating_add(ids.len() as u8);
+                ids.insert(r.ch.clone(), id);
+            }
+        }
+        for (name, id) in &ids {
+            self.set_name(*id, name.clone());
+        }
+        self.rec.lock().import(&rows, &ids);
+        let cap = self.s.trace_rows;
+        self.logln(Lvl::Ok, format!("opened {} frames from {} (live capture paused)", rows.len(), path.display()));
+        if rows.len() > cap {
+            self.logln(Lvl::Warn, format!("only the last {cap} frames are kept (Trace > Max rows)"));
+        }
+        if skipped > 0 {
+            self.logln(Lvl::Warn, format!("skipped {skipped} lines (not frames or unreadable)"));
+        }
+    }
+
+    /// 디스크로 바로 기록 시작 / 멈춤.
+    fn toggle_recording(&mut self) {
+        let stopped = self.rec.lock().stop_logging();
+        if let Some((path, n, err)) = stopped {
+            match err {
+                None => self.logln(Lvl::Ok, format!("recorded {n} frames to {}", path.display())),
+                Some(e) => self.logln(Lvl::Err, format!("recording {}: {e}", path.display())),
+            }
+            return;
+        }
+        let Some(path) = Self::log_dialog().set_file_name("record.log").save_file() else { return };
+        let (path, fmt) = Self::format_for(path, Format::Candump);
+        match self.rec.start_logging(&path, fmt) {
+            Ok(()) => self.logln(Lvl::Step, format!("recording to {}", path.display())),
+            Err(e) => self.logln(Lvl::Err, format!("record {}: {e}", path.display())),
         }
     }
 
@@ -372,7 +497,7 @@ impl App {
         let jobs = backend::spawn_worker(&self.bus, id);
         let _ = jobs.send(Job::Connect(t.clone()));
         self.logln(Lvl::Step, format!("{}: connecting {}", cfg.alias, t.name));
-        self.names.insert(id, cfg.alias.clone());
+        self.set_name(id, cfg.alias.clone());
         self.s.last_port = t.name.clone();
         self.channels.push(Channel {
             id,
@@ -425,7 +550,7 @@ impl App {
         if let Some(c) = self.ch_mut(id) {
             c.cfg.alias = new.clone();
         }
-        self.names.insert(id, new.clone());
+        self.set_name(id, new.clone());
         self.logln(Lvl::Info, format!("{old}: renamed to {new}"));
     }
 
@@ -657,6 +782,18 @@ impl App {
         egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
             // 두 번째 인자: 그 메뉴에 체크 · 라디오 항목이 있으면 true (모든 줄 앞에 표시 칸).
             theme::menu_top(ui, t.m_file, false, force("File"), |ui, m| {
+                if ui.button(m.item(t.open_log)).clicked() {
+                    self.open_log();
+                }
+                if ui.button(m.item(t.save_trace)).clicked() {
+                    self.save_trace();
+                }
+                theme::menu_sep(ui);
+                let recording = self.rec.lock().logger.is_some();
+                if ui.button(m.item(if recording { t.stop_record } else { t.record_file })).clicked() {
+                    self.toggle_recording();
+                }
+                theme::menu_sep(ui);
                 if ui.button(m.item(t.clear_log)).clicked() {
                     self.log.clear();
                 }
@@ -1320,6 +1457,12 @@ impl App {
                 theme::sep(ui);
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
+            let rec_state = self.rec.lock().logger.as_ref().map(|l| (l.lines, l.path.display().to_string()));
+            if let Some((n, path)) = rec_state {
+                theme::sep(ui);
+                theme::dot(ui, true, Tone::Err);
+                ui.label(theme::text(ui, format!("REC {n}"), Tone::Err)).on_hover_text(path);
+            }
             let periodic = self.tx_rt.iter().filter(|r| r.on).count();
             if periodic > 0 {
                 theme::sep(ui);
@@ -1478,6 +1621,17 @@ impl eframe::App for App {
             self.send_selected();
         }
         self.sync_periodic();
+        // 디스크 기록: 1 초마다 내리고, 쓰다가 오류가 났으면 멈춘다.
+        if self.last_flush.elapsed() >= Duration::from_secs(1) {
+            self.last_flush = Instant::now();
+            let err = self.rec.lock().flush_logger();
+            if err.is_some() {
+                self.toggle_recording();
+            }
+        }
+        if self.rec.lock().logger.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         // 주기 송신 중에는 보낸 개수가 오르는 것을 보여 주려고 가끔 다시 그린다.
         if self.tx_rt.iter().any(|r| r.on) {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1527,6 +1681,13 @@ impl eframe::App for App {
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
+    }
+
+    /// 끝날 때 디스크 기록을 닫는다 (ASC 끝 줄, 버퍼 내리기).
+    fn on_exit(&mut self) {
+        if let Some((path, n, _)) = self.rec.lock().stop_logging() {
+            eprintln!("recorded {n} frames to {}", path.display());
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
