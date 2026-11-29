@@ -62,7 +62,15 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let cw = ui.painter().layout_no_wrap("00".into(), font, egui::Color32::WHITE).size().x;
     let mut next_focus = None;
+    let cell_w = cw + 10.0;
     egui::Grid::new(("tx_bytes", line)).spacing([4.0, 4.0]).min_col_width(0.0).show(ui, |ui| {
+        // 열 번호 (+0 ~ +7): 줄 앞 오프셋과 더하면 바이트 번호
+        ui.label("");
+        for c in 0..bytes.len().min(8) {
+            let h = ui.text_style_height(&egui::TextStyle::Monospace);
+            ui.add_sized([cell_w, h], egui::Label::new(theme::text(ui, format!("+{c}"), Tone::Dim)));
+        }
+        ui.end_row();
         for (row, chunk) in bytes.chunks_mut(8).enumerate() {
             ui.label(theme::text(ui, format!("{:02X}", row * 8), Tone::Dim));
             for (c, b) in chunk.iter_mut().enumerate() {
@@ -79,7 +87,7 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
                     .align(egui::Align2::CENTER_CENTER)
                     .char_limit(2)
                     .hint_text(format!("{b:02X}"));
-                let resp = ui.add_sized([cw + 10.0, ui.spacing().interact_size.y], te);
+                let resp = ui.add_sized([cell_w, ui.spacing().interact_size.y], te);
                 if resp.gained_focus() {
                     st.cell = Some((line, k, String::new()));
                     continue;
