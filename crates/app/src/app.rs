@@ -1725,6 +1725,11 @@ impl App {
         let mut text_cursor = None;
         let grid_mark = self.tx_edit.grid_mark();
         let grid_moved = grid_mark.is_some() && grid_mark != self.tx_edit.moved;
+        // 뒤쪽 바이트로 옮겼나 (글자 칸 커서를 바이트 뒤에 둘지 앞에 둘지)
+        let grid_forward = match (grid_mark, self.tx_edit.moved) {
+            (Some((l, k)), Some((pl, pk))) if l == pl => k > pk,
+            _ => true,
+        };
         self.tx_edit.moved = grid_mark;
         egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             let mut tb = TableBuilder::new(ui)
@@ -1756,6 +1761,7 @@ impl App {
                             cursor: &mut text_cursor,
                             mark: grid_mark.filter(|(l, _)| *l == i).map(|(_, k)| k),
                             mark_moved: grid_moved,
+                            mark_forward: grid_forward,
                         };
                         if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
                             act = Some((a, i));
@@ -1934,6 +1940,8 @@ struct RowState<'a> {
     mark: Option<usize>,
     /// `mark` 가 새로 바뀌었다: 글자 칸을 그 자리로 스크롤한다.
     mark_moved: bool,
+    /// 뒤쪽 바이트로 옮겼다.
+    mark_forward: bool,
 }
 
 fn tx_row(
@@ -1944,7 +1952,7 @@ fn tx_row(
     rt: &mut TxRt,
     st: RowState<'_>,
 ) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing, cursor, mark, mark_moved } = st;
+    let RowState { aliases, ch_open, editing, cursor, mark, mark_moved, mark_forward } = st;
     let mut act = None;
     row.col(|ui| {
         if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
@@ -2015,7 +2023,9 @@ fn tx_row(
         let typing = ui.memory(|m| m.has_focus(te_id));
         if let (true, false, Some(ci)) = (mark_moved, typing, mark_ci) {
             let mut state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
-            let cc = egui::text::CCursor::new(ci);
+            // 한 줄 글자 칸은 커서가 보이는 만큼만 스크롤한다. 뒤로 갈 때는 바이트 뒤에, 앞으로 갈 때는
+            // 앞에 커서를 둬야 두 글자가 다 보인다 (앞에 두면 마지막 바이트가 칸 밖으로 잘렸다)
+            let cc = egui::text::CCursor::new(if mark_forward { ci + 2 } else { ci });
             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cc)));
             state.store(ui.ctx(), te_id);
         }
