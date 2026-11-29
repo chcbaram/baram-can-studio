@@ -91,7 +91,7 @@
 
 ## 6. 송신 표 (Transmit)
 
-- 줄마다: On(주기 송신 켜기), Ch, Name, ID, Ext, FD, BRS, DLC, Data, Cycle(ms, 0 이면 수동), Count, `[>]` 한 번 보내기.
+- 줄마다: Sel, Ch, ID, Ext, FD, BRS, DLC, Data, Cycle(ms, 0 이면 수동), On(주기 송신 켜기), Count, `▶` 한 번 보내기. (2026-11-29 구현. Name 열은 아직 없음)
 - 주기 송신은 화면 `logic()` 에서 하던 것을 작업 스레드(채널별) 타이머로 옮긴다. 화면이 느려져도 주기가 흔들리지 않게.
 - 송신 목록 저장/불러오기 (원본 `saveSendMsg` / `loadSendMsg` 와 같은 CSV 형식이면 원본 파일도 열 수 있다).
 

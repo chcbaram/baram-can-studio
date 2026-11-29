@@ -25,12 +25,13 @@
 | 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
 | RS485 | 빼기로 함 (2026-11-29) | CAN 전용 분석기로 간다. 보드가 보내는 UART 패킷은 버린다 |
 | 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |
-| CI (`.github/workflows/ci.yml`) | 작성만 | 아직 돌려 보지 않음 |
+| CI (`.github/workflows/ci.yml`) | 동작 | PR · 손으로(`gh workflow run ci`)만 돈다 (push 마다 안 돎). 2026-11-29 첫 실행 통과: Linux 검사 · macOS · Windows 빌드 |
 
 **아직 확인하지 못한 것**
 - [ ] 실제 stm32g4-fdcan 보드로 동작 (가짜 장치로만 확인)
 - [x] macOS 빌드 · 테스트 · clippy 통과 (2026-11-29, Apple Silicon, rustc 1.100.1). 화면 실행은 S1 에서
-- [ ] Windows 에서 빌드·실행
+- [x] Windows 빌드 (2026-11-29, GitHub Actions windows-latest). 실행은 아직
+- [ ] Windows 에서 실행
 - [x] `thumbv7em-none-eabihf` 로 `proto` · `core` 빌드 (2026-11-29, macOS 로컬)
 
 ## 3. 실행
@@ -84,7 +85,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] 언어 선택 (2026-11-29): 보기 > 언어 > English / 한국어. 문구는 `i18n.rs` (빠진 번역은 컴파일 오류). CAN 용어 · 상태 글자 · 로그는 영문. 캡처 `BARAM_CAN_SCREENSHOT_LANG=ko`
 - 다른 도구 조사: `45-reference-tools.md` 5절의 R · T · S · L · D · H 항목을 각 단계에서 함께 본다 (높음: R1 오류 줄, R2 놓침 줄, R3 채널 · Rx/Tx 거르기, T1 · T2, S1 · S2, L1 · L2 · L3, H2)
 - [x] 대화상자 틀 `theme::dialog` (2026-11-29): 위 테두리에 박힌 제목, 아래 가운데 닫기 단추, Enter · Esc · 바깥 클릭으로 닫기, 뒤 화면 어둡게. About 창부터 적용. 보기 이름 Chronological → By time
-- [ ] U3. 송신 표: 줄별 주기 · 채널 · 횟수, 작업 스레드 타이머, 목록 저장/불러오기
+- [x] U3. 송신 표 (2026-11-29): 줄별 주기(ms) · 켬 · 보낸 수 · ▶ 한 번 보내기, Stop all. 주기 송신은 채널 작업 스레드의 타이머(실행 중 데이터 · 주기 바꾸기), TX 는 실제로 보낸 순간 기록. Trace 줄 오른쪽 클릭 → 송신 목록에 추가. 목록 저장/불러오기 CSV (원본 can_send.csv 7 열 + Ch, Cycle, 원본 파일도 읽음). 시험 `periodic_send`: 10 ms × 1 s → 101 개, TX 기록 · 에코 같음. 남은 것: 보낼 때마다 값 증가(45 문서 T3), 보드 주기 송신(펌웨어 B1)
 - [ ] U4. 상태 줄: 채널별 상태 · fps · 부하 추정 (오류 카운터는 펌웨어 `CMD_CAN_ERR_INFO` 구현 후)
 - [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)
 - [ ] U6. 나중: DBC 신호 해석, 그래프, 재생, 단축키

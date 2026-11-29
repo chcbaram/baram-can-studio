@@ -20,9 +20,12 @@ pub mod fdcan;
 pub mod slcan;
 pub mod socketcan;
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use baram_can_proto::boot::VersionResp;
 
@@ -96,8 +99,18 @@ pub enum Job {
     CanClose,
     CanSetFilter(Filter),
     CanGetFilter,
-    /// 응답을 기다리지 않는다.
-    CanSend(Frame),
+    /// 한 번 보낸다. 응답을 기다리지 않는다. 보낸 순간 기록(TX)에 넣고 `count` 를 올린다.
+    CanSend(Frame, Option<Arc<AtomicU64>>),
+    /// 주기 송신을 시작하거나 바꾼다 (같은 `key` 면 프레임 · 주기만 바꾸고 순서는 이어 간다).
+    /// 화면이 멈춰도 이 스레드의 타이머로 보낸다. 보낼 때마다 `count` 를 올린다.
+    Periodic {
+        key: u64,
+        frame: Frame,
+        period: Duration,
+        count: Arc<AtomicU64>,
+    },
+    /// 주기 송신 하나를 멈춘다.
+    StopPeriodic(u64),
     Led,
 }
 
@@ -128,6 +141,8 @@ pub enum Event {
     Disconnected,
     CanOpened(bool),
     CanFilter(Filter),
+    /// 주기 송신이 멈췄다 (채널을 닫았거나 보내기 실패). 화면은 그 줄의 켜짐을 끈다.
+    PeriodicStopped(u64),
     /// 장치가 보낸 로그 문자열.
     DeviceLog(String),
 }
@@ -170,6 +185,11 @@ impl Emitter {
     /// 받은 프레임 묶음을 기록에 넣는다 (같은 시각, 잠금 한 번). 화면은 따로 `wake` 로 깨운다.
     pub fn rx(&self, frames: &[Frame]) {
         self.bus.rec.record_rx(self.ch, frames);
+    }
+    /// 보낸 프레임을 기록에 넣는다 (보낸 순간의 시각).
+    pub fn tx(&self, f: &Frame) {
+        let t = self.bus.rec.now_us();
+        self.bus.rec.lock().record(t, self.ch, baram_can_core::log::Dir::Tx, *f);
     }
     pub fn log(&self, lvl: Lvl, s: impl Into<String>) {
         self.send(Event::Log(lvl, s.into()));
@@ -222,77 +242,167 @@ pub fn spawn_worker(bus: &EventBus, ch: ChId) -> Sender<Job> {
     job_tx
 }
 
+/// 주기 송신 하나.
+struct Periodic {
+    frame: Frame,
+    period: Duration,
+    next: Instant,
+    count: Arc<AtomicU64>,
+}
+
 fn worker(jobs: Receiver<Job>, em: Emitter) {
     let mut dev: Option<Box<dyn Device>> = None;
-    for job in jobs {
-        match job {
-            Job::Connect(t) => {
-                if let Some(d) = dev.take() {
-                    d.close();
-                }
-                match connect(&t, em.clone()) {
-                    Ok(d) => {
-                        let (caps, version) = (d.caps(), d.version().map(Box::new));
-                        dev = Some(d);
-                        em.send(Event::Connected { target: t, caps, version });
-                    }
-                    Err(e) => {
-                        em.send_quiet(Event::Log(Lvl::Err, format!("connect {} failed: {e}", t.name)));
-                        em.send(Event::Disconnected);
-                    }
-                }
-            }
-            Job::Disconnect => {
-                if let Some(d) = dev.take() {
-                    d.close();
-                }
-                em.send(Event::Disconnected);
-            }
-            job => {
-                let Some(d) = dev.as_mut() else {
-                    em.log(Lvl::Err, "not connected");
-                    continue;
-                };
-                match job {
-                    Job::CanOpen(opt) => {
-                        let r = d.can_open(&opt);
-                        em.result("CAN open", &r);
-                        em.send(Event::CanOpened(r.is_ok()));
-                        if r.is_ok() && d.caps().hw_filter {
-                            if let Ok(f) = d.get_filter() {
-                                em.send(Event::CanFilter(f));
-                            }
-                        }
-                    }
-                    Job::CanClose => {
-                        let r = d.can_close();
-                        em.result("CAN close", &r);
-                        em.send(Event::CanOpened(false));
-                    }
-                    Job::CanSetFilter(f) => {
-                        let r = d.set_filter(&f);
-                        em.result("set filter", &r);
-                    }
-                    Job::CanGetFilter => match d.get_filter() {
-                        Ok(f) => em.send(Event::CanFilter(f)),
-                        Err(e) => em.log(Lvl::Err, format!("get filter: {e}")),
-                    },
-                    Job::CanSend(f) => {
-                        if let Err(e) = d.can_send(&f) {
-                            em.log(Lvl::Err, format!("send failed: {e}"));
-                        }
-                    }
-                    Job::Led => {
-                        let r = d.led();
-                        em.result("LED", &r);
-                    }
-                    Job::Connect(_) | Job::Disconnect => unreachable!(),
-                }
-            }
+    let mut periodic: HashMap<u64, Periodic> = HashMap::new();
+    loop {
+        // 주기 송신이 있으면 가장 가까운 송신 시각까지만 기다린다.
+        let job = match periodic.values().map(|p| p.next).min() {
+            None => match jobs.recv() {
+                Ok(j) => Some(j),
+                Err(_) => break,
+            },
+            Some(due) => match jobs.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(j) => Some(j),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+        };
+        if let Some(job) = job {
+            handle(job, &mut dev, &mut periodic, &em);
         }
+        send_due(&mut dev, &mut periodic, &em);
     }
     if let Some(d) = dev.take() {
         d.close();
+    }
+}
+
+/// 때가 된 주기 송신을 보낸다. 밀렸으면(화면 · OS 가 바빴음) 몰아서 보내지 않고 다음 주기부터 맞춘다.
+fn send_due(dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Periodic>, em: &Emitter) {
+    let now = Instant::now();
+    let mut failed = None;
+    for (key, p) in periodic.iter_mut().filter(|(_, p)| p.next <= now) {
+        let Some(d) = dev.as_mut() else { break };
+        match d.can_send(&p.frame) {
+            Ok(()) => {
+                em.tx(&p.frame);
+                p.count.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => {
+                em.log(Lvl::Err, format!("periodic send failed: {e}"));
+                failed = Some(*key);
+            }
+        }
+        p.next += p.period;
+        if p.next < now {
+            p.next = now + p.period;
+        }
+    }
+    // 보내기가 실패하면(장치 문제) 그 주기 송신은 멈춘다. 계속 두면 매 주기 오류가 쌓인다.
+    if let Some(k) = failed {
+        periodic.remove(&k);
+        em.send(Event::PeriodicStopped(k));
+    }
+    if !periodic.is_empty() {
+        em.wake();
+    }
+}
+
+fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Periodic>, em: &Emitter) {
+    // 장치를 닫는 일이면 주기 송신도 모두 멈춘다.
+    if matches!(job, Job::Connect(_) | Job::Disconnect | Job::CanClose) {
+        for k in periodic.drain().map(|(k, _)| k) {
+            em.send_quiet(Event::PeriodicStopped(k));
+        }
+    }
+    match job {
+        Job::Connect(t) => {
+            if let Some(d) = dev.take() {
+                d.close();
+            }
+            match connect(&t, em.clone()) {
+                Ok(d) => {
+                    let (caps, version) = (d.caps(), d.version().map(Box::new));
+                    *dev = Some(d);
+                    em.send(Event::Connected { target: t, caps, version });
+                }
+                Err(e) => {
+                    em.send_quiet(Event::Log(Lvl::Err, format!("connect {} failed: {e}", t.name)));
+                    em.send(Event::Disconnected);
+                }
+            }
+        }
+        Job::Disconnect => {
+            if let Some(d) = dev.take() {
+                d.close();
+            }
+            em.send(Event::Disconnected);
+        }
+        Job::Periodic { key, frame, period, count } => {
+            let period = period.max(Duration::from_millis(1));
+            match periodic.get_mut(&key) {
+                // 실행 중에 데이터 · 주기를 바꾼다. 다음 송신 시각은 새 주기로 다시 맞춘다.
+                Some(p) => {
+                    if p.period != period {
+                        p.next = Instant::now() + period;
+                    }
+                    p.frame = frame;
+                    p.period = period;
+                    p.count = count;
+                }
+                None => {
+                    periodic.insert(key, Periodic { frame, period, next: Instant::now(), count });
+                }
+            }
+        }
+        Job::StopPeriodic(key) => {
+            periodic.remove(&key);
+        }
+        job => {
+            let Some(d) = dev.as_mut() else {
+                em.log(Lvl::Err, "not connected");
+                return;
+            };
+            match job {
+                Job::CanOpen(opt) => {
+                    let r = d.can_open(&opt);
+                    em.result("CAN open", &r);
+                    em.send(Event::CanOpened(r.is_ok()));
+                    if r.is_ok() && d.caps().hw_filter {
+                        if let Ok(f) = d.get_filter() {
+                            em.send(Event::CanFilter(f));
+                        }
+                    }
+                }
+                Job::CanClose => {
+                    let r = d.can_close();
+                    em.result("CAN close", &r);
+                    em.send(Event::CanOpened(false));
+                }
+                Job::CanSetFilter(f) => {
+                    let r = d.set_filter(&f);
+                    em.result("set filter", &r);
+                }
+                Job::CanGetFilter => match d.get_filter() {
+                    Ok(f) => em.send(Event::CanFilter(f)),
+                    Err(e) => em.log(Lvl::Err, format!("get filter: {e}")),
+                },
+                Job::CanSend(f, count) => match d.can_send(&f) {
+                    Ok(()) => {
+                        em.tx(&f);
+                        if let Some(c) = count {
+                            c.fetch_add(1, Ordering::Relaxed);
+                        }
+                        em.wake();
+                    }
+                    Err(e) => em.log(Lvl::Err, format!("send failed: {e}")),
+                },
+                Job::Led => {
+                    let r = d.led();
+                    em.result("LED", &r);
+                }
+                Job::Connect(_) | Job::Disconnect | Job::Periodic { .. } | Job::StopPeriodic(_) => unreachable!(),
+            }
+        }
     }
 }
 
@@ -383,13 +493,18 @@ mod tests {
         for (ch, jobs, _) in &chans {
             let id = 0x111 * *ch as u32;
             let f = Frame::new(id, IdType::Std, FrameFormat::Classic, &[*ch, 2, 3]).unwrap();
-            jobs.send(Job::CanSend(f)).unwrap();
+            jobs.send(Job::CanSend(f, None)).unwrap();
         }
         // 수신은 이벤트가 아니라 기록(Recorder)에 바로 들어간다.
         let end = Instant::now() + Duration::from_secs(5);
         loop {
             let r = rec.lock();
-            let echoed = |ch: u8| r.msgs.iter().any(|e| e.ch == ch && e.frame.id == 0x111 * ch as u32);
+            // 보낸 것(TX)도 기록되므로 받은 것(RX)만 본다.
+            let echoed = |ch: u8| {
+                r.msgs
+                    .iter()
+                    .any(|e| e.dir == baram_can_core::log::Dir::Rx && e.ch == ch && e.frame.id == 0x111 * ch as u32)
+            };
             if echoed(1) && echoed(2) {
                 for e in r.msgs.iter() {
                     assert!(
@@ -448,5 +563,46 @@ mod tests {
             assert_eq!(gaps, 0, "ch {ch}: frames missing");
             assert!(per_sec > rate as f64 * 0.5, "ch {ch}: too slow ({per_sec:.0}/s)");
         }
+    }
+
+    /// 주기 송신: 10 ms 로 1 초 → 약 100 개. 보낸 수 = 기록된 TX 줄 수, 루프백 에코도 온다.
+    /// 멈추면 더 안 나가고, 채널을 닫으면 PeriodicStopped 가 온다.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn periodic_send() {
+        use baram_can_core::log::Dir;
+        let rec = Shared::new(100_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f, port) = fake();
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let opt = crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(); // LOOPBACK
+        jobs.send(Job::CanOpen(opt)).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
+
+        let count = Arc::new(AtomicU64::new(0));
+        let frame = Frame::new(0x321, IdType::Std, FrameFormat::Classic, &[1, 2, 3]).unwrap();
+        let period = Duration::from_millis(10);
+        jobs.send(Job::Periodic { key: 7, frame, period, count: count.clone() }).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        jobs.send(Job::StopPeriodic(7)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let sent = count.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(count.load(Ordering::Relaxed), sent, "still sending after stop");
+
+        let r = rec.lock();
+        let tx = r.msgs.iter().filter(|e| e.dir == Dir::Tx && e.frame.id == 0x321).count() as u64;
+        let echo = r.msgs.iter().filter(|e| e.dir == Dir::Rx && e.frame.id == 0x321).count() as u64;
+        drop(r);
+        eprintln!("periodic 10 ms for 1 s: sent {sent}, tx rows {tx}, echoes {echo}");
+        assert!((90..=105).contains(&sent), "sent {sent}");
+        assert_eq!(tx, sent);
+        assert!(echo >= sent - 2, "echo {echo} of {sent}");
+
+        jobs.send(Job::Periodic { key: 8, frame, period, count }).unwrap();
+        jobs.send(Job::CanClose).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(8)).then_some(0));
     }
 }

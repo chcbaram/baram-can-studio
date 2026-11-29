@@ -30,7 +30,6 @@ pub struct Settings {
     /// 보드 timestamp 열 (Frame.timestamp, 지금 펌웨어는 ms 아래 16비트).
     pub show_hw_ts: bool,
     pub show_log: bool,
-    pub repeat_ms: u32,
     pub tx_lines: Vec<TxLine>,
 }
 
@@ -48,7 +47,6 @@ impl Default for Settings {
             by_id: false,
             show_hw_ts: false,
             show_log: true,
-            repeat_ms: 100,
             tx_lines: vec![TxLine::default()],
         }
     }

@@ -17,3 +17,4 @@ serialport = "4.10"
 # 개발용 화면 캡처 저장 (dev.rs)
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
+rfd = "0.17.2"

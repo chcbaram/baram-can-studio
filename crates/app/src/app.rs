@@ -12,7 +12,9 @@
 //! 장치 하나 = 채널 하나. 채널마다 작업 스레드가 따로 돈다 (`backend::spawn_worker`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use baram_can_core::fmt;
@@ -117,7 +119,9 @@ pub struct App {
     hidden_gen: u64,
     show_ids: bool,
     t0: Instant,
-    repeat: Option<Instant>,
+    /// 송신 목록 줄마다의 실행 상태 (`s.tx_lines` 와 같은 순서 · 같은 길이). 저장하지 않는다.
+    tx_rt: Vec<TxRt>,
+    next_tx_key: u64,
     theme_applied: (String, f32),
     show_about: bool,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
@@ -155,7 +159,8 @@ impl App {
             alias_edit: (0, String::new()),
             log: Vec::new(),
             t0: Instant::now(),
-            repeat: None,
+            tx_rt: Vec::new(),
+            next_tx_key: 1,
             theme_applied: (String::new(), 0.0),
             show_about: false,
             shot,
@@ -230,6 +235,12 @@ impl App {
             line("CAN2", "18DAF110", "02 10 03 00 00 00 00 00", false),
         ];
         self.s.tx_lines[2].ext = true;
+        self.s.tx_lines[0].cycle_ms = 100;
+        self.s.tx_lines[2].cycle_ms = 1000;
+        self.sync_tx_rt();
+        self.tx_rt[0].on = true;
+        self.tx_rt[0].count.store(52, Ordering::Relaxed);
+        self.tx_rt[1].count.store(3, Ordering::Relaxed);
         for (lvl, m) in [
             (Lvl::Step, "CAN1: connecting /dev/cu.usbmodem1101"),
             (Lvl::Ok, "CAN1: connected /dev/cu.usbmodem1101 (stm32g4-fdcan)"),
@@ -441,6 +452,12 @@ impl App {
                         c.can_open = o;
                     }
                 }
+                Event::PeriodicStopped(key) => {
+                    if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
+                        rt.on = false;
+                        rt.sent = None;
+                    }
+                }
                 Event::CanFilter(f) => {
                     if let Some(c) = self.ch_mut(id) {
                         c.cfg.set_filter(&f);
@@ -454,37 +471,163 @@ impl App {
         self.channels.iter().any(|c| c.can_open)
     }
 
-    /// 고른 줄을 각자의 채널로 보낸다. `manual` 이 아니면(Repeat) 오류를 로그에 찍지 않는다.
-    fn send_selected(&mut self, manual: bool) {
-        let mut out = Vec::new();
-        let mut errs = Vec::new();
-        for (i, l) in self.s.tx_lines.iter().enumerate().filter(|(_, l)| l.selected) {
-            let n = i + 1;
-            let Some(c) = self.channels.iter().find(|c| c.cfg.alias == l.ch) else {
-                errs.push(format!("tx line {n}: no channel '{}'", l.ch));
-                continue;
+    /// 송신 줄 하나가 보낼 채널 · 프레임. 안 되면 로그에 찍을 까닭.
+    fn tx_target(&self, i: usize) -> Result<(ChId, Frame), String> {
+        let l = &self.s.tx_lines[i];
+        let n = i + 1;
+        let c =
+            self.channels.iter().find(|c| c.cfg.alias == l.ch).ok_or(format!("tx line {n}: no channel '{}'", l.ch))?;
+        if !c.can_open {
+            return Err(format!("tx line {n}: {} is not open", l.ch));
+        }
+        let f = l.to_frame().map_err(|e| format!("tx line {n}: {e:?}"))?;
+        Ok((c.id, f))
+    }
+
+    /// 줄 하나를 한 번 보낸다. 기록(TX)은 작업 스레드가 실제로 보낸 순간에 넣는다.
+    fn send_line(&mut self, i: usize) {
+        self.sync_tx_rt();
+        match self.tx_target(i) {
+            Ok((id, f)) => {
+                let count = self.tx_rt[i].count.clone();
+                if let Some(c) = self.ch(id) {
+                    c.job(Job::CanSend(f, Some(count)));
+                }
+            }
+            Err(e) => self.logln(Lvl::Err, e),
+        }
+    }
+
+    /// 고른(Sel) 줄을 한 번씩 보낸다.
+    fn send_selected(&mut self) {
+        for i in 0..self.s.tx_lines.len() {
+            if self.s.tx_lines[i].selected {
+                self.send_line(i);
+            }
+        }
+    }
+
+    /// `tx_rt` 길이를 송신 목록에 맞춘다 (줄을 더하거나 불러왔을 때).
+    fn sync_tx_rt(&mut self) {
+        while self.tx_rt.len() < self.s.tx_lines.len() {
+            let key = self.next_tx_key;
+            self.next_tx_key += 1;
+            self.tx_rt.push(TxRt::new(key));
+        }
+        self.tx_rt.truncate(self.s.tx_lines.len());
+    }
+
+    /// 켜진 주기 송신 줄을 작업 스레드에 맞춘다: 새로 켰거나, 데이터 · 주기 · 채널을 바꿨거나, 껐으면 알린다.
+    /// 매 프레임 부른다. 편집 중이라 데이터가 틀린 동안은 하던 것을 그대로 둔다.
+    fn sync_periodic(&mut self) {
+        self.sync_tx_rt();
+        for i in 0..self.s.tx_lines.len() {
+            let (on, sent) = (self.tx_rt[i].on, self.tx_rt[i].sent);
+            let l = &self.s.tx_lines[i];
+            let want = if on && l.cycle_ms > 0 {
+                match self.tx_target(i) {
+                    Ok((id, f)) => Some((id, f, l.cycle_ms)),
+                    // 채널은 열려 있고 데이터만 틀림(입력 중) → 그대로
+                    Err(_)
+                        if l.to_frame().is_err() && self.channels.iter().any(|c| c.cfg.alias == l.ch && c.can_open) =>
+                    {
+                        sent
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
             };
-            if !c.can_open {
-                errs.push(format!("tx line {n}: {} is not open", l.ch));
+            if want == sent {
                 continue;
             }
-            match l.to_frame() {
-                Ok(f) => out.push((c.id, f)),
-                Err(e) => errs.push(format!("tx line {n}: {e:?}")),
+            let key = self.tx_rt[i].key;
+            if let Some((old, ..)) = sent {
+                if want.is_none_or(|(id, ..)| id != old) {
+                    if let Some(c) = self.ch(old) {
+                        c.job(Job::StopPeriodic(key));
+                    }
+                }
+            }
+            if let Some((id, frame, ms)) = want {
+                let count = self.tx_rt[i].count.clone();
+                let period = Duration::from_millis(ms as u64);
+                if let Some(c) = self.ch(id) {
+                    c.job(Job::Periodic { key, frame, period, count });
+                }
+            }
+            let rt = &mut self.tx_rt[i];
+            rt.sent = want;
+            if want.is_none() {
+                rt.on = false;
             }
         }
-        if manual {
-            for e in errs {
-                self.logln(Lvl::Err, e);
-            }
+    }
+
+    fn stop_all_periodic(&mut self) {
+        for rt in &mut self.tx_rt {
+            rt.on = false;
         }
-        for (id, f) in out {
-            let t = self.rec.now_us();
-            self.rec.lock().record(t, id, Dir::Tx, f);
-            if let Some(c) = self.ch(id) {
-                c.job(Job::CanSend(f));
-            }
+        self.sync_periodic();
+    }
+
+    fn remove_tx_line(&mut self, i: usize) {
+        self.sync_tx_rt();
+        self.tx_rt[i].on = false;
+        self.sync_periodic();
+        self.s.tx_lines.remove(i);
+        self.tx_rt.remove(i);
+    }
+
+    /// 송신 목록을 CSV 로 저장 (원본 fdcan-gui 의 can_send.csv 와 같은 앞 7 열 + Ch, Cycle).
+    fn save_tx_list(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("can_send.csv").save_file()
+        else {
+            return;
+        };
+        let text = baram_can_core::txlist::to_csv(&self.s.tx_lines);
+        match std::fs::write(&path, text) {
+            Ok(()) => self.logln(Lvl::Ok, format!("saved {} lines to {}", self.s.tx_lines.len(), path.display())),
+            Err(e) => self.logln(Lvl::Err, format!("save {}: {e}", path.display())),
         }
+    }
+
+    fn load_tx_list(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() else { return };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.logln(Lvl::Err, format!("load {}: {e}", path.display()));
+                return;
+            }
+        };
+        let (lines, bad) = baram_can_core::txlist::from_csv(&text);
+        self.stop_all_periodic();
+        self.tx_rt.clear();
+        let n = lines.len();
+        self.s.tx_lines = lines;
+        self.sync_tx_rt();
+        self.logln(Lvl::Ok, format!("loaded {n} lines from {}", path.display()));
+        if !bad.is_empty() {
+            self.logln(Lvl::Warn, format!("skipped bad lines: {bad:?}"));
+        }
+    }
+
+    /// 기록의 프레임 하나를 송신 목록 끝에 더한다 (Trace 줄의 오른쪽 클릭).
+    fn add_tx_from(&mut self, ch: String, f: Frame) {
+        use baram_can_proto::can::FrameFormat;
+        self.s.tx_lines.push(TxLine {
+            selected: false,
+            ch,
+            id_hex: fmt::id(&f),
+            ext: f.id_type == IdType::Ext,
+            fd: f.format != FrameFormat::Classic,
+            brs: f.format == FrameFormat::FdBrs,
+            dlc: f.dlc,
+            data_hex: fmt::data_hex(&f),
+            cycle_ms: 0,
+        });
+        self.sync_tx_rt();
     }
 
     // ── 화면 조각 ─────────────────────────────────────────────
@@ -529,7 +672,7 @@ impl App {
                 let send =
                     egui::Button::new(m.item(t.send_selected)).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
                 if ui.add_enabled(self.any_open(), send).clicked() {
-                    self.send_selected(true);
+                    self.send_selected();
                 }
             });
             theme::menu_top(ui, t.m_trace, true, force("Trace"), |ui, m| {
@@ -851,9 +994,12 @@ impl App {
         let names = &self.names;
 
         let mut heads = vec![t.h_time, "Δt ms", t.h_ch, t.h_dir, "ID", t.h_type, t.h_len];
+        // 줄 오른쪽 클릭 → 송신 목록에 추가. 표를 다 그린 뒤(잠금을 푼 뒤) 더한다.
+        let mut add: Option<(String, Frame)> = None;
         let mut tb = TableBuilder::new(ui)
             .id_salt("msgs")
             .striped(true)
+            .sense(egui::Sense::click())
             .stick_to_bottom(self.s.auto_scroll)
             // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -899,6 +1045,7 @@ impl App {
                     cells.push(e.frame.timestamp.to_string());
                 }
                 cells.push(fmt::data_hex(&e.frame));
+                let ch = cells[2].clone();
                 for (i, c) in cells.into_iter().enumerate() {
                     row.col(|ui| {
                         if i == 0 {
@@ -907,8 +1054,18 @@ impl App {
                         ui.label(RichText::new(c).color(col));
                     });
                 }
+                row.response().context_menu(|ui| {
+                    if ui.button(t.add_to_tx).clicked() {
+                        add = Some((ch, e.frame));
+                        ui.close();
+                    }
+                });
             });
         });
+        drop(r);
+        if let Some((ch, f)) = add {
+            self.add_tx_from(ch, f);
+        }
     }
 
     /// ID 마다 한 줄 (채널 · 방향별). 마지막 값으로 덮어쓰고 개수 · 주기를 보인다. 최근에 바뀐 바이트는 강조.
@@ -928,9 +1085,11 @@ impl App {
         // 강조가 시간이 지나면 꺼지도록 가끔 다시 그린다.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 
+        let mut add: Option<(String, Frame)> = None;
         TableBuilder::new(ui)
             .id_salt("by_id")
             .striped(true)
+            .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(90.0))
             .column(Column::exact(60.0))
@@ -984,8 +1143,19 @@ impl App {
                         }
                         ui.label(job);
                     });
+                    row.response().context_menu(|ui| {
+                        if ui.button(t.add_to_tx).clicked() {
+                            add = Some((names.get(&k.ch).cloned().unwrap_or_default(), st.frame));
+                            ui.close();
+                        }
+                    });
                 });
             });
+        drop(rows);
+        drop(r);
+        if let Some((ch, f)) = add {
+            self.add_tx_from(ch, f);
+        }
     }
 
     /// 받은 ID 목록. 체크를 끄면 그 ID 를 Trace · By ID 에서 숨긴다 (장치 필터와는 별개).
@@ -1033,44 +1203,72 @@ impl App {
 
     fn tx_list(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
+        self.sync_tx_rt();
         theme::section(ui, t.s_transmit);
         let can_send = self.any_open();
         ui.horizontal(|ui| {
-            if ui.add_enabled(can_send, egui::Button::new(t.send)).clicked() {
-                self.send_selected(true);
+            let send = egui::Button::new(t.send);
+            let tip = format!("{} · {}", t.send_selected, ui.ctx().format_shortcut(&KEY_SEND));
+            if ui.add_enabled(can_send, send).on_hover_text(tip).clicked() {
+                self.send_selected();
             }
-            let rep = if self.repeat.is_some() { t.stop } else { t.repeat };
-            if ui.add_enabled(can_send, egui::Button::new(rep)).clicked() {
-                self.repeat = if self.repeat.is_some() { None } else { Some(Instant::now()) };
+            let running = self.tx_rt.iter().any(|r| r.on);
+            if ui.add_enabled(running, egui::Button::new(t.stop_all)).clicked() {
+                self.stop_all_periodic();
             }
-            ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(1..=60_000).suffix(" ms"));
             if ui.button(t.add_line).clicked() {
                 let mut l = self.s.tx_lines.last().cloned().unwrap_or_default();
                 if let Some(c) = self.sel() {
                     l.ch = c.cfg.alias.clone();
                 }
                 self.s.tx_lines.push(l);
+                self.sync_tx_rt();
+            }
+            theme::sep(ui);
+            if ui.button(t.save_list).clicked() {
+                self.save_tx_list();
+            }
+            if ui.button(t.load_list).clicked() {
+                self.load_tx_list();
             }
         });
+        let open: Vec<String> = self.channels.iter().filter(|c| c.can_open).map(|c| c.cfg.alias.clone()).collect();
         let aliases: Vec<String> = self.channels.iter().map(|c| c.cfg.alias.clone()).collect();
-        let mut del = None;
+        let mut act = None;
         egui::ScrollArea::vertical().id_salt("txs").auto_shrink(false).show(ui, |ui| {
-            egui::Grid::new("txgrid").striped(true).num_columns(9).show(ui, |ui| {
-                for h in [t.h_sel, t.h_ch, t.h_id_hex, "Ext", "FD", "BRS", "DLC", t.h_data_hex, ""] {
+            egui::Grid::new("txgrid").striped(true).num_columns(13).show(ui, |ui| {
+                let heads = [
+                    t.h_sel,
+                    t.h_ch,
+                    t.h_id_hex,
+                    "Ext",
+                    "FD",
+                    "BRS",
+                    "DLC",
+                    t.h_data_hex,
+                    t.h_cycle,
+                    t.h_on,
+                    t.h_count,
+                    "",
+                    "",
+                ];
+                for h in heads {
                     theme::head(ui, h);
                 }
                 ui.end_row();
-                for (i, l) in self.s.tx_lines.iter_mut().enumerate() {
-                    tx_row(ui, i, l, &aliases);
-                    if ui.small_button("x").clicked() {
-                        del = Some(i);
+                for (i, (l, rt)) in self.s.tx_lines.iter_mut().zip(self.tx_rt.iter_mut()).enumerate() {
+                    let ch_open = open.contains(&l.ch);
+                    if let Some(a) = tx_row(ui, t, i, l, rt, &aliases, ch_open) {
+                        act = Some((a, i));
                     }
                     ui.end_row();
                 }
             });
         });
-        if let Some(i) = del {
-            self.s.tx_lines.remove(i);
+        match act {
+            Some((TxAct::Send, i)) => self.send_line(i),
+            Some((TxAct::Delete, i)) => self.remove_tx_line(i),
+            None => {}
         }
     }
 
@@ -1098,9 +1296,10 @@ impl App {
                 theme::sep(ui);
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
-            if self.repeat.is_some() {
+            let periodic = self.tx_rt.iter().filter(|r| r.on).count();
+            if periodic > 0 {
                 theme::sep(ui);
-                ui.label(theme::text(ui, format!("REPEAT {} ms", self.s.repeat_ms), Tone::Info));
+                ui.label(theme::text(ui, format!("PERIODIC {periodic}"), Tone::Info));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
@@ -1155,7 +1354,39 @@ fn rate_combo(ui: &mut egui::Ui, id: &str, v: &mut u8, nominal: bool) {
     });
 }
 
-fn tx_row(ui: &mut egui::Ui, i: usize, l: &mut TxLine, aliases: &[String]) {
+/// 송신 목록 줄 하나의 실행 상태 (저장하지 않음).
+struct TxRt {
+    /// 작업 스레드가 주기 송신을 가려낼 때 쓰는 번호.
+    key: u64,
+    /// 보낸 개수 (작업 스레드가 올린다).
+    count: Arc<AtomicU64>,
+    /// 주기 송신 켬.
+    on: bool,
+    /// 지금 작업 스레드에 걸어 둔 주기 송신 (채널, 프레임, 주기 ms).
+    sent: Option<(ChId, Frame, u32)>,
+}
+
+impl TxRt {
+    fn new(key: u64) -> Self {
+        Self { key, count: Arc::new(AtomicU64::new(0)), on: false, sent: None }
+    }
+}
+
+enum TxAct {
+    Send,
+    Delete,
+}
+
+fn tx_row(
+    ui: &mut egui::Ui,
+    t: &Tr,
+    i: usize,
+    l: &mut TxLine,
+    rt: &mut TxRt,
+    aliases: &[String],
+    ch_open: bool,
+) -> Option<TxAct> {
+    let mut act = None;
     ui.checkbox(&mut l.selected, "");
     let known = aliases.contains(&l.ch);
     let ch_text = if known { RichText::new(&l.ch) } else { RichText::new(&l.ch).color(ui.visuals().error_fg_color) };
@@ -1184,7 +1415,21 @@ fn tx_row(ui: &mut egui::Ui, i: usize, l: &mut TxLine, aliases: &[String]) {
         te = te.text_color(ui.visuals().error_fg_color);
     }
     let h = ui.spacing().interact_size.y;
-    ui.add_sized([420.0, h], te);
+    ui.add_sized([300.0, h], te);
+    // 주기(ms). 0 이면 손으로만. 켠 채로 바꿔도 바로 적용된다.
+    ui.add(egui::DragValue::new(&mut l.cycle_ms).range(0..=60_000).speed(1.0));
+    let can_on = l.cycle_ms > 0 && ch_open && ok;
+    ui.add_enabled(can_on || rt.on, egui::Checkbox::new(&mut rt.on, "")).on_hover_text(t.on_tip);
+    let n = rt.count.load(Ordering::Relaxed);
+    let tone = if rt.on { Tone::Info } else { Tone::Normal };
+    ui.label(theme::text(ui, n.to_string(), tone));
+    if ui.add_enabled(ch_open && ok, egui::Button::new("▶").small()).on_hover_text(t.send_line_tip).clicked() {
+        act = Some(TxAct::Send);
+    }
+    if ui.small_button("x").clicked() {
+        act = Some(TxAct::Delete);
+    }
+    act
 }
 
 impl eframe::App for App {
@@ -1206,20 +1451,12 @@ impl eframe::App for App {
             self.toggle_pause();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SEND)) && self.any_open() {
-            self.send_selected(true);
+            self.send_selected();
         }
-        if let Some(next) = self.repeat {
-            if !self.any_open() {
-                self.repeat = None;
-                self.logln(Lvl::Warn, "repeat stopped: no open channel");
-            } else {
-                let now = Instant::now();
-                if now >= next {
-                    self.send_selected(false);
-                    self.repeat = Some(now + Duration::from_millis(self.s.repeat_ms.max(1) as u64));
-                }
-                ctx.request_repaint_after(Duration::from_millis(self.s.repeat_ms.clamp(1, 50) as u64));
-            }
+        self.sync_periodic();
+        // 주기 송신 중에는 보낸 개수가 오르는 것을 보여 주려고 가끔 다시 그린다.
+        if self.tx_rt.iter().any(|r| r.on) {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -1247,7 +1484,7 @@ impl eframe::App for App {
         egui::Panel::bottom("tx")
             .frame(frame)
             .resizable(true)
-            .default_size(200.0)
+            .default_size(250.0)
             .min_size(120.0)
             .max_size((h * 0.35).max(120.0))
             .show(ui, |ui| self.tx_list(ui));

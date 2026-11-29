@@ -1,7 +1,9 @@
 name: ci
 
+# push 마다 돌리지 않는다 (macOS · Windows 빌드가 매번 돌 필요는 없다).
+# PR 을 열 때, 그리고 손으로(Actions 화면의 Run workflow, 또는 `gh workflow run ci`) 돌린다.
 on:
-  push:
+  workflow_dispatch:
   pull_request:
 
 jobs:
