@@ -131,6 +131,7 @@ pub struct Tr {
     pub h_data_hex: &'static str,
     // 상태 줄 · 로그 · 정보
     pub no_channel: &'static str,
+    pub load_tip: fn(f32) -> String,
     pub key_hints: fn(&str, &str, &str) -> String,
     pub s_log: &'static str,
     pub about_title: &'static str,
@@ -231,6 +232,11 @@ pub const EN: Tr = Tr {
     h_id_hex: "ID (hex)",
     h_data_hex: "Data (hex)",
     no_channel: "no channel",
+    load_tip: |peak| {
+        format!(
+            "Bus load over the last 1 s · peak {peak:.1} %\nComputed from the frames this device saw: exact bit count incl. stuffing,\nat the channel bitrate. Frames dropped by the HW filter, error frames and lost frames are not counted."
+        )
+    },
     key_hints: |p, s, c| format!("{p} pause · {s} send · {c} scan"),
     s_log: "Log",
     about_title: "About baram-can-studio",
@@ -331,6 +337,11 @@ pub const KO: Tr = Tr {
     h_id_hex: "ID (16진)",
     h_data_hex: "데이터 (16진)",
     no_channel: "채널 없음",
+    load_tip: |peak| {
+        format!(
+            "최근 1 초 버스 부하 · 최대 {peak:.1} %\n이 장치가 본 프레임으로 계산: 스터핑을 포함한 실제 비트 수 ÷ 채널 비트레이트.\n하드웨어 필터로 거른 것, 오류 프레임, 놓친 프레임은 빠진다."
+        )
+    },
     key_hints: |p, s, c| format!("{p} 일시정지 · {s} 보내기 · {c} 검색"),
     s_log: "로그",
     about_title: "baram-can-studio 정보",

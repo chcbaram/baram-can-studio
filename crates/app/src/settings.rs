@@ -118,6 +118,13 @@ impl ChCfg {
         }
     }
 
+    /// (기본 속도, 데이터 속도) bps. BRS 가 아니면 데이터 속도도 기본 속도.
+    pub fn rates_bps(&self) -> (u32, u32) {
+        let o = self.open_opt();
+        let data = if o.frame == FrameFormat::FdBrs { o.baud_data.bps() } else { o.baud.bps() };
+        (o.baud.bps(), data)
+    }
+
     pub fn filter(&self) -> Option<Filter> {
         Some(Filter {
             ftype: if self.filter_range { FilterType::Range } else { FilterType::Mask },

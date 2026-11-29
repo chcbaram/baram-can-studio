@@ -210,6 +210,7 @@ impl App {
                 Target { kind: backend::Kind::Fdcan, name: port.into(), desc: "0483:5740 stm32g4-fdcan".into() };
             let (jobs, _) = std::sync::mpsc::channel();
             self.names.insert(id, alias);
+            self.rec.lock().set_bus(id, Some(cfg.rates_bps()));
             self.channels.push(Channel {
                 id,
                 cfg,
@@ -437,6 +438,7 @@ impl App {
                     }
                 }
                 Event::Disconnected => {
+                    self.rec.lock().set_bus(id, None);
                     let was = self.ch(id).map(|c| c.state);
                     if let Some(c) = self.ch_mut(id) {
                         c.state = ChState::Offline;
@@ -448,9 +450,11 @@ impl App {
                     }
                 }
                 Event::CanOpened(o) => {
+                    let rates = self.ch(id).map(|c| c.cfg.rates_bps());
                     if let Some(c) = self.ch_mut(id) {
                         c.can_open = o;
                     }
+                    self.rec.lock().set_bus(id, if o { rates } else { None });
                 }
                 Event::PeriodicStopped(key) => {
                     if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
@@ -1280,11 +1284,18 @@ impl App {
                 ui.label(theme::text(ui, t.no_channel, Tone::Dim));
                 theme::sep(ui);
             }
+            let now = self.rec.now_us();
             for c in &self.channels {
-                let (on, st, t) = c.status();
-                theme::dot(ui, on, t);
+                let (on, st, tone) = c.status();
+                theme::dot(ui, on, tone);
                 ui.label(&c.cfg.alias);
-                ui.label(theme::text(ui, st, t));
+                ui.label(theme::text(ui, st, tone));
+                // 열린 채널: 최근 1 초 버스 부하 · 초당 프레임 수. 70 % 를 넘으면 노랑 (흔히 쓰는 설계 상한).
+                let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
+                if let Some(((pct, fps), peak)) = load {
+                    let tone = if pct > 70.0 { Tone::Warn } else { Tone::Normal };
+                    ui.label(theme::text(ui, format!("{pct:.1}%  {fps:.0}/s"), tone)).on_hover_text((t.load_tip)(peak));
+                }
                 theme::sep(ui);
             }
             let (rx, tx, paused) = {
@@ -1457,6 +1468,10 @@ impl eframe::App for App {
         // 주기 송신 중에는 보낸 개수가 오르는 것을 보여 주려고 가끔 다시 그린다.
         if self.tx_rt.iter().any(|r| r.on) {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // 채널이 열려 있으면 상태 줄의 부하가 줄어드는 것도 보이게 가끔 다시 그린다 (프레임이 안 와도).
+        if self.any_open() {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 

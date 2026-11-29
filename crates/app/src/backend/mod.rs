@@ -605,4 +605,25 @@ mod tests {
         jobs.send(Job::CanClose).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(8)).then_some(0));
     }
+
+    /// 버스 부하: 초당 2000 개 · 8 바이트 표준 프레임 · 1 Mbit/s → 프레임당 약 111 ~ 130 비트 → 22 ~ 26 %.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn bus_load_from_flood() {
+        let rec = Shared::new(100_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f, port) = fake_with_rate(2000);
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        rec.lock().set_bus(1, Some((1_000_000, 1_000_000)));
+        jobs.send(Job::CanOpen(crate::settings::ChCfg::default().open_opt())).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
+        std::thread::sleep(Duration::from_millis(2500));
+        let now = rec.now_us();
+        let (pct, fps) = rec.lock().bus.get_mut(&1).unwrap().meter.now(now);
+        eprintln!("bus load {pct:.1} %, {fps:.0} frames/s");
+        assert!((1800.0..2200.0).contains(&fps), "fps {fps}");
+        assert!((21.0..27.0).contains(&pct), "load {pct}");
+    }
 }

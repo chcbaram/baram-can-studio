@@ -6,9 +6,11 @@
 //!
 //! 지금은 수신 스레드가 읽은 묶음마다 시각을 찍어 여기에 바로 넣는다. 잠금은 묶음마다 한 번.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use baram_can_core::busload::{frame_time_ns, LoadMeter};
 use baram_can_core::log::{Dir, MsgLog};
 use baram_can_core::stats::IdStats;
 use baram_can_proto::can::Frame;
@@ -20,11 +22,24 @@ pub struct Recorder {
     pub stats: IdStats,
     /// 일시정지 중에는 표에 넣지 않고 개수만 센다.
     pub paused: bool,
+    /// 열린 채널의 버스 부하. 채널을 열 때 비트레이트와 함께 만든다 (`set_bus`).
+    pub bus: HashMap<ChId, Bus>,
+}
+
+/// 채널 하나의 버스 부하 측정.
+pub struct Bus {
+    pub nominal_bps: u32,
+    pub data_bps: u32,
+    pub meter: LoadMeter,
 }
 
 impl Recorder {
     /// 프레임 하나. 시각은 `Clock::now_us` 로 찍은 것.
     pub fn record(&mut self, t_us: u64, ch: ChId, dir: Dir, f: Frame) {
+        // 부하는 일시정지와 상관없이 센다 (버스에서는 계속 일어나고 있으므로).
+        if let Some(b) = self.bus.get_mut(&ch) {
+            b.meter.add(t_us, frame_time_ns(&f, b.nominal_bps, b.data_bps));
+        }
         if self.paused {
             self.msgs.count_only(dir);
             return;
@@ -36,6 +51,21 @@ impl Recorder {
     pub fn clear(&mut self) {
         self.msgs.clear();
         self.stats.clear();
+        for b in self.bus.values_mut() {
+            b.meter.reset();
+        }
+    }
+
+    /// 채널을 열었을 때 (비트레이트를 알아야 비트 수를 시간으로 바꾼다). `None` 이면 닫힘.
+    pub fn set_bus(&mut self, ch: ChId, rates: Option<(u32, u32)>) {
+        match rates {
+            Some((nominal_bps, data_bps)) => {
+                self.bus.insert(ch, Bus { nominal_bps, data_bps, meter: LoadMeter::new() });
+            }
+            None => {
+                self.bus.remove(&ch);
+            }
+        }
     }
 }
 
@@ -48,7 +78,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cap: usize) -> Self {
-        let rec = Recorder { msgs: MsgLog::new(cap), stats: IdStats::new(), paused: false };
+        let rec = Recorder { msgs: MsgLog::new(cap), stats: IdStats::new(), paused: false, bus: HashMap::new() };
         Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now() }
     }
 

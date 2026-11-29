@@ -86,6 +86,19 @@ impl Bitrate {
             Bitrate::M5 => "5M",
         }
     }
+    /// 초당 비트 수.
+    pub const fn bps(self) -> u32 {
+        match self {
+            Bitrate::K100 => 100_000,
+            Bitrate::K125 => 125_000,
+            Bitrate::K250 => 250_000,
+            Bitrate::K500 => 500_000,
+            Bitrate::M1 => 1_000_000,
+            Bitrate::M2 => 2_000_000,
+            Bitrate::M4 => 4_000_000,
+            Bitrate::M5 => 5_000_000,
+        }
+    }
     pub const fn nominal_ok(self) -> bool {
         (self as u8) <= (Bitrate::M1 as u8)
     }

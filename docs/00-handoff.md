@@ -86,7 +86,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - 다른 도구 조사: `45-reference-tools.md` 5절의 R · T · S · L · D · H 항목을 각 단계에서 함께 본다 (높음: R1 오류 줄, R2 놓침 줄, R3 채널 · Rx/Tx 거르기, T1 · T2, S1 · S2, L1 · L2 · L3, H2)
 - [x] 대화상자 틀 `theme::dialog` (2026-11-29): 위 테두리에 박힌 제목, 아래 가운데 닫기 단추, Enter · Esc · 바깥 클릭으로 닫기, 뒤 화면 어둡게. About 창부터 적용. 보기 이름 Chronological → By time
 - [x] U3. 송신 표 (2026-11-29): 줄별 주기(ms) · 켬 · 보낸 수 · ▶ 한 번 보내기, Stop all. 주기 송신은 채널 작업 스레드의 타이머(실행 중 데이터 · 주기 바꾸기), TX 는 실제로 보낸 순간 기록. Trace 줄 오른쪽 클릭 → 송신 목록에 추가. 목록 저장/불러오기 CSV (원본 can_send.csv 7 열 + Ch, Cycle, 원본 파일도 읽음). 시험 `periodic_send`: 10 ms × 1 s → 101 개, TX 기록 · 에코 같음. 남은 것: 보낼 때마다 값 증가(45 문서 T3), 보드 주기 송신(펌웨어 B1)
-- [ ] U4. 상태 줄: 채널별 상태 · fps · 부하 추정 (오류 카운터는 펌웨어 `CMD_CAN_ERR_INFO` 구현 후)
+- [x] U4. 상태 줄 (2026-11-29): 채널별 버스 부하 % · 초당 프레임 수 (최근 1 초, 70 % 넘으면 노랑, 툴팁에 최대값 · 계산 방식). 부하는 core `busload`: 스터핑 포함 실제 비트 수(Classic 은 CRC-15 까지 계산, FD 는 BRS 구간을 데이터 속도로) ÷ 채널 비트레이트. 시험: CRC-15 검증값, 손 계산 프레임, `bus_load_from_flood`(2000 fps · 1 Mbit/s → 24.7 %)
+- [ ] U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
 - [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)
 - [ ] U6. 나중: DBC 신호 해석, 그래프, 재생, 단축키
 - 펌웨어도 같이 고친다: `50-firmware.md` (A 꼭 필요 · B 있으면 좋음 · C 나중). 원본 펌웨어와의 호환을 지킨다
