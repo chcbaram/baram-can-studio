@@ -141,6 +141,16 @@ impl Signal {
         r * self.factor + self.offset
     }
 
+    /// raw 가 가질 수 있는 범위 (부호 · 비트 수로).
+    pub fn raw_range(&self) -> (i64, i64) {
+        let len = self.len.clamp(1, 63) as u32;
+        if self.signed {
+            (-(1i64 << (len - 1)), (1i64 << (len - 1)) - 1)
+        } else {
+            (0, (1i64 << len) - 1)
+        }
+    }
+
     /// 물리값 → raw (반올림). 송신 줄을 신호 값으로 만들 때 쓴다.
     pub fn to_raw(&self, phys: f64) -> i64 {
         let f = if self.factor == 0.0 { 1.0 } else { self.factor };

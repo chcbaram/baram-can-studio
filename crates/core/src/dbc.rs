@@ -151,8 +151,7 @@ pub fn write(db: &Db) -> String {
 
 /// raw 범위로 계산한 물리값 범위 (DBC 의 [min|max]).
 fn range(g: &Signal) -> (f64, f64) {
-    let len = g.len.clamp(1, 63) as u32;
-    let (lo, hi) = if g.signed { (-(1i64 << (len - 1)), (1i64 << (len - 1)) - 1) } else { (0, (1i64 << len) - 1) };
+    let (lo, hi) = g.raw_range();
     let (a, b) = (g.phys(lo), g.phys(hi));
     if a <= b {
         (a, b)

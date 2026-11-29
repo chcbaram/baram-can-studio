@@ -5,7 +5,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use baram_can_proto::can::{dlc_to_len, Frame, FrameFormat, IdType};
+use baram_can_proto::can::{dlc_to_len, len_to_dlc, Frame, FrameFormat, IdType};
 use baram_can_proto::CodecError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,56 @@ impl TxLine {
         f.len = len as u8;
         Ok(f)
     }
+}
+
+impl TxLine {
+    /// 보낼 길이 (DLC 로 정해짐).
+    pub fn len(&self) -> usize {
+        dlc_to_len(self.dlc) as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 보낼 바이트 (DLC 길이에 맞춰 0 으로 채우거나 자른다). 16진이 틀리면 None.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let mut b = parse_hex(&self.data_hex)?;
+        b.resize(self.len(), 0);
+        Some(b)
+    }
+
+    /// 바이트를 "01 02 …" 로 적는다.
+    pub fn set_bytes(&mut self, b: &[u8]) {
+        self.data_hex = hex_spaced(b);
+    }
+
+    /// 데이터 글자를 고친 뒤: DLC 를 데이터 길이에 맞춘다 (FD 는 들어가는 가장 작은 길이로 올림).
+    /// 클래식은 8 이 끝 (더 길면 `to_frame` 이 틀렸다고 알린다).
+    pub fn fit_dlc(&mut self) {
+        let Some(b) = parse_hex(&self.data_hex) else { return };
+        let max = if self.fd { 64 } else { 8 };
+        self.dlc = len_to_dlc(b.len().min(max)).unwrap_or(8);
+    }
+
+    /// DLC 를 고른 뒤: 데이터를 그 길이로 맞춘다 (모자라면 00, 넘치면 자른다). 16진이 틀리면 두지 않는다.
+    pub fn fit_data(&mut self) {
+        if let Some(b) = self.bytes() {
+            self.set_bytes(&b);
+        }
+    }
+}
+
+/// 바이트 → "01 02 A0".
+pub fn hex_spaced(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 3);
+    for (i, x) in b.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(&alloc::format!("{x:02X}"));
+    }
+    s
 }
 
 /// 파일 머리 줄. 앞 7 열은 원본과 같다.
@@ -189,6 +239,27 @@ mod tests {
             ("122", true, 8, "CAN1", 0)
         );
         assert_eq!(bad, [3]);
+    }
+
+    #[test]
+    fn dlc_follows_data_and_back() {
+        let mut l = TxLine { fd: true, data_hex: "01 02 03 04 05 06 07 08 09".into(), ..Default::default() };
+        l.fit_dlc();
+        assert_eq!((l.dlc, l.len()), (9, 12)); // 9 바이트 → FD 12
+        l.fit_data();
+        assert_eq!(l.data_hex, "01 02 03 04 05 06 07 08 09 00 00 00");
+        l.dlc = 2;
+        l.fit_data();
+        assert_eq!(l.data_hex, "01 02");
+        let mut c = TxLine { data_hex: "1122".into(), ..Default::default() };
+        c.fit_dlc();
+        assert_eq!(c.dlc, 2);
+        c.data_hex = "00 ".repeat(10);
+        c.fit_dlc();
+        assert_eq!(c.dlc, 8); // 클래식은 8 까지
+        c.data_hex = "zz".into();
+        c.fit_dlc();
+        assert_eq!(c.dlc, 8); // 틀린 글자는 그대로 둔다
     }
 
     #[test]

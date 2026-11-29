@@ -33,6 +33,7 @@ use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 pub mod graph;
 mod replay_ui;
 mod signals;
+mod tx_edit;
 
 use crate::dev;
 use crate::i18n::{self, Tr};
@@ -134,6 +135,9 @@ pub struct App {
     t0: Instant,
     /// 송신 목록 줄마다의 실행 상태 (`s.tx_lines` 와 같은 순서 · 같은 길이). 저장하지 않는다.
     tx_rt: Vec<TxRt>,
+    /// 오른쪽 편집 칸에서 고치는 송신 줄.
+    tx_cur: Option<usize>,
+    tx_edit: tx_edit::TxEdit,
     next_tx_key: u64,
     last_flush: Instant,
     theme_applied: (String, f32),
@@ -182,6 +186,8 @@ impl App {
             log: Vec::new(),
             t0: Instant::now(),
             tx_rt: Vec::new(),
+            tx_cur: None,
+            tx_edit: Default::default(),
             next_tx_key: 1,
             last_flush: Instant::now(),
             theme_applied: (String::new(), 0.0),
@@ -203,16 +209,31 @@ impl App {
         if let Some(f) = shot.font {
             self.s.font_px = f;
         }
+        if let Some(n) = shot.tx {
+            let motor =
+                TxLine { id_hex: "210".into(), data_hex: "4C 1D 10 27 00 00 2D 0D".into(), ..Default::default() };
+            let fd = TxLine {
+                id_hex: "2A0".into(),
+                fd: true,
+                brs: true,
+                dlc: 15,
+                data_hex: baram_can_core::txlist::hex_spaced(&(0..64).collect::<Vec<u8>>()),
+                ..Default::default()
+            };
+            self.s.tx_lines = vec![motor, fd];
+            self.tx_cur = Some(n.saturating_sub(1));
+        }
         if let Some(l) = &shot.lang {
             self.s.lang = l.clone();
         }
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.editor.open = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("editor"));
+        let tx_shot = shot.tx.is_some();
         if shot.signals {
             self.s.show_signals = true;
             self.merge_dbc(signals::EXAMPLE_DBC, "example");
-            // 그래프: 모터 속도 · 위치 · 엔진 회전수 (CAN1)
-            self.s.show_graph = true;
+            // 그래프: 모터 속도 · 위치 · 엔진 회전수 (CAN1). 송신 편집 캡처면 편집 칸이 보이게 끈다
+            self.s.show_graph = !tx_shot;
             let key = |id, sig: &str| graph::SigKey { ch: "CAN1".into(), ext: false, id, sig: sig.into() };
             self.s.graph_keys = vec![key(0x210, "speed"), key(0x210, "position"), key(0x100, "rpm")];
         }
@@ -798,6 +819,11 @@ impl App {
         self.sync_periodic();
         self.s.tx_lines.remove(i);
         self.tx_rt.remove(i);
+        self.tx_cur = match self.tx_cur {
+            Some(c) if c == i => None,
+            Some(c) if c > i => Some(c - 1),
+            c => c,
+        };
     }
 
     /// 송신 목록을 CSV 로 저장 (원본 fdcan-gui 의 can_send.csv 와 같은 앞 7 열 + Ch, Cycle).
@@ -903,7 +929,8 @@ impl App {
                     self.add_selected();
                 }
                 theme::menu_sep(ui);
-                self.channel_actions(ui, Some(m));
+                let id = self.sel_ch;
+                self.channel_actions(ui, Some(m), id);
                 theme::menu_sep(ui);
                 let send =
                     egui::Button::new(m.item(t.send_selected)).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
@@ -992,10 +1019,11 @@ impl App {
     }
 
     /// 메뉴 안이면 `menu` 의 규칙(표시 칸)을 따른다.
-    fn channel_actions(&mut self, ui: &mut egui::Ui, menu: Option<theme::Menu>) {
+    /// 채널 하나의 동작 (Channel 메뉴는 고른 채널, 채널 줄의 ⋯ 메뉴는 그 줄).
+    fn channel_actions(&mut self, ui: &mut egui::Ui, menu: Option<theme::Menu>, id: Option<ChId>) {
         let t = self.t();
         let l = |s: &str| menu.map_or_else(|| s.to_string(), |m| m.item(s));
-        let Some((id, state, led)) = self.sel().map(|c| (c.id, c.state, c.caps.led)) else {
+        let Some((id, state, led)) = id.and_then(|id| self.ch(id)).map(|c| (c.id, c.state, c.caps.led)) else {
             ui.add_enabled(false, egui::Button::new(l(t.remove)));
             return;
         };
@@ -1005,9 +1033,7 @@ impl App {
             let opened = self.ch(id).is_some_and(|c| c.can_open);
             let label = if opened { t.close_bus } else { t.open_bus };
             if ui.add_enabled(online, egui::Button::new(l(label))).clicked() {
-                if let Some(c) = self.ch(id) {
-                    c.job(if opened { Job::CanClose } else { Job::CanOpen(c.cfg.open_opt()) });
-                }
+                self.toggle_bus(id);
             }
         }
         if state == ChState::Offline {
@@ -1019,13 +1045,24 @@ impl App {
                 c.job(Job::Disconnect);
             }
         }
-        if ui.button(l(t.remove)).clicked() {
-            self.remove_channel(id);
-        }
+        // LED 는 장치가 지원할 때만 (Caps::led)
         if online && led && ui.button(l(t.blink_led)).clicked() {
             if let Some(c) = self.ch(id) {
                 c.job(Job::Led);
             }
+        }
+        if menu.is_none() {
+            theme::menu_sep(ui);
+        }
+        if ui.button(l(t.remove)).clicked() {
+            self.remove_channel(id);
+        }
+    }
+
+    /// 버스 열기 ↔ 닫기.
+    fn toggle_bus(&mut self, id: ChId) {
+        if let Some(c) = self.ch(id) {
+            c.job(if c.can_open { Job::CanClose } else { Job::CanOpen(c.cfg.open_opt()) });
         }
     }
 
@@ -1064,24 +1101,43 @@ impl App {
         if self.channels.is_empty() {
             theme::inset(ui, |ui| ui.weak(t.no_channel_hint));
         }
-        let mut pick = None;
-        for c in &self.channels {
-            let (on, st, t) = c.status();
+        // 줄마다: ● 이름 상태 포트 … [Open/Close] [⋯]. 자주 쓰는 버스 열기 · 닫기는 줄에 바로,
+        // 나머지(연결 끊기 · LED · 지우기)는 ⋯ 메뉴(줄 오른쪽 클릭도 같다)에.
+        let rows: Vec<_> = self
+            .channels
+            .iter()
+            .map(|c| {
+                let (on, st, tone) = c.status();
+                // 좁으면 포트가 … 로 줄어든다 (전체는 마우스를 올려서)
+                let text = format!("{:<6} {:<7} {}", c.cfg.alias, st, c.cfg.port_short());
+                let tip = format!("{st} · {}", c.target.desc);
+                (c.id, on, tone, text, tip, c.can_open, c.state == ChState::Online)
+            })
+            .collect();
+        for (id, on, tone, text, desc, opened, online) in rows {
             ui.horizontal(|ui| {
-                theme::dot(ui, on, t);
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    let text = format!("{:<6} {:<10} {}", c.cfg.alias, st, c.cfg.port_short());
-                    let r = ui.selectable_label(self.sel_ch == Some(c.id), text).on_hover_text(&c.target.desc);
-                    if r.clicked() {
-                        pick = Some(c.id);
-                    }
+                theme::dot(ui, on, tone);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("⋯", |ui| self.channel_actions(ui, None, Some(id)));
+                    let label = if opened { t.close } else { t.open };
+                    let tip = if opened { t.close_bus } else { t.open_bus };
+                    ui.add_enabled_ui(online, |ui| {
+                        if theme::fixed_button(ui, label, &[t.open, t.close]).on_hover_text(tip).clicked() {
+                            self.toggle_bus(id);
+                        }
+                    });
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        // 좁으면 두 줄로 접히지 않고 … 로 줄인다 (전체는 마우스를 올려서)
+                        let b = egui::Button::selectable(self.sel_ch == Some(id), text).truncate();
+                        let r = ui.add(b).on_hover_text(desc);
+                        if r.clicked() {
+                            self.sel_ch = Some(id);
+                        }
+                        r.context_menu(|ui| self.channel_actions(ui, None, Some(id)));
+                    });
                 });
             });
         }
-        if pick.is_some() {
-            self.sel_ch = pick;
-        }
-        ui.horizontal(|ui| self.channel_actions(ui, None));
 
         let Some(id) = self.sel_ch.filter(|id| self.ch(*id).is_some()) else { return };
         if self.alias_edit.0 != id {
@@ -1148,17 +1204,10 @@ impl App {
                 ui.end_row();
             });
         });
-        ui.horizontal(|ui| {
-            if !c.can_open {
-                if ui.add_enabled(online, egui::Button::new(t.open)).clicked() {
-                    c.job(Job::CanOpen(c.cfg.open_opt()));
-                }
-            } else if ui.button(t.close).clicked() {
-                c.job(Job::CanClose);
-            }
-            let (_, st, t) = c.status();
-            ui.label(theme::text(ui, st, t));
-        });
+        // 열고 닫기는 채널 줄의 Open/Close 버튼으로 (상태도 거기에). 열려 있으면 설정을 못 바꾼다는 것만 알린다.
+        if c.can_open {
+            theme::inset(ui, |ui| ui.label(theme::text(ui, t.bus_locked, Tone::Dim)));
+        }
 
         if caps.hw_filter || !online {
             ui.add_space(12.0);
@@ -1627,13 +1676,26 @@ impl App {
                 self.load_tx_list();
             }
         });
+        // 고른 줄이 있으면 오른쪽에 편집 칸 (바이트 · 신호 값)
+        if self.tx_cur.is_some_and(|c| c < self.s.tx_lines.len()) {
+            let z = theme::zoom(ui);
+            egui::Panel::right("tx_edit")
+                .resizable(true)
+                .default_size(330.0 * z)
+                .min_size(200.0 * z)
+                .max_size((ui.available_width() * 0.6).max(200.0 * z))
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, ..Default::default() }))
+                .show(ui, |ui| self.tx_editor(ui));
+        }
         let open: Vec<String> = self.channels.iter().filter(|c| c.can_open).map(|c| c.cfg.alias.clone()).collect();
         let aliases: Vec<String> = self.channels.iter().map(|c| c.cfg.alias.clone()).collect();
+        let cur = self.tx_cur;
         let mut act = None;
         // 가로로도 스크롤: 열이 많아 좁은 창에서 오른쪽 칸(주기 · 켬 · 개수 · ▶)에 닿을 수 있게
         egui::ScrollArea::both().id_salt("txs").auto_shrink(false).min_scrolled_height(24.0).show(ui, |ui| {
-            egui::Grid::new("txgrid").striped(true).num_columns(13).show(ui, |ui| {
+            egui::Grid::new("txgrid").striped(true).num_columns(14).show(ui, |ui| {
                 let heads = [
+                    "#",
                     t.h_sel,
                     t.h_ch,
                     t.h_id_hex,
@@ -1654,7 +1716,9 @@ impl App {
                 ui.end_row();
                 for (i, (l, rt)) in self.s.tx_lines.iter_mut().zip(self.tx_rt.iter_mut()).enumerate() {
                     let ch_open = open.contains(&l.ch);
-                    if let Some(a) = tx_row(ui, t, i, l, rt, &aliases, ch_open) {
+                    if let Some(a) =
+                        tx_row(ui, t, i, l, rt, RowState { aliases: &aliases, ch_open, editing: cur == Some(i) })
+                    {
                         act = Some((a, i));
                     }
                     ui.end_row();
@@ -1664,6 +1728,8 @@ impl App {
         match act {
             Some((TxAct::Send, i)) => self.send_line(i),
             Some((TxAct::Delete, i)) => self.remove_tx_line(i),
+            Some((TxAct::Edit, i)) => self.tx_cur = if cur == Some(i) { None } else { Some(i) },
+            Some((TxAct::Focus, i)) => self.tx_cur = Some(i),
             None => {}
         }
     }
@@ -1805,18 +1871,28 @@ impl TxRt {
 enum TxAct {
     Send,
     Delete,
+    /// 줄 번호를 눌렀다: 편집 칸 열기 / 닫기.
+    Edit,
+    /// 줄의 글자 칸에 들어갔다: 편집 칸이 그 줄을 따라간다.
+    Focus,
 }
 
-fn tx_row(
-    ui: &mut egui::Ui,
-    t: &Tr,
-    i: usize,
-    l: &mut TxLine,
-    rt: &mut TxRt,
-    aliases: &[String],
+/// 송신 줄을 그릴 때 필요한 바깥 상태.
+struct RowState<'a> {
+    /// 채널 이름들 (채널 고르기).
+    aliases: &'a [String],
+    /// 이 줄의 채널이 열려 있나.
     ch_open: bool,
-) -> Option<TxAct> {
+    /// 이 줄을 편집 칸에서 고치는 중.
+    editing: bool,
+}
+
+fn tx_row(ui: &mut egui::Ui, t: &Tr, i: usize, l: &mut TxLine, rt: &mut TxRt, st: RowState<'_>) -> Option<TxAct> {
+    let RowState { aliases, ch_open, editing } = st;
     let mut act = None;
+    if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
+        act = Some(TxAct::Edit);
+    }
     ui.checkbox(&mut l.selected, "");
     let known = aliases.contains(&l.ch);
     let ch_text = if known { RichText::new(&l.ch) } else { RichText::new(&l.ch).color(ui.visuals().error_fg_color) };
@@ -1825,13 +1901,19 @@ fn tx_row(
             ui.selectable_value(&mut l.ch, a.clone(), a);
         }
     });
-    ui.add_sized([90.0, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut l.id_hex));
+    let z = theme::zoom(ui);
+    let h = ui.spacing().interact_size.y;
+    let id_resp = ui.add_sized([90.0 * z, h], egui::TextEdit::singleline(&mut l.id_hex));
+    if id_resp.gained_focus() {
+        act = Some(TxAct::Focus);
+    }
     ui.checkbox(&mut l.ext, "");
     ui.checkbox(&mut l.fd, "");
     ui.add_enabled(l.fd, egui::Checkbox::new(&mut l.brs, ""));
     let max_dlc = if l.fd { 15 } else { 8 };
+    let dlc_before = l.dlc;
     l.dlc = l.dlc.min(max_dlc);
-    egui::ComboBox::from_id_salt(("dlc", i)).width(48.0).selected_text(dlc_to_len(l.dlc).to_string()).show_ui(
+    egui::ComboBox::from_id_salt(("dlc", i)).width(48.0 * z).selected_text(dlc_to_len(l.dlc).to_string()).show_ui(
         ui,
         |ui| {
             for d in 0..=max_dlc {
@@ -1839,13 +1921,23 @@ fn tx_row(
             }
         },
     );
+    // 길이를 바꾸면 데이터를 그 길이로 (모자라면 00, 넘치면 자름)
+    if l.dlc != dlc_before {
+        l.fit_data();
+    }
     let ok = l.to_frame().is_ok();
     let mut te = egui::TextEdit::singleline(&mut l.data_hex);
     if !ok {
         te = te.text_color(ui.visuals().error_fg_color);
     }
-    let h = ui.spacing().interact_size.y;
-    ui.add_sized([300.0, h], te);
+    let resp = ui.add_sized([300.0 * z, h], te);
+    // 데이터를 고치면 길이가 따라간다 (FD 는 들어가는 가장 작은 길이로)
+    if resp.changed() {
+        l.fit_dlc();
+    }
+    if resp.gained_focus() {
+        act = Some(TxAct::Focus);
+    }
     // 주기(ms). 0 이면 손으로만. 켠 채로 바꿔도 바로 적용된다.
     ui.add(egui::DragValue::new(&mut l.cycle_ms).range(0..=60_000).speed(1.0));
     let can_on = l.cycle_ms > 0 && ch_open && ok;
