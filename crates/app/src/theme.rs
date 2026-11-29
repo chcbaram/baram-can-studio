@@ -407,3 +407,71 @@ pub fn sep(ui: &mut egui::Ui) {
 pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
     ui.label(text(ui, if on { "●" } else { "○" }, t));
 }
+
+/// 대화상자 (정보 · 오류 · 확인 등 모든 창이 쓰는 틀). baram-term 처럼 터미널 창 모양:
+///
+/// ```text
+///  ┌─┤ About baram-can-studio ├──────────┐
+///  │                                     │
+///  │  내용                               │
+///  │                                     │
+///  │             [ Close ]               │
+///  └─────────────────────────────────────┘
+/// ```
+///
+/// - 제목은 위 테두리 안에 (egui 제목 줄 · × 단추 없음). 뒤 화면은 어둡게 (모달).
+/// - 닫기: 아래 가운데 단추(기본 단추라 두꺼운 테두리), Enter, Esc, 창 밖 누르기.
+/// - 테두리는 순백이 아니라 밝은 회색 (눈 피로 규칙). 글자는 줄바꿈하지 않는다 (창이 글에 맞춰 넓어진다).
+pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if !*open {
+        return;
+    }
+    let p = ctx.data(|d| d.get_temp::<Palette>(pal_id())).unwrap_or(DARK);
+    let backdrop = Color32::from_black_alpha(if p.dark { 150 } else { 70 });
+    let mut close = false;
+    // Modal 의 틀은 끄고 안에서 직접 그린다: 응답의 rect 가 화면 전체라 틀 위치를 알 수 없어서.
+    let resp = egui::Modal::new(egui::Id::unique(("dialog", title)))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(backdrop)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin::symmetric(24, 22));
+            let r = frame.show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let font = TextStyle::Body.resolve(ui.style());
+                let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
+                ui.set_min_width(cw * 34.0);
+                ui.add_space(6.0);
+                add(ui);
+                ui.add_space(18.0);
+                ui.vertical_centered(|ui| {
+                    let b = egui::Button::new(close_label)
+                        .stroke(Stroke::new(2.0, p.head))
+                        .min_size(egui::vec2(cw * 9.0, ui.spacing().interact_size.y + 4.0));
+                    if ui.add(b).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            let rect = r.response.rect;
+            let painter = ui.painter();
+            let line = Stroke::new(1.0, p.border_hover);
+            painter.rect_stroke(rect, CornerRadius::ZERO, line, egui::StrokeKind::Inside);
+            // 위 테두리에 박힌 제목: 바탕으로 선을 지우고 양쪽에 짧은 세로선 (┤ 제목 ├).
+            let font = TextStyle::Body.resolve(ui.style());
+            let galley = painter.layout_no_wrap(title.to_string(), font, p.head);
+            let (pad, x0, y) = (8.0, rect.left() + 16.0, rect.top() + 0.5);
+            let (w, h) = (galley.size().x + pad * 2.0, galley.size().y);
+            painter.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(x0, y - h / 2.0), egui::vec2(w, h)),
+                CornerRadius::ZERO,
+                p.panel_bg,
+            );
+            for x in [x0, x0 + w] {
+                painter.line_segment([egui::pos2(x, y - h / 2.0 + 2.0), egui::pos2(x, y + h / 2.0 - 2.0)], line);
+            }
+            painter.galley(egui::pos2(x0 + pad, y - h / 2.0), galley, p.head);
+        });
+    if close || resp.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        *open = false;
+    }
+}

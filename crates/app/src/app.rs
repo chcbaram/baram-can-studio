@@ -488,7 +488,7 @@ impl App {
                     self.clear_trace();
                 }
                 theme::menu_sep(ui);
-                m.radio(ui, &mut self.s.by_id, false, t.chronological);
+                m.radio(ui, &mut self.s.by_id, false, t.by_time);
                 m.radio(ui, &mut self.s.by_id, true, t.by_id);
                 theme::menu_sep(ui);
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
@@ -745,7 +745,7 @@ impl App {
                 self.clear_trace();
             }
             theme::sep(ui);
-            ui.selectable_value(&mut self.s.by_id, false, t.chronological);
+            ui.selectable_value(&mut self.s.by_id, false, t.by_time);
             ui.selectable_value(&mut self.s.by_id, true, t.by_id);
             theme::sep(ui);
             ui.label(theme::text(ui, t.find.to_uppercase(), Tone::Dim));
@@ -1079,18 +1079,17 @@ impl App {
 
     fn about(&mut self, ctx: &egui::Context) {
         let t = self.t();
-        egui::Window::new(t.about)
-            .open(&mut self.show_about)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.heading("baram-can-studio");
-                ui.label((t.version)(env!("CARGO_PKG_VERSION")));
-                ui.label(t.tagline);
-                ui.hyperlink(env!("CARGO_PKG_REPOSITORY"));
-                ui.weak(t.font_credit);
-            });
+        let url = env!("CARGO_PKG_REPOSITORY");
+        theme::dialog(ctx, t.about_title, &mut self.show_about, t.close_btn, |ui| {
+            let head = format!("baram-can-studio {}", env!("CARGO_PKG_VERSION"));
+            ui.label(theme::text(ui, head, Tone::Head));
+            ui.label(t.tagline);
+            ui.add_space(12.0);
+            let link = RichText::new(url).underline().color(theme::tone(ui, Tone::Normal));
+            ui.add(egui::Hyperlink::from_label_and_url(link, url));
+            ui.add_space(12.0);
+            ui.label(theme::text(ui, t.font_credit, Tone::Dim));
+        });
     }
 }
 
