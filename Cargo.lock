@@ -436,6 +436,7 @@ dependencies = [
  "baram-can-proto",
  "eframe",
  "egui_extras",
+ "png",
  "serde",
  "serialport",
 ]

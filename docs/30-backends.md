@@ -24,7 +24,7 @@ slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는
 ## 3. slcan (S5)
 
 - 대상: CANable · CANtact 등 Lawicel ASCII 펌웨어. USB 시리얼.
-- 목록: VID/PID 로 거른다 (예: CANable `1D50:606F`). 모르면 Channel > Show all serial ports 를 켜고 시리얼 포트를 고르게 한다 — 그러려면 `Target` 에 kind 를 고르는 UI 가 필요하다.
+- 목록: VID/PID 로 거른다 (예: CANable `1D50:606F`). 모르면 Channel > Device list > All serial ports 로 바꾸고 시리얼 포트를 고르게 한다 — 그러려면 `Target` 에 kind 를 고르는 UI 가 필요하다.
 - 열기: `C\r` → `S0`~`S8\r` (10K~1M) → `O\r`. FD 지원 펌웨어는 데이터 비트레이트 명령이 따로 있다 (펌웨어마다 다르니 문서 확인).
 - 송신: `t<III><L><DD..>\r` (STD), `T<IIIIIIII><L><DD..>\r` (EXT). FD 는 `d`/`D`, BRS 는 `b`/`B` 를 쓰는 펌웨어가 많다.
 - 수신: 같은 형식을 `\r` 단위로 파싱. 응답 `\r`(OK) / `\a`(오류).

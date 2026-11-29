@@ -208,7 +208,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         }
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(8.0, 3.0);
-        s.spacing.menu_margin = egui::Margin::same(4);
+        s.spacing.menu_margin = egui::Margin::same(MENU_MARGIN);
         s.spacing.interact_size.y = 22.0;
     });
 }
@@ -244,19 +244,103 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-/// 메뉴 막대의 항목(File, Channel ...). 평소에는 글자만, 가리키거나 열리면 반전.
+/// 메뉴 막대의 틀. 패널 틀보다 얇게 (메뉴 막대는 낮아야 덜 거슬린다).
+pub fn bar_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).fill(pal(ui).panel_bg)
+}
+
+/// 메뉴 막대의 항목(File, Channel ...). 평소에는 글자만, 가리키면 선택색. 항목 사이는 한 글자 정도.
 pub fn menu_bar_style(s: &mut Style) {
     egui::menu::menu_style(s);
     invert_hover(s);
-    s.spacing.button_padding = egui::vec2(8.0, 3.0);
+    s.spacing.button_padding = egui::vec2(6.0, 2.0);
+    s.spacing.item_spacing.x = 2.0;
 }
 
-/// 펼친 메뉴 안의 항목. 줄 간격을 넉넉히 두고, 가리킨 줄은 반전.
+/// 펼친 메뉴 안. 같은 묶음의 줄은 촘촘하게 붙이고(줄 사이 0), 묶음 사이는 `menu_sep` 이 띄운다.
 pub fn menu_style(s: &mut Style) {
     egui::menu::menu_style(s);
     invert_hover(s);
-    s.spacing.button_padding = egui::vec2(12.0, 4.0);
-    s.spacing.item_spacing.y = 2.0;
+    s.spacing.button_padding = egui::vec2(6.0, 3.0);
+    s.spacing.item_spacing.y = 0.0;
+    // 항목 이름과 단축키(⌘Enter 등) 사이를 두 글자쯤 띄운다.
+    s.spacing.item_spacing.x = 16.0;
+    s.spacing.menu_margin = egui::Margin::same(MENU_MARGIN);
+}
+
+/// 펼친 메뉴의 안쪽 여백. 작게 둬서 가리킨 줄의 막대가 테두리에 거의 붙게 한다 (떠 보이지 않게).
+/// 메뉴 폭은 가장 긴 항목에 맞춰지고, 좌우 여백은 같다 (최소 폭을 두지 않는다).
+const MENU_MARGIN: i8 = 2;
+
+/// 펼친 메뉴 하나. `gutter` 면 모든 줄 앞에 표시 칸(두 칸)을 둔다.
+///
+/// 표시 칸은 그 메뉴에 체크 · 라디오 항목이 있을 때만 둔다 (baram-term 과 같은 규칙).
+/// 체크가 없는 메뉴에서 빈 칸은 이유 없는 들여쓰기로 보이고, 체크가 있는 메뉴에서는 줄이 맞아야 한다.
+/// egui 체크 상자 · 라디오 버튼을 메뉴에 그대로 넣으면 상자가 왼쪽으로 튀어나와 줄이 어긋나서 `√` 로 그린다.
+#[derive(Debug, Clone, Copy)]
+pub struct Menu {
+    pub gutter: bool,
+}
+
+impl Menu {
+    /// 보통 항목의 글자.
+    pub fn item(&self, label: &str) -> String {
+        if self.gutter {
+            format!("  {label}")
+        } else {
+            label.to_string()
+        }
+    }
+
+    fn marked(&self, on: bool, label: &str) -> String {
+        debug_assert!(self.gutter, "체크 · 라디오 항목은 gutter 메뉴에만 둔다");
+        format!("{} {label}", if on { "√" } else { " " })
+    }
+
+    /// 켜고 끄는 항목. 켜져 있으면 `√`.
+    pub fn check(&self, ui: &mut egui::Ui, v: &mut bool, label: &str) -> egui::Response {
+        let r = ui.button(self.marked(*v, label));
+        if r.clicked() {
+            *v = !*v;
+        }
+        r
+    }
+
+    /// 여럿 중 하나를 고르는 항목. 골라져 있으면 `√`.
+    pub fn radio<T: PartialEq>(&self, ui: &mut egui::Ui, cur: &mut T, val: T, label: &str) -> egui::Response {
+        let r = ui.button(self.marked(*cur == val, label));
+        if r.clicked() {
+            *cur = val;
+        }
+        r
+    }
+
+    /// 하위 메뉴 (Font size ▶ 등). 이름은 이 메뉴의 규칙을, 펼친 쪽은 `inner_gutter` 를 따른다.
+    pub fn sub(&self, ui: &mut egui::Ui, title: &str, inner_gutter: bool, add: impl FnOnce(&mut egui::Ui, Menu)) {
+        ui.menu_button(self.item(title), |ui| add(ui, Menu { gutter: inner_gutter }));
+    }
+}
+
+/// 메뉴 막대의 메뉴 하나. 열려 있는 동안 이름을 선택색으로 칠해서 어느 메뉴가 열렸는지 보이게 한다
+/// (egui 는 열린 메뉴 이름을 따로 표시하지 않는다). `force_open` 은 개발용 캡처에서 메뉴를 펼쳐 둘 때.
+pub fn menu_top(ui: &mut egui::Ui, title: &str, gutter: bool, force_open: bool, add: impl FnOnce(&mut egui::Ui, Menu)) {
+    let r = ui.menu_button(title, |ui| add(ui, Menu { gutter }));
+    if force_open && r.inner.is_none() {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r.response));
+        ui.ctx().request_repaint();
+    }
+    if r.inner.is_some() {
+        let p = pal(ui);
+        let font = TextStyle::Button.resolve(ui.style());
+        ui.painter().rect_filled(r.response.rect, CornerRadius::ZERO, p.sel_bg);
+        ui.painter().text(r.response.rect.center(), egui::Align2::CENTER_CENTER, title, font, p.sel_fg);
+    }
+}
+
+/// 메뉴 안의 묶음 구분선. 메뉴 테두리 끝까지 긋는다.
+pub fn menu_sep(ui: &mut egui::Ui) {
+    let m = f32::from(ui.spacing().menu_margin.left);
+    ui.add(egui::Separator::default().spacing(9.0).grow(m));
 }
 
 /// 가리킨 메뉴 항목을 선택색으로 칠한다.
@@ -284,8 +368,20 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     painter.rect_filled(rect, CornerRadius::ZERO, p.head_bg);
     let mark = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
     painter.rect_filled(mark, CornerRadius::ZERO, p.info);
-    let pos = rect.left_center() + egui::vec2(10.0, 0.0);
+    let pos = rect.left_center() + egui::vec2(TEXT_INSET, 0.0);
     painter.text(pos, egui::Align2::LEFT_CENTER, title.to_uppercase(), font, p.head);
+}
+
+/// 상자 없는 글자(표 · 로그 · 안내 · 항목 이름 · 구역 제목)가 시작하는 위치.
+/// 버튼 글자가 테두리 안쪽 여백(`button_padding.x`)만큼 들어가 있으므로 같은 만큼 들인다.
+/// 상자(버튼 · 입력 칸 · 체크 상자)의 테두리는 패널 가장자리에 그대로 둔다.
+/// 이걸 안 하면 상자 없는 글자가 버튼 글자보다 왼쪽에서 시작해 쏠려 보인다.
+pub const TEXT_INSET: f32 = 8.0;
+
+/// 상자 없는 글자 묶음을 `TEXT_INSET` 만큼 들여서 그린다.
+pub fn inset<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let m = egui::Margin { left: TEXT_INSET as i8, ..Default::default() };
+    egui::Frame::new().inner_margin(m).show(ui, add).inner
 }
 
 /// 항목 이름 칸의 폭 (글자 수).
@@ -295,9 +391,10 @@ const FIELD_CHARS: f32 = 8.0;
 pub fn field(ui: &mut egui::Ui, name: &str) {
     let font = TextStyle::Body.resolve(ui.style());
     let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
-    let w = cw * FIELD_CHARS + 8.0;
+    let w = TEXT_INSET + cw * FIELD_CHARS + 8.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ui.spacing().interact_size.y), egui::Sense::hover());
-    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, name.to_uppercase(), font, tone(ui, Tone::Dim));
+    let pos = rect.left_center() + egui::vec2(TEXT_INSET, 0.0);
+    ui.painter().text(pos, egui::Align2::LEFT_CENTER, name.to_uppercase(), font, tone(ui, Tone::Dim));
 }
 
 /// 표 머리 · 소제목 글자.
@@ -313,32 +410,4 @@ pub fn sep(ui: &mut egui::Ui) {
 /// 상태 점. 살아 있으면 ●, 아니면 ○.
 pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
     ui.label(text(ui, if on { "●" } else { "○" }, t));
-}
-
-/// 메뉴 항목 글자. 모든 항목 앞에 두 칸(표시 칸)을 둬서, 체크 표시가 있는 줄과 없는 줄의 글자가 맞는다.
-/// egui 체크 상자 · 라디오 버튼을 메뉴에 그대로 넣으면 상자가 왼쪽으로 튀어나와 줄이 어긋난다.
-pub fn menu_label(label: &str) -> String {
-    format!("  {label}")
-}
-
-fn marked(on: bool, label: &str) -> String {
-    format!("{} {label}", if on { "√" } else { " " })
-}
-
-/// 켜고 끄는 메뉴 항목. 켜져 있으면 `√`.
-pub fn menu_check(ui: &mut egui::Ui, v: &mut bool, label: &str) -> egui::Response {
-    let r = ui.button(marked(*v, label));
-    if r.clicked() {
-        *v = !*v;
-    }
-    r
-}
-
-/// 여럿 중 하나를 고르는 메뉴 항목. 골라져 있으면 `√`.
-pub fn menu_radio<T: PartialEq>(ui: &mut egui::Ui, cur: &mut T, val: T, label: &str) -> egui::Response {
-    let r = ui.button(marked(*cur == val, label));
-    if r.clicked() {
-        *cur = val;
-    }
-    r
 }

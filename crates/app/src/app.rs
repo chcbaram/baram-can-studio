@@ -24,6 +24,7 @@ use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+use crate::dev;
 use crate::settings::{ChCfg, Settings, KEY};
 use crate::theme::{self, Tone};
 
@@ -98,11 +99,17 @@ pub struct App {
     repeat: Option<Instant>,
     theme_applied: (String, f32),
     show_about: bool,
+    /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
+    shot: Option<dev::Shot>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut s: Settings = cc.storage.and_then(|st| eframe::get_value(st, KEY)).unwrap_or_default();
+        let shot = dev::Shot::from_env();
+        if let Some(t) = shot.as_ref().and_then(|s| s.theme.clone()) {
+            s.theme = t;
+        }
         s.theme = theme::by_name(&s.theme).name.into();
         theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
@@ -124,6 +131,7 @@ impl App {
             repeat: None,
             theme_applied: (String::new(), 0.0),
             show_about: false,
+            shot,
         };
         app.scan();
         app
@@ -360,69 +368,75 @@ impl App {
     // ── 화면 조각 ─────────────────────────────────────────────
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        use theme::{menu_check, menu_label as l, menu_radio};
         let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
+        let want = self.shot.as_ref().and_then(|s| s.menu.clone());
+        let force = |name: &str| want.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(name));
         egui::MenuBar::new().style(theme::menu_bar_style).config(config).ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button(l("Clear messages")).clicked() {
+            // 두 번째 인자: 그 메뉴에 체크 · 라디오 항목이 있으면 true (모든 줄 앞에 표시 칸).
+            theme::menu_top(ui, "File", false, force("File"), |ui, m| {
+                if ui.button(m.item("Clear messages")).clicked() {
                     self.msgs.clear();
                 }
-                if ui.button(l("Clear log")).clicked() {
+                if ui.button(m.item("Clear log")).clicked() {
                     self.log.clear();
                 }
-                ui.separator();
-                if ui.button(l("Quit")).clicked() {
+                theme::menu_sep(ui);
+                if ui.button(m.item("Quit")).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Channel", |ui| {
-                let scan = egui::Button::new(l("Scan devices")).shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
+            theme::menu_top(ui, "Channel", false, force("Channel"), |ui, m| {
+                let scan = egui::Button::new(m.item("Scan devices")).shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
                 if ui.add(scan).clicked() {
                     self.scan();
                 }
+                // 장치 목록을 어떻게 거를지. 바꾸면 바로 다시 읽는다.
                 let all = self.s.show_all_ports;
-                menu_check(ui, &mut self.s.show_all_ports, "Show all serial ports")
-                    .on_hover_text("List every USB serial port, not only stm32g4-fdcan boards (VID 0483 / PID 5740)");
+                m.sub(ui, "Device list", true, |ui, m| {
+                    m.radio(ui, &mut self.s.show_all_ports, false, "Supported only")
+                        .on_hover_text("stm32g4-fdcan boards (USB 0483:5740)");
+                    m.radio(ui, &mut self.s.show_all_ports, true, "All serial ports")
+                        .on_hover_text("Every USB serial port, e.g. a board with another VID/PID");
+                });
                 if self.s.show_all_ports != all {
                     self.scan();
                 }
-                if ui.add_enabled(self.target_addable(), egui::Button::new(l("Add selected device"))).clicked() {
+                if ui.add_enabled(self.target_addable(), egui::Button::new(m.item("Add selected device"))).clicked() {
                     self.add_selected();
                 }
-                ui.separator();
-                self.channel_actions(ui, true);
-                ui.separator();
+                theme::menu_sep(ui);
+                self.channel_actions(ui, Some(m));
+                theme::menu_sep(ui);
                 let send =
-                    egui::Button::new(l("Send selected lines")).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
+                    egui::Button::new(m.item("Send selected lines")).shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
                 if ui.add_enabled(self.any_open(), send).clicked() {
                     self.send_selected(true);
                 }
             });
-            ui.menu_button("View", |ui| {
+            theme::menu_top(ui, "View", true, force("View"), |ui, m| {
                 for p in theme::ALL {
-                    menu_radio(ui, &mut self.s.theme, p.name.to_string(), p.label);
+                    m.radio(ui, &mut self.s.theme, p.name.to_string(), p.label);
                 }
-                ui.menu_button(l("Font size"), |ui| {
+                m.sub(ui, "Font size", true, |ui, m| {
                     for px in theme::FONT_SIZES {
-                        menu_radio(ui, &mut self.s.font_px, px, &format!("{px} px"));
+                        m.radio(ui, &mut self.s.font_px, px, &format!("{px} px"));
                     }
                 });
-                ui.separator();
-                menu_check(ui, &mut self.s.auto_scroll, "Auto scroll");
-                menu_check(ui, &mut self.s.show_log, "Log panel");
+                theme::menu_sep(ui);
+                m.check(ui, &mut self.s.auto_scroll, "Auto scroll");
+                m.check(ui, &mut self.s.show_log, "Log panel");
             });
-            ui.menu_button("Help", |ui| {
-                if ui.button(l("About")).clicked() {
+            theme::menu_top(ui, "Help", false, force("Help"), |ui, m| {
+                if ui.button(m.item("About")).clicked() {
                     self.show_about = true;
                 }
             });
         });
     }
 
-    /// 고른 채널에 대한 버튼: 다시 연결 · 연결 끊기 · 지우기 · LED. 메뉴와 왼쪽 패널이 같이 쓴다.
-    /// `in_menu` 이면 메뉴 항목처럼 앞에 표시 칸을 둔다.
-    fn channel_actions(&mut self, ui: &mut egui::Ui, in_menu: bool) {
-        let l = |s: &str| if in_menu { theme::menu_label(s) } else { s.to_string() };
+    /// 메뉴 안이면 `menu` 의 규칙(표시 칸)을 따른다.
+    fn channel_actions(&mut self, ui: &mut egui::Ui, menu: Option<theme::Menu>) {
+        let l = |s: &str| menu.map_or_else(|| s.to_string(), |m| m.item(s));
         let Some((id, state, led)) = self.sel().map(|c| (c.id, c.state, c.caps.led)) else {
             ui.add_enabled(false, egui::Button::new(l("Remove")));
             return;
@@ -478,7 +492,7 @@ impl App {
     fn left_panel(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Channels");
         if self.channels.is_empty() {
-            ui.weak("No channel. Pick a device above and press Add.");
+            theme::inset(ui, |ui| ui.weak("No channel. Pick a device above and press Add."));
         }
         let mut pick = None;
         for c in &self.channels {
@@ -497,7 +511,7 @@ impl App {
         if pick.is_some() {
             self.sel_ch = pick;
         }
-        ui.horizontal(|ui| self.channel_actions(ui, false));
+        ui.horizontal(|ui| self.channel_actions(ui, None));
 
         let Some(id) = self.sel_ch.filter(|id| self.ch(*id).is_some()) else { return };
         if self.alias_edit.0 != id {
@@ -633,6 +647,8 @@ impl App {
         TableBuilder::new(ui)
             .id_salt("msgs")
             .striped(true)
+            // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .stick_to_bottom(self.s.auto_scroll)
             .column(Column::exact(90.0))
             .column(Column::exact(60.0))
@@ -642,8 +658,12 @@ impl App {
             .column(Column::exact(36.0))
             .column(Column::remainder())
             .header(row_h, |mut h| {
-                for t in ["Time", "Ch", "ID", "Dir", "Type", "Len", "Data"] {
+                for (i, t) in ["Time", "Ch", "ID", "Dir", "Type", "Len", "Data"].into_iter().enumerate() {
                     h.col(|ui| {
+                        // 첫 열만 들인다: 위쪽 버튼 글자와 시작 위치를 맞춘다 (줄무늬 바탕은 가장자리부터).
+                        if i == 0 {
+                            ui.add_space(theme::TEXT_INSET);
+                        }
                         theme::head(ui, t);
                     });
                 }
@@ -661,8 +681,11 @@ impl App {
                         e.frame.len.to_string(),
                         fmt::data_hex(&e.frame),
                     ];
-                    for c in cells {
+                    for (i, c) in cells.into_iter().enumerate() {
                         row.col(|ui| {
+                            if i == 0 {
+                                ui.add_space(theme::TEXT_INSET);
+                            }
                             ui.label(RichText::new(c).color(col));
                         });
                     }
@@ -747,9 +770,11 @@ impl App {
             }
         });
         egui::ScrollArea::vertical().id_salt("logs").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-            for (lvl, l) in &self.log {
-                ui.label(theme::text(ui, l, lvl_tone(*lvl)));
-            }
+            theme::inset(ui, |ui| {
+                for (lvl, l) in &self.log {
+                    ui.label(theme::text(ui, l, lvl_tone(*lvl)));
+                }
+            });
         });
     }
 
@@ -817,6 +842,9 @@ impl eframe::App for App {
             self.theme_applied = want;
         }
         self.drain_events();
+        if let Some(shot) = &mut self.shot {
+            shot.tick(ctx);
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SCAN)) {
             self.scan();
         }
@@ -840,7 +868,10 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame = theme::panel_frame(ui);
-        egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
+        // 아래쪽 패널(로그 · 송신)이 커져도 가운데 기록 표가 눌려 사라지지 않게, 창 높이의 일정 비율까지만.
+        let h = ui.available_height();
+        let bar = theme::bar_frame(ui);
+        egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("top").frame(frame).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| self.status_bar(ui));
         if self.s.show_log {
@@ -849,6 +880,7 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(140.0)
                 .min_size(90.0)
+                .max_size((h * 0.25).max(90.0))
                 .show(ui, |ui| self.log_panel(ui));
         }
         // 내용이 패널보다 길면 스크롤한다. 스크롤이 없으면 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려진다.
@@ -860,6 +892,7 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(200.0)
             .min_size(120.0)
+            .max_size((h * 0.35).max(120.0))
             .show(ui, |ui| self.tx_list(ui));
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
@@ -867,6 +900,10 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // 캡처 모드에서는 테마를 바꿔 띄우므로 저장하지 않는다.
+        if self.shot.is_some() {
+            return;
+        }
         for c in &self.channels {
             self.s.remember(&c.cfg);
         }

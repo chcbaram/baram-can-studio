@@ -46,6 +46,10 @@ cargo clippy --workspace --all-targets    # 경고 0 유지
 python3 tools/fake_fdcan.py               # 찍힌 경로를 복사. 예) /dev/ttys012
 BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run -p baram-can-studio   # 쉼표로 여러 개
 cargo test -p baram-can-studio -- --ignored   # 가짜 장치 둘로 백엔드 시험 (python3 필요)
+
+# 화면 캡처: 앱이 자기 화면을 PNG 로 저장하고 끝난다 (OS 화면 녹화 권한 필요 없음)
+BARAM_CAN_SCREENSHOT=/tmp/s.png cargo run -p baram-can-studio
+#   _THEME=dark|light  _MENU=File|Channel|View|Help (펼쳐 둘 메뉴)  _SIZE=900x560   (변수 이름 앞에 BARAM_CAN_SCREENSHOT)
 ```
 
 VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장치 포트를 물어본 뒤 디버거로 실행한다 (CodeLLDB 확장 필요).
@@ -68,7 +72,9 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] 풀다운 메뉴 (File · Device · View · Help), 패널 여백 (2026-11-29)
 - [x] 테마를 Dark · Light 두 가지로 줄임 (2026-11-29)
 - [x] 눈 피로 완화: 검정 → 짙은 회색, 글자 대비 12.6 → 10.4 : 1, 흰 반전 제목 막대 → 은은한 막대 + 왼쪽 강조선, 선택은 청회색, 영역은 바탕 명도로, 선은 흐리게 (2026-11-29)
-- [x] 메뉴 정렬: 모든 항목 앞에 표시 칸 두 칸, 체크 · 라디오는 `√` (`theme::menu_check` · `menu_radio`). 글꼴에 수학 기호 범위 추가. 「FDCAN only」 → 「Show all serial ports」(기본 꺼짐, slcan · SocketCAN 검색과 무관) (2026-11-29)
+- [x] 메뉴 정렬: 모든 항목 앞에 표시 칸 두 칸, 체크 · 라디오는 `√` (`theme::menu_check` · `menu_radio`). 글꼴에 수학 기호 범위 추가. 「FDCAN only」 → Channel > Device list ▶ Supported only / All serial ports (기본 Supported only, slcan · SocketCAN 검색과 무관) (2026-11-29)
+- [x] 메뉴를 터미널 메뉴처럼: 열린 메뉴 이름 표시, 얇은 메뉴 막대, 촘촘한 줄 · 끝까지 닿는 구분선, 폭은 가장 긴 항목에 맞추고 좌우 여백 같게, 표시 칸(√)은 체크 · 라디오가 있는 메뉴에만 (`theme::Menu`). 상자 없는 글자(표 · 로그 · 제목)를 버튼 글자 위치(`theme::TEXT_INSET`)에 맞춤. 아래 패널 최대 높이 제한 (2026-11-29)
+- [x] 개발용 화면 캡처 `BARAM_CAN_SCREENSHOT` (`crates/app/src/dev.rs`) (2026-11-29)
 - [x] OS 다크/라이트 설정과 무관하게 같은 화면 (`ctx.set_theme` 고정 + 두 스타일 모두에 적용) (2026-11-29)
 - [x] 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려지던 것: 왼쪽 패널을 스크롤 영역으로, 패널 최소 크기 (2026-11-29)
 - [x] U1. 여러 장치 구조 + 채널 목록 패널 + Ch 열 (2026-11-29)

@@ -14,4 +14,6 @@ baram-can-core = { workspace = true, features = ["serde"] }
 eframe = { version = "0.37", features = ["persistence"] }
 egui_extras = "0.37"
 serialport = "4.10"
+# 개발용 화면 캡처 저장 (dev.rs)
+png = "0.18"
 serde = { version = "1", features = ["derive"] }

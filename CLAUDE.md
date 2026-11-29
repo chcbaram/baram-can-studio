@@ -11,9 +11,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo build -p baram-can-proto -p baram-can-core --target thumbv7em-none-eabihf   # no_std 확인
 python3 tools/fake_fdcan.py   # 보드 흉내. 찍힌 경로를 BARAM_CAN_PORT 로
+
+# 화면 캡처 (앱이 자기 화면을 PNG 로 저장하고 끝남. OS 권한 필요 없음. 자세한 변수는 crates/app/src/dev.rs)
+BARAM_CAN_SCREENSHOT=/tmp/s.png BARAM_CAN_SCREENSHOT_THEME=dark BARAM_CAN_SCREENSHOT_MENU=View cargo run -p baram-can-studio
 ```
 
-변경 후에는 test · clippy(경고 0) · no_std 빌드 세 가지를 통과시킨다.
+변경 후에는 test · clippy(경고 0) · no_std 빌드 세 가지를 통과시킨다. 화면을 고쳤으면 캡처로 Dark · Light 를 직접 보고 확인한다.
 
 ## 규칙
 

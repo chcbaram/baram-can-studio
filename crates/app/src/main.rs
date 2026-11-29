@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod dev;
 mod settings;
 mod theme;
 
@@ -11,6 +12,8 @@ fn main() -> eframe::Result {
             .with_title("baram-can-studio")
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 500.0]),
+        // 개발용 캡처 때 바꾼 창 크기를 저장하지 않는다 (크기는 dev::Shot 이 바꾼다).
+        persist_window: std::env::var_os("BARAM_CAN_SCREENSHOT").is_none(),
         ..Default::default()
     };
     eframe::run_native("baram-can-studio", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
