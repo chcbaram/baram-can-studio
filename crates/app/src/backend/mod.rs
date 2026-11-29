@@ -25,6 +25,8 @@ use std::sync::Arc;
 use std::thread;
 
 use baram_can_proto::boot::VersionResp;
+
+use crate::recorder::Shared;
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -126,22 +128,24 @@ pub enum Event {
     Disconnected,
     CanOpened(bool),
     CanFilter(Filter),
-    CanRx(Frame),
     /// 장치가 보낸 로그 문자열.
     DeviceLog(String),
 }
 
-/// 모든 채널의 이벤트가 모이는 곳. 화면이 하나 만들어 두고, 채널을 만들 때마다 `spawn_worker` 에 준다.
+/// 모든 채널의 이벤트와 수신 프레임이 모이는 곳. 화면이 하나 만들어 두고, 채널을 만들 때마다 `spawn_worker` 에 준다.
+/// - 상태 · 로그 같은 드문 일은 `Event` 로 화면에 (mpsc).
+/// - 수신 프레임은 `Recorder` 에 바로 (화면이 멈춰도 기록은 계속되고, 시각은 읽은 순간).
 #[derive(Clone)]
 pub struct EventBus {
     tx: Sender<(ChId, Event)>,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    rec: Shared,
 }
 
 /// 이벤트 모이는 곳과, 화면이 비울 받는 쪽.
-pub fn event_bus(repaint: impl Fn() + Send + Sync + 'static) -> (EventBus, Receiver<(ChId, Event)>) {
+pub fn event_bus(rec: Shared, repaint: impl Fn() + Send + Sync + 'static) -> (EventBus, Receiver<(ChId, Event)>) {
     let (tx, rx) = mpsc::channel();
-    (EventBus { tx, repaint: Arc::new(repaint) }, rx)
+    (EventBus { tx, repaint: Arc::new(repaint), rec }, rx)
 }
 
 /// 채널 번호를 붙여 이벤트를 보내고 화면을 깨운다. 백엔드의 수신 스레드가 복제해서 쓴다.
@@ -162,6 +166,10 @@ impl Emitter {
     }
     pub fn wake(&self) {
         (self.bus.repaint)();
+    }
+    /// 받은 프레임 묶음을 기록에 넣는다 (같은 시각, 잠금 한 번). 화면은 따로 `wake` 로 깨운다.
+    pub fn rx(&self, frames: &[Frame]) {
+        self.bus.rec.record_rx(self.ch, frames);
     }
     pub fn log(&self, lvl: Lvl, s: impl Into<String>) {
         self.send(Event::Log(lvl, s.into()));
@@ -314,8 +322,18 @@ mod tests {
 
     /// 보드 흉내를 띄우고 pty 경로를 받는다.
     fn fake() -> (Fake, String) {
+        fake_with_rate(0)
+    }
+
+    /// `rate` 가 0 이 아니면 CAN 이 열린 동안 초당 그만큼 카운터 프레임(ID 0x200)을 보낸다.
+    fn fake_with_rate(rate: u32) -> (Fake, String) {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/fake_fdcan.py");
-        let mut child = Command::new("python3").arg(script).stdout(Stdio::piped()).spawn().expect("python3");
+        let mut child = Command::new("python3")
+            .arg(script)
+            .env("FAKE_FDCAN_RATE", rate.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python3");
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut path = String::new();
         out.read_line(&mut path).unwrap();
@@ -345,7 +363,8 @@ mod tests {
     #[test]
     #[ignore = "python3 와 pty 가 필요하다"]
     fn two_channels_at_once() {
-        let (bus, rx) = event_bus(|| {});
+        let rec = Shared::new(10_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
         let (_f1, p1) = fake();
         let (_f2, p2) = fake();
         let chans = [(1, spawn_worker(&bus, 1), p1), (2, spawn_worker(&bus, 2), p2)];
@@ -366,14 +385,68 @@ mod tests {
             let f = Frame::new(id, IdType::Std, FrameFormat::Classic, &[*ch, 2, 3]).unwrap();
             jobs.send(Job::CanSend(f)).unwrap();
         }
-        let got = wait(&rx, 2, |(ch, e)| match e {
-            Event::CanRx(f) if f.id == 0x111 * *ch as u32 => Some(*ch as usize - 1),
-            _ => None,
-        });
-        for (ch, e) in &got {
-            if let Event::CanRx(f) = e {
-                assert!(f.id == 0x100 || f.id == 0x111 * *ch as u32, "ch {ch} got id {:X}", f.id);
+        // 수신은 이벤트가 아니라 기록(Recorder)에 바로 들어간다.
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let r = rec.lock();
+            let echoed = |ch: u8| r.msgs.iter().any(|e| e.ch == ch && e.frame.id == 0x111 * ch as u32);
+            if echoed(1) && echoed(2) {
+                for e in r.msgs.iter() {
+                    assert!(
+                        e.frame.id == 0x100 || e.frame.id == 0x111 * e.ch as u32,
+                        "ch {} got {:X}",
+                        e.ch,
+                        e.frame.id
+                    );
+                }
+                break;
             }
+            drop(r);
+            assert!(Instant::now() < end, "echo timeout");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 고부하: 장치 둘이 각각 초당 RATE 개를 보낸다. 빠진 프레임이 없는지(카운터가 이어지는지)와 처리량을 본다.
+    /// 처리량은 가짜 장치(python)의 송출 속도에도 묶이므로 최소 기준만 둔다.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn two_channels_flood() {
+        // 바꿔 보려면: BARAM_FLOOD_RATE=80000 cargo test -p baram-can-studio --release -- --ignored --nocapture flood
+        let rate: u32 = std::env::var("BARAM_FLOOD_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
+        const SECS: u64 = 3;
+        let rec = Shared::new(1_000_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f1, p1) = fake_with_rate(rate);
+        let (_f2, p2) = fake_with_rate(rate);
+        let chans = [(1u8, spawn_worker(&bus, 1), p1), (2u8, spawn_worker(&bus, 2), p2)];
+        for (_, jobs, port) in &chans {
+            jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port.clone(), desc: String::new() })).unwrap();
+        }
+        wait(&rx, 2, |(ch, e)| matches!(e, Event::Connected { .. }).then(|| *ch as usize - 1));
+        let opt = crate::settings::ChCfg::default().open_opt();
+        for (_, jobs, _) in &chans {
+            jobs.send(Job::CanOpen(opt)).unwrap();
+        }
+        wait(&rx, 2, |(ch, e)| matches!(e, Event::CanOpened(true)).then(|| *ch as usize - 1));
+        let t0 = Instant::now();
+        std::thread::sleep(Duration::from_secs(SECS));
+        let elapsed = t0.elapsed().as_secs_f64();
+
+        let r = rec.lock();
+        for ch in [1u8, 2] {
+            let counters: Vec<u32> = r
+                .msgs
+                .iter()
+                .filter(|e| e.ch == ch && e.frame.id == 0x200)
+                .map(|e| u32::from_le_bytes(e.frame.payload()[..4].try_into().unwrap()))
+                .collect();
+            let n = counters.len();
+            let gaps = counters.windows(2).filter(|w| w[1] != w[0] + 1).count();
+            let per_sec = n as f64 / elapsed;
+            eprintln!("ch {ch}: {n} frames in {elapsed:.2} s = {per_sec:.0}/s, gaps {gaps}");
+            assert_eq!(gaps, 0, "ch {ch}: frames missing");
+            assert!(per_sec > rate as f64 * 0.5, "ch {ch}: too slow ({per_sec:.0}/s)");
         }
     }
 }

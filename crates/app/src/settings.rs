@@ -19,7 +19,9 @@ pub struct Settings {
     pub last_port: String,
     /// 채널 설정. 장치 경로(`port`)로 찾는다. 한 번 붙였던 장치는 다시 붙일 때 이름 · 설정을 되살린다.
     pub channels: Vec<ChCfg>,
-    pub rx_max: usize,
+    /// 기록(Trace)에 남길 최대 줄 수. 넘으면 오래된 것부터 버린다. 한 줄 ≈ 110 바이트 (100 만 줄 ≈ 110 MB).
+    /// 예전 이름 `rx_max`(기본 1 만)는 읽지 않는다 — 기본값을 새로 쓰려고 이름을 바꿨다.
+    pub trace_rows: usize,
     pub auto_scroll: bool,
     /// 수신 표 보기: false 면 Trace(시간 순), true 면 By ID(ID 마다 한 줄).
     pub by_id: bool,
@@ -38,7 +40,7 @@ impl Default for Settings {
             show_all_ports: false,
             last_port: String::new(),
             channels: Vec::new(),
-            rx_max: 10_000,
+            trace_rows: 1_000_000,
             auto_scroll: true,
             by_id: false,
             show_hw_ts: false,

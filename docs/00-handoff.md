@@ -45,7 +45,7 @@ cargo clippy --workspace --all-targets    # 경고 0 유지
 # 보드 없이 시험 (macOS · Linux). 여러 개를 띄우면 여러 채널로 시험할 수 있다
 python3 tools/fake_fdcan.py               # 찍힌 경로를 복사. 예) /dev/ttys012
 BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run -p baram-can-studio   # 쉼표로 여러 개
-cargo test -p baram-can-studio -- --ignored   # 가짜 장치 둘로 백엔드 시험 (python3 필요)
+cargo test -p baram-can-studio --release -- --ignored --nocapture   # 가짜 장치 둘로 백엔드 · 고부하 시험 (python3 필요)
 
 # 화면 캡처: 앱이 자기 화면을 PNG 로 저장하고 끝난다 (OS 화면 녹화 권한 필요 없음)
 BARAM_CAN_SCREENSHOT=/tmp/s.png cargo run -p baram-can-studio
@@ -80,6 +80,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] U1. 여러 장치 구조 + 채널 목록 패널 + Ch 열 (2026-11-29)
 - [x] 상태 색(ok 초록 · info 청록 · warn 노랑 · error 빨강), 채널 ●/○ 표시, 상태 줄 `│` 구분 · 단축키 안내, 로그 색, 흐린 대문자 항목 이름, 버튼 누름 반전, 단축키 F5 scan · Cmd/Ctrl+Enter send (2026-11-29)
 - [x] U2. 수신 표: Chronological/By ID, Δt · Count · Cycle, 바뀐 바이트 강조(1 초), Pause(Space), Find · ID 목록으로 숨기기, 보드 timestamp 열(기본 숨김), Trace 메뉴 (2026-11-29). 시각은 아직 PC 가 받은 시각 (펌웨어 A1 전)
+- [x] 성능 (2026-11-29): 수신 스레드가 기록에 바로 넣기(시각은 읽은 순간), 화면은 보이는 줄만, 필터는 새 줄만 검사, 문자열 안 만드는 Find, 기록 기본 100 만 줄(Trace > Max rows). 가짜 장치 고속 모드 `FAKE_FDCAN_RATE` 와 `two_channels_flood` 시험. 측정은 `20-architecture.md` 2절
 - [ ] U3. 송신 표: 줄별 주기 · 채널 · 횟수, 작업 스레드 타이머, 목록 저장/불러오기
 - [ ] U4. 상태 줄: 채널별 상태 · fps · 부하 추정 (오류 카운터는 펌웨어 `CMD_CAN_ERR_INFO` 구현 후)
 - [ ] U5. 기록 저장/불러오기: CSV · candump · Vector ASC (`rfd`)

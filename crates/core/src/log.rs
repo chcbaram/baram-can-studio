@@ -57,6 +57,33 @@ impl MsgLog {
         }
     }
 
+    /// 최대 개수를 바꾼다. 줄이면 오래된 것부터 버린다.
+    pub fn set_capacity(&mut self, cap: usize) {
+        self.cap = cap.max(1);
+        while self.items.len() > self.cap {
+            self.items.pop_front();
+        }
+    }
+
+    /// 가장 오래 남아 있는 줄의 순번. 순번은 줄마다 1 씩 늘어나므로 `seq - first_seq` 가 줄 번호다.
+    pub fn first_seq(&self) -> u64 {
+        self.items.front().map_or(self.next_seq, |e| e.seq)
+    }
+
+    /// 다음에 들어올 줄의 순번.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// 순번으로 찾는다. 이미 버려졌으면 None.
+    pub fn get_seq(&self, seq: u64) -> Option<&Entry> {
+        let first = self.first_seq();
+        if seq < first {
+            return None;
+        }
+        self.items.get((seq - first) as usize)
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
     }
@@ -110,5 +137,10 @@ mod tests {
         assert_eq!(l.get(1).unwrap().ch, 1);
         assert_eq!(l.rx_count(), 6);
         assert_eq!(l.len(), 3);
+        assert_eq!(l.first_seq(), 2);
+        assert_eq!(l.get_seq(4).unwrap().frame.id, 4);
+        assert!(l.get_seq(1).is_none());
+        l.set_capacity(2);
+        assert_eq!(l.first_seq(), 3);
     }
 }

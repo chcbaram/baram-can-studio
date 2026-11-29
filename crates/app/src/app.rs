@@ -11,13 +11,14 @@
 //!
 //! 장치 하나 = 채널 하나. 채널마다 작업 스레드가 따로 돈다 (`backend::spawn_worker`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use baram_can_core::fmt;
+use baram_can_core::fmt::Finder;
 use baram_can_core::log::{Dir, MsgLog};
-use baram_can_core::stats::{IdStat, IdStats, Key};
+use baram_can_core::stats::{IdStat, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{dlc_to_len, Bitrate, Frame, IdType};
@@ -26,6 +27,7 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 use crate::dev;
+use crate::recorder::Shared;
 use crate::settings::{ChCfg, Settings, KEY};
 use crate::theme::{self, Tone};
 
@@ -37,6 +39,9 @@ const KEY_SCAN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modif
 const KEY_PAUSE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Space);
 /// By ID 보기에서 바뀐 바이트를 강조하는 시간.
 const CHANGED_HOLD_US: u64 = 1_000_000;
+/// Trace 메뉴 > Max rows 에서 고를 수 있는 기록 줄 수.
+const TRACE_ROWS: [(usize, &str); 3] = [(100_000, "100,000"), (1_000_000, "1,000,000"), (5_000_000, "5,000,000")];
+
 /// 고른 송신 줄 보내기. macOS 는 Cmd, 나머지는 Ctrl.
 const KEY_SEND: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
 
@@ -99,15 +104,16 @@ pub struct App {
     /// 이름 고치는 칸. Enter 나 칸을 떠날 때 적용한다 (글자마다 바꾸면 송신 목록이 엉뚱한 채널을 따라간다).
     alias_edit: (ChId, String),
     log: Vec<(Lvl, String)>,
-    msgs: MsgLog,
-    /// ID 별 개수 · 주기 · 바뀐 바이트 (By ID 보기, Δt).
-    stats: IdStats,
-    /// 일시정지 중에는 표에 넣지 않고 개수만 센다.
-    paused: bool,
+    /// 송수신 기록 (수신 스레드들과 같이 쓴다). ID 별 통계 · 일시정지도 여기에.
+    rec: Shared,
+    /// 화면 필터에 걸린 줄의 순번. 새로 들어온 줄만 검사한다.
+    rows: RowCache,
     /// Find 칸 (ID 나 데이터 16진).
     find: String,
     /// 화면에서 숨긴 ID (ext, id). ID 목록 패널에서 고른다. 장치 필터(HW filter)와는 별개.
     hidden: BTreeSet<(bool, u32)>,
+    /// `hidden` 을 바꿀 때마다 올린다 (필터 캐시를 새로 만들 때를 알려고).
+    hidden_gen: u64,
     show_ids: bool,
     t0: Instant,
     repeat: Option<Instant>,
@@ -127,13 +133,14 @@ impl App {
         s.theme = theme::by_name(&s.theme).name.into();
         theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let (bus, events) = backend::event_bus(move || ctx.request_repaint());
+        let rec = Shared::new(s.trace_rows);
+        let (bus, events) = backend::event_bus(rec.clone(), move || ctx.request_repaint());
         let mut app = Self {
-            msgs: MsgLog::new(s.rx_max),
-            stats: IdStats::new(),
-            paused: false,
+            rec,
+            rows: RowCache::default(),
             find: String::new(),
             hidden: BTreeSet::new(),
+            hidden_gen: 0,
             show_ids: false,
             s,
             bus,
@@ -161,14 +168,17 @@ impl App {
     fn apply_shot_options(&mut self) {
         let Some(shot) = &self.shot else { return };
         let (demo, view) = (shot.demo, shot.view.clone().unwrap_or_default());
+        if let Some(f) = &shot.find {
+            self.find = f.clone();
+        }
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
-        if demo {
+        if demo > 0 {
             self.names.insert(1, "CAN1".into());
             self.names.insert(2, "CAN2".into());
-            for (t, ch, dir, f) in dev::demo_frames() {
-                let dt = self.stats.update(t, ch, dir, &f);
-                self.msgs.push(t, ch, dir, f, dt);
+            let mut r = self.rec.lock();
+            for (t, ch, dir, f) in dev::demo_frames_n(demo) {
+                r.record(t, ch, dir, f);
             }
         }
     }
@@ -177,30 +187,26 @@ impl App {
         self.t0.elapsed().as_millis() as u64
     }
 
-    fn now_us(&self) -> u64 {
-        self.t0.elapsed().as_micros() as u64
-    }
-
-    /// 송수신 프레임 하나를 기록한다. 일시정지 중이면 개수만 센다.
-    fn record(&mut self, ch: ChId, dir: Dir, f: Frame) {
-        if self.paused {
-            self.msgs.count_only(dir);
-            return;
-        }
-        let t = self.now_us();
-        let dt = self.stats.update(t, ch, dir, &f);
-        self.msgs.push(t, ch, dir, f, dt);
-    }
-
     fn clear_trace(&mut self) {
-        self.msgs.clear();
-        self.stats.clear();
+        self.rec.lock().clear();
+    }
+
+    fn paused(&self) -> bool {
+        self.rec.lock().paused
     }
 
     fn toggle_pause(&mut self) {
-        self.paused = !self.paused;
-        let msg = if self.paused { "trace paused" } else { "trace resumed" };
-        self.logln(Lvl::Info, msg);
+        let p = {
+            let mut r = self.rec.lock();
+            r.paused = !r.paused;
+            r.paused
+        };
+        self.logln(Lvl::Info, if p { "trace paused" } else { "trace resumed" });
+    }
+
+    fn set_hidden(&mut self, h: BTreeSet<(bool, u32)>) {
+        self.hidden = h;
+        self.hidden_gen += 1;
     }
 
     fn logln(&mut self, lvl: Lvl, s: impl Into<String>) {
@@ -342,17 +348,8 @@ impl App {
 
     fn drain_events(&mut self) {
         while let Ok((id, ev)) = self.events.try_recv() {
-            // 가장 많이 오는 것. 이름을 만들지 않고 바로 넣는다.
-            let ev = match ev {
-                Event::CanRx(f) => {
-                    self.record(id, Dir::Rx, f);
-                    continue;
-                }
-                ev => ev,
-            };
             let name = self.name(id);
             match ev {
-                Event::CanRx(_) => unreachable!(),
                 Event::Log(lvl, s) => self.logln(lvl, format!("{name}: {s}")),
                 Event::DeviceLog(s) => self.logln(Lvl::Info, format!("{name}: dev: {}", s.trim_end())),
                 Event::Connected { target, caps, version } => {
@@ -418,7 +415,8 @@ impl App {
             }
         }
         for (id, f) in out {
-            self.record(id, Dir::Tx, f);
+            let t = self.rec.now_us();
+            self.rec.lock().record(t, id, Dir::Tx, f);
             if let Some(c) = self.ch(id) {
                 c.job(Job::CanSend(f));
             }
@@ -471,7 +469,7 @@ impl App {
                 }
             });
             theme::menu_top(ui, "Trace", true, force("Trace"), |ui, m| {
-                let pause = egui::Button::new(m.item(if self.paused { "Resume" } else { "Pause" }))
+                let pause = egui::Button::new(m.item(if self.paused() { "Resume" } else { "Pause" }))
                     .shortcut_text(ui.ctx().format_shortcut(&KEY_PAUSE));
                 if ui.add(pause).clicked() {
                     self.toggle_pause();
@@ -486,6 +484,15 @@ impl App {
                 m.check(ui, &mut self.s.auto_scroll, "Auto scroll");
                 m.check(ui, &mut self.show_ids, "ID list");
                 m.check(ui, &mut self.s.show_hw_ts, "HW timestamp column");
+                let before = self.s.trace_rows;
+                m.sub(ui, "Max rows", true, |ui, m| {
+                    for (n, label) in TRACE_ROWS {
+                        m.radio(ui, &mut self.s.trace_rows, n, label);
+                    }
+                });
+                if self.s.trace_rows != before {
+                    self.rec.lock().msgs.set_capacity(self.s.trace_rows);
+                }
             });
             theme::menu_top(ui, "View", true, force("View"), |ui, m| {
                 for p in theme::ALL {
@@ -706,9 +713,10 @@ impl App {
 
     fn msg_table(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Trace");
-        let needle = fmt::find_needle(&self.find);
+        let finder = Finder::new(&self.find);
+        let paused = self.paused();
         ui.horizontal(|ui| {
-            let pause = if self.paused { "Resume" } else { "Pause" };
+            let pause = if paused { "Resume" } else { "Pause" };
             let hint = format!("{} pause / resume", ui.ctx().format_shortcut(&KEY_PAUSE));
             if ui.button(pause).on_hover_text(hint).clicked() {
                 self.toggle_pause();
@@ -722,7 +730,7 @@ impl App {
             theme::sep(ui);
             ui.label(theme::text(ui, "FIND", Tone::Dim));
             let mut te = egui::TextEdit::singleline(&mut self.find).hint_text("ID or data hex").desired_width(130.0);
-            if needle.is_none() {
+            if finder.is_none() {
                 te = te.text_color(theme::tone(ui, Tone::Err));
             }
             ui.add(te).on_hover_text("ID: 7DF, 12 · data (byte aligned): 02 01 0D");
@@ -732,35 +740,36 @@ impl App {
             if !self.s.by_id {
                 ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
             }
-            if self.paused {
+            if paused {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
         });
-        let needle = needle.unwrap_or_default();
+        let finder = finder.unwrap_or_default();
         if self.s.by_id {
-            self.by_id_table(ui, &needle);
+            self.by_id_table(ui, &finder);
         } else {
-            self.trace_table(ui, &needle);
+            self.trace_table(ui, &finder);
         }
     }
 
     /// 화면 필터(숨긴 ID · Find)에 걸리지 않으면 true.
-    fn visible(hidden: &BTreeSet<(bool, u32)>, needle: &str, f: &Frame) -> bool {
-        !hidden.contains(&(f.id_type == IdType::Ext, f.id)) && fmt::find_match(f, needle)
+    fn visible(hidden: &BTreeSet<(bool, u32)>, finder: &Finder, f: &Frame) -> bool {
+        !hidden.contains(&(f.id_type == IdType::Ext, f.id)) && finder.matches(f)
     }
 
     /// 시간 순 기록. 모든 채널 · 방향이 한 표에.
-    fn trace_table(&mut self, ui: &mut egui::Ui, needle: &str) {
-        let filtering = !needle.is_empty() || !self.hidden.is_empty();
-        // 거를 때만 보이는 줄 번호를 만든다 (10,000 줄이면 1 ms 안팎).
-        let rows: Vec<usize> = if filtering {
-            (0..self.msgs.len())
-                .filter(|&i| self.msgs.get(i).is_some_and(|e| Self::visible(&self.hidden, needle, &e.frame)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let n = if filtering { rows.len() } else { self.msgs.len() };
+    fn trace_table(&mut self, ui: &mut egui::Ui, finder: &Finder) {
+        // 표를 그리는 동안 기록을 잠근다. 보이는 줄만 그리므로 짧다 (수신 스레드는 OS 버퍼에서 기다린다).
+        let rec = self.rec.clone();
+        let r = rec.lock();
+        let msgs = &r.msgs;
+        let filtering = !finder.is_empty() || !self.hidden.is_empty();
+        if filtering {
+            self.rows.update(msgs, (finder.clone(), self.hidden_gen), |f| Self::visible(&self.hidden, finder, f));
+        }
+        let first = msgs.first_seq();
+        let n = if filtering { self.rows.seqs.len() } else { msgs.len() };
+        let rows = &self.rows.seqs;
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
         let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
@@ -800,8 +809,8 @@ impl App {
         })
         .body(|body| {
             body.rows(row_h, n, |mut row| {
-                let i = if filtering { rows[row.index()] } else { row.index() };
-                let Some(e) = self.msgs.get(i) else { return };
+                let seq = if filtering { rows[row.index()] } else { first + row.index() as u64 };
+                let Some(e) = msgs.get_seq(seq) else { return };
                 let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
                 let mut cells = vec![
                     fmt::time_us(e.t_us),
@@ -829,15 +838,17 @@ impl App {
     }
 
     /// ID 마다 한 줄 (채널 · 방향별). 마지막 값으로 덮어쓰고 개수 · 주기를 보인다. 최근에 바뀐 바이트는 강조.
-    fn by_id_table(&mut self, ui: &mut egui::Ui, needle: &str) {
+    fn by_id_table(&mut self, ui: &mut egui::Ui, finder: &Finder) {
+        let rec = self.rec.clone();
+        let r = rec.lock();
         let rows: Vec<(&Key, &IdStat)> =
-            self.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, needle, &s.frame)).collect();
+            r.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, finder, &s.frame)).collect();
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
         let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
         let hot = theme::tone(ui, Tone::Warn);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let now = self.now_us();
+        let now = self.rec.now_us();
         let names = &self.names;
         // 강조가 시간이 지나면 꺼지도록 가끔 다시 그린다.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -905,15 +916,16 @@ impl App {
         theme::section(ui, "IDs");
         ui.horizontal(|ui| {
             if ui.button("All").clicked() {
-                self.hidden.clear();
+                self.set_hidden(BTreeSet::new());
             }
             if ui.button("None").clicked() {
-                self.hidden = self.stats.iter().map(|(k, _)| (k.ext, k.id)).collect();
+                let all = self.rec.lock().stats.iter().map(|(k, _)| (k.ext, k.id)).collect();
+                self.set_hidden(all);
             }
         });
         // (ext, id) → 개수 (채널 · 방향 합). 지금은 안 보이는 숨긴 ID 도 목록에 남긴다.
         let mut ids: BTreeMap<(bool, u32), u64> = BTreeMap::new();
-        for (k, st) in self.stats.iter() {
+        for (k, st) in self.rec.lock().stats.iter() {
             *ids.entry((k.ext, k.id)).or_default() += st.count;
         }
         for h in &self.hidden {
@@ -933,6 +945,7 @@ impl App {
                         } else {
                             self.hidden.insert((ext, id));
                         }
+                        self.hidden_gen += 1;
                     }
                     ui.label(theme::text(ui, n.to_string(), Tone::Dim));
                 });
@@ -996,8 +1009,12 @@ impl App {
                 ui.label(theme::text(ui, st, t));
                 theme::sep(ui);
             }
-            ui.label(format!("RX {}  TX {}", self.msgs.rx_count(), self.msgs.tx_count()));
-            if self.paused {
+            let (rx, tx, paused) = {
+                let r = self.rec.lock();
+                (r.msgs.rx_count(), r.msgs.tx_count(), r.paused)
+            };
+            ui.label(format!("RX {rx}  TX {tx}"));
+            if paused {
                 theme::sep(ui);
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
@@ -1091,7 +1108,7 @@ fn tx_row(ui: &mut egui::Ui, i: usize, l: &mut TxLine, aliases: &[String]) {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let want = (self.s.theme.clone(), self.s.font_px);
         if want != self.theme_applied {
             theme::apply(ctx, &theme::by_name(&self.s.theme), self.s.font_px);
@@ -1099,7 +1116,7 @@ impl eframe::App for App {
         }
         self.drain_events();
         if let Some(shot) = &mut self.shot {
-            shot.tick(ctx);
+            shot.tick(ctx, frame.info().cpu_usage);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&KEY_SCAN)) {
             self.scan();
@@ -1176,5 +1193,35 @@ impl eframe::App for App {
             self.s.remember(&c.cfg);
         }
         eframe::set_value(storage, KEY, &self.s);
+    }
+}
+
+/// 화면 필터(Find · 숨긴 ID)에 걸린 줄의 순번. 매 프레임 전체를 다시 훑지 않고 새로 들어온 줄만 검사한다.
+/// 필터가 바뀌면(찾을 글자 · 숨긴 ID 세대) 처음부터 다시 만든다. 버려진 줄(링 버퍼 앞)은 앞에서 뺀다.
+#[derive(Default)]
+struct RowCache {
+    key: Option<(Finder, u64)>,
+    seqs: VecDeque<u64>,
+    /// 여기까지(이 순번 앞까지) 검사했다.
+    scanned: u64,
+}
+
+impl RowCache {
+    fn update(&mut self, msgs: &MsgLog, key: (Finder, u64), visible: impl Fn(&Frame) -> bool) {
+        let first = msgs.first_seq();
+        if self.key.as_ref() != Some(&key) {
+            self.key = Some(key);
+            self.seqs.clear();
+            self.scanned = first;
+        }
+        while self.seqs.front().is_some_and(|&s| s < first) {
+            self.seqs.pop_front();
+        }
+        for seq in self.scanned.max(first)..msgs.next_seq() {
+            if msgs.get_seq(seq).is_some_and(|e| visible(&e.frame)) {
+                self.seqs.push_back(seq);
+            }
+        }
+        self.scanned = msgs.next_seq();
     }
 }

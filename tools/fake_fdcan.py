@@ -8,6 +8,11 @@
 응답하는 명령: BOOT_VERSION, BOOT_LED, CAN_OPEN/CLOSE, CAN_SET/GET_FILTER.
 CAN 이 열려 있으면 0.5 초마다 RX 프레임(ID 0x100, 카운터)을 보내고,
 LOOPBACK 모드면 받은 CAN_DATA 를 그대로 돌려준다.
+
+    FAKE_FDCAN_RATE=20000 python3 tools/fake_fdcan.py   # 고부하 시험
+
+FAKE_FDCAN_RATE 를 주면 CAN 이 열려 있는 동안 초당 그만큼 ID 0x200 프레임을 보낸다.
+데이터 앞 4 바이트가 0 부터 1 씩 늘어나는 카운터라, 받는 쪽에서 빠진 프레임을 찾을 수 있다.
 """
 import os
 import pty
@@ -67,8 +72,10 @@ def main():
     can_open, mode = False, 0
     flt = struct.pack("<BBII", 0, 0, 0, 0)
     counter, next_rx = 0, time.time()
+    rate = int(os.environ.get("FAKE_FDCAN_RATE", "0"))
+    flood_n, flood_t0 = 0, None
     while True:
-        r, _, _ = select.select([master], [], [], 0.05)
+        r, _, _ = select.select([master], [], [], 0.001 if rate and can_open else 0.05)
         if r:
             try:
                 data = os.read(master, 4096)
@@ -97,6 +104,25 @@ def main():
                     os.write(master, packet(T_RESP, cmd, err, resp))
                 elif ptype == T_CAN and cmd == CAN_DATA and can_open and mode == 2:
                     os.write(master, packet(T_CAN, CAN_DATA, 0, d))
+        if rate and can_open:
+            # 지금까지 보냈어야 할 개수만큼 한 번에 써서 초당 rate 를 맞춘다.
+            if flood_t0 is None:
+                flood_t0 = time.time()
+            due = int((time.time() - flood_t0) * rate) - flood_n
+            if due > 0:
+                out = bytearray()
+                for _ in range(min(due, 2000)):
+                    hdr = struct.pack("<HBBBIB", flood_n & 0xFFFF, 0, 0, 8, 0x200, 8)
+                    out += packet(T_CAN, CAN_DATA, 0, hdr + struct.pack("<I", flood_n & 0xFFFFFFFF) + b"\x00" * 4)
+                    flood_n += 1
+                view = memoryview(out)
+                while view:
+                    try:
+                        view = view[os.write(master, view):]
+                    except BlockingIOError:
+                        select.select([], [master], [], 0.01)
+        if not can_open:
+            flood_n, flood_t0 = 0, None
         if can_open and time.time() >= next_rx:
             next_rx = time.time() + 0.5
             counter = (counter + 1) & 0xFFFFFFFF

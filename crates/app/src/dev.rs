@@ -13,7 +13,10 @@
 //! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 이름 (File · Channel · View · Help) |
 //! | `BARAM_CAN_SCREENSHOT_THEME` | 테마 (dark · light). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_SIZE` | 창 크기 `가로x세로` (기본 1200x760) |
-//! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다 |
+//! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다. 숫자면 그 줄 수만큼 (예: 1000000) |
+//! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
+//!
+//! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
 //! | `BARAM_CAN_SCREENSHOT_VIEW` | 수신 표 보기 `trace` · `byid`, 뒤에 `+ids` 를 붙이면 ID 목록도 |
 //!
 //! 캡처 모드에서는 설정을 저장하지 않는다.
@@ -35,7 +38,11 @@ pub struct Shot {
     path: String,
     pub menu: Option<String>,
     pub theme: Option<String>,
-    pub demo: bool,
+    /// 가짜 기록 줄 수 (0 이면 안 넣음).
+    pub demo: usize,
+    pub find: Option<String>,
+    /// 프레임마다 CPU 시간 (s).
+    cpu: Vec<f32>,
     pub view: Option<String>,
     size: Option<[f32; 2]>,
     start: Instant,
@@ -51,7 +58,12 @@ impl Shot {
             path,
             menu: var("BARAM_CAN_SCREENSHOT_MENU"),
             theme: var("BARAM_CAN_SCREENSHOT_THEME"),
-            demo: var("BARAM_CAN_SCREENSHOT_DEMO").is_some_and(|v| v != "0"),
+            demo: match var("BARAM_CAN_SCREENSHOT_DEMO").as_deref() {
+                None | Some("0") => 0,
+                Some(v) => v.parse().unwrap_or(1).max(1),
+            },
+            find: var("BARAM_CAN_SCREENSHOT_FIND"),
+            cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),
             size: Self::size_from_env(),
             start: Instant::now(),
@@ -68,8 +80,18 @@ impl Shot {
     }
 
     /// 매 프레임 부른다. 때가 되면 캡처를 요청하고, 저장이 끝나면 창을 닫는다.
-    pub fn tick(&mut self, ctx: &egui::Context) {
+    pub fn tick(&mut self, ctx: &egui::Context, cpu: Option<f32>) {
+        // 처음 몇 프레임은 글꼴 준비 등으로 느리므로 뺀다.
+        if let Some(c) = cpu.filter(|_| self.start.elapsed() > Duration::from_millis(500) && !self.requested) {
+            self.cpu.push(c);
+        }
         if self.done.load(Ordering::SeqCst) || self.start.elapsed() > GIVE_UP {
+            if self.cpu.len() > 1 {
+                let avg = self.cpu.iter().sum::<f32>() / self.cpu.len() as f32;
+                let max = self.cpu.iter().cloned().fold(0.0, f32::max);
+                eprintln!("frame cpu: avg {:.2} ms, max {:.2} ms ({} frames)", avg * 1e3, max * 1e3, self.cpu.len());
+                self.cpu = vec![0.0]; // 한 번만 찍는다 (닫히는 동안 tick 이 더 불린다)
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -102,6 +124,19 @@ fn save_png(path: &str, img: &egui::ColorImage) -> Result<(), String> {
     enc.set_depth(png::BitDepth::Eight);
     let mut wr = enc.write_header().map_err(|e| e.to_string())?;
     wr.write_image_data(&rgba).map_err(|e| e.to_string())
+}
+
+/// 캡처용 가짜 기록 `n` 줄 이상: 아래 1.4 초 묶음을 시간을 밀어 가며 되풀이한다.
+pub fn demo_frames_n(n: usize) -> Vec<(u64, u8, Dir, Frame)> {
+    let one = demo_frames();
+    let span = one.last().map_or(0, |x| x.0) + 10_000;
+    let mut v = Vec::with_capacity(n + one.len());
+    let mut k = 0u64;
+    while v.len() < n {
+        v.extend(one.iter().map(|(t, ch, d, f)| (t + k * span, *ch, *d, *f)));
+        k += 1;
+    }
+    v
 }
 
 /// 캡처용 가짜 기록: (시각 µs, 채널, 방향, 프레임). 채널 1 · 2, 1.4 초 동안.

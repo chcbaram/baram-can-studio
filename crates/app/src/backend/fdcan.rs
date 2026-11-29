@@ -176,6 +176,8 @@ impl Device for Fdcan {
 fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em: Emitter, stop: Arc<AtomicBool>) {
     let mut parser: Box<Parser<RX_BUF>> = Box::new(Parser::new());
     let mut buf = [0u8; 4096];
+    // 한 번 읽은 묶음의 CAN 프레임. 기록에는 묶음마다 한 번에 넣는다 (잠금 한 번, 같은 시각).
+    let mut frames: Vec<Frame> = Vec::with_capacity(64);
     while !stop.load(Ordering::Relaxed) {
         let n = match port.read(&mut buf) {
             Ok(n) => n,
@@ -187,6 +189,7 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
             }
         };
         let mut woke = false;
+        frames.clear();
         for &b in &buf[..n] {
             let Some(r) = parser.push(b) else { continue };
             let p = match r {
@@ -203,8 +206,7 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                 }
                 PacketType::Can if p.cmd == cmd::CAN_DATA => {
                     if let Ok(f) = Frame::decode(p.data) {
-                        em.send_quiet(Event::CanRx(f));
-                        woke = true;
+                        frames.push(f);
                     }
                 }
                 PacketType::Log => {
@@ -213,6 +215,10 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                 }
                 _ => {}
             }
+        }
+        if !frames.is_empty() {
+            em.rx(&frames);
+            woke = true;
         }
         // 한 번 읽은 묶음마다 한 번만 깨운다 (프레임마다 깨우면 화면이 바빠진다).
         if woke {

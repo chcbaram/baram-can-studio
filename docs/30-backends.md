@@ -4,7 +4,7 @@
 
 1. `crates/app/src/backend/<name>.rs` 에 `Device` trait 를 구현한다.
 2. `scan()` 이 `Target { kind, name, desc }` 목록을 돌려준다.
-3. `open()` 이 수신 스레드를 띄우고, 받은 프레임을 `Emitter::send_quiet(Event::CanRx(..))` 로 보낸 뒤 묶음마다 `wake()`.
+3. `open()` 이 수신 스레드를 띄우고, 받은 프레임을 읽은 묶음마다 `Emitter::rx(&frames)` 로 기록에 넣고 `wake()` 로 화면을 깨운다.
 4. `caps()` 로 할 수 있는 일을 알린다. 화면은 `Caps` 만 보고 모드 · FD · 필터 · 업데이트 UI 를 켜고 끈다.
 5. `backend/mod.rs` 의 `Kind` 와 `connect()` 에 한 줄씩 더한다.
 
