@@ -19,10 +19,14 @@
 | 항목 | 상태 | 확인 방법 |
 |---|---|---|
 | `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
-| `core`: 메시지 기록(링 버퍼, 줄마다 채널 번호), 표시 포맷, 송신 목록 한 줄(보낼 채널 이름) → 프레임 | 완료 | 단위 테스트 4개 |
+| `core`: 메시지 기록(링 버퍼 · 되감기), ID 통계, 표시 포맷, 송신 줄, 버스 부하, 기록 파일(CSV · candump · ASC), DBC 읽기 · 쓰기 · 신호 해석 | 완료 | 단위 테스트 28개 (DBC 해석은 python cantools 값과 맞춤) |
 | 여러 장치 동시 연결 (U1): 채널마다 작업 스레드, 채널 목록 · 이름 · 채널별 설정, Trace 의 Ch 열, 송신 줄마다 채널 | 동작 (2026-11-29) | `cargo test -p baram-can-studio -- --ignored`: 가짜 장치 둘로 동시 연결 → LOOPBACK → 각 채널 에코가 제 채널 번호로 오는지. 화면은 실행만 확인 |
 | 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 Dark/Light · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (화면: `docs/images/screenshot.png`, 캡처 모드 `BARAM_CAN_SCREENSHOT_DEMO=1` 로 찍음) |
-| 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
+| 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan · 가상 장치(Virtual 1 · 2, 가짜 ECU · OBD 응답) 구현, slcan · socketcan 은 자리만 |
+| 트레이스 · 송신 · 상태 줄 (U2 · U3 · U4) | 동작 | By time · By ID, 찾기 · ID 숨기기, 100 만 줄; 송신 표(데이터 칸이 남는 폭) · 줄 편집 칸(바이트 · 신호 값, FD 64) · 주기 송신; 채널별 버스 부하 |
+| 기록 파일 · 리플레이 (U5 · U6-4) | 동작 | 저장 · 열기 · 파일로 바로 기록; 리플레이 진행바를 끌면 모든 창이 그 시각 (100 만 프레임에서 한 걸음 0.2 ms) |
+| 신호 · 그래프 (U6) | 동작 | DBC · 신호 편집기 · 신호 창 · By ID 펼치기; 그래프(띠 · 한 줄 요약, TRACE 와 서로 강조, 별도 창은 자기 주기) |
+| 외부 제어 `ctl` | 동작 (가짜 화면 스레드로 시험) | `baram-can-studio ctl …`, Claude Code 플러그인 · 스킬. `docs/60-external-control.md` |
 | RS485 | 빼기로 함 (2026-11-29) | CAN 전용 분석기로 간다. 보드가 보내는 UART 패킷은 버린다 |
 | 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |
 | CI (`.github/workflows/ci.yml`) | 동작 | PR · 손으로(`gh workflow run ci`)만 돈다 (push 마다 안 돎). 2026-11-29 첫 실행 통과: Linux 검사 · macOS · Windows 빌드 |
@@ -32,6 +36,9 @@
 - [x] macOS 빌드 · 테스트 · clippy 통과 (2026-11-29, Apple Silicon, rustc 1.100.1). 화면 실행은 S1 에서
 - [x] Windows 빌드 (2026-11-29, GitHub Actions windows-latest). 실행은 아직
 - [ ] Windows 에서 실행
+- [ ] `ctl` 을 실제로 띄운 창에 붙여 끝까지 (`ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`)
+- [ ] 별도 그래프 창의 모습 · 조작 (캡처는 메인 창만 찍는다), 마우스로만 생기는 동작(가리키기 · 끌기 · 오른쪽 클릭)은 사용자 확인으로
+- [ ] README 화면(`docs/images/screenshot.png`)이 신호 · 그래프 · 리플레이 전 모습 — 새로 찍기
 - [x] `thumbv7em-none-eabihf` 로 `proto` · `core` 빌드 (2026-11-29, macOS 로컬)
 
 ## 3. 실행
