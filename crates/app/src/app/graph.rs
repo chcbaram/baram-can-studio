@@ -170,7 +170,8 @@ impl Graph {
         // 자리가 모자라면(작은 창 · 띠가 많음) 띠 대신 한 줄 요약: ■ 이름 값.
         // 띠를 억지로 그리면 패널이 내용에 맞춰 커져 아래 패널 · 상태 줄을 밀어낸다.
         if strip_h < label_h * 2.5 {
-            ui.horizontal(|ui| {
+            let mut compact_remove = None;
+            ui.horizontal_wrapped(|ui| {
                 for (i, s) in self.series.iter().enumerate() {
                     let sig = db.find(s.key.ext, s.key.id).and_then(|m| m.signals.iter().find(|g| g.name == s.key.sig));
                     let v = match (sig, s.pts.back()) {
@@ -178,12 +179,16 @@ impl Graph {
                         _ => "-".into(),
                     };
                     ui.label(egui::RichText::new(format!("■ {} {v}", s.key.sig)).color(theme::series(ui, i)));
+                    // 빼기 (한 줄 요약에서도)
+                    if ui.add(egui::Button::new("×").small().frame(false)).on_hover_text(t.remove_plot).clicked() {
+                        compact_remove = Some(i);
+                    }
                 }
             });
             if !paused {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
-            return None;
+            return compact_remove;
         }
         let mut remove = None;
         let now = Instant::now();
@@ -224,13 +229,27 @@ impl Graph {
                 color,
             );
             let title = format!("{}  ({})", s.key.sig, s.key.ch);
-            painter.text(
+            let title_rect = painter.text(
                 rect.left_top() + Vec2::new(theme::TEXT_INSET + 18.0, 0.0),
                 egui::Align2::LEFT_TOP,
                 title,
                 font.clone(),
                 head,
             );
+            // 이름 옆 × 로 이 띠만 뺀다 (띠 위에 얹은 버튼이라 띠의 끌기 · 확대보다 먼저 받는다)
+            let x_rect = Rect::from_min_size(
+                Pos2::new(title_rect.right() + 8.0, title_rect.top()),
+                Vec2::new(title_rect.height(), title_rect.height()),
+            );
+            // ui.put 은 다음 위젯 자리를 옮겨 띠들이 겹쳤다: 누름 영역만 등록하고 글자는 직접 그린다
+            let x = ui
+                .interact(x_rect, ui.scope_id().with(("graph_remove", i)), Sense::click())
+                .on_hover_text(t.remove_plot);
+            let x_col = if x.hovered() { theme::tone(ui, Tone::Err) } else { dim };
+            painter.text(x_rect.center(), egui::Align2::CENTER_CENTER, "×", font.clone(), x_col);
+            if x.clicked() {
+                remove = Some(i);
+            }
             painter.text(Pos2::new(plot.right(), rect.top()), egui::Align2::RIGHT_TOP, value, font.clone(), color);
 
             // 보이는 구간의 Y 범위
