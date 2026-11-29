@@ -1725,7 +1725,7 @@ impl App {
             "",
         ];
         let mut text_cursor = None;
-        let mut ruler_shift = None;
+        let mut ruler_marks: Vec<(usize, f32)> = Vec::new();
         let grid_mark = self.tx_edit.grid_mark();
         egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             let mut tb = TableBuilder::new(ui)
@@ -1741,15 +1741,15 @@ impl App {
             for w in [84.0, 36.0, 64.0, 32.0, 32.0] {
                 tb = tb.column(Column::exact(w * z));
             }
-            let ruler = self.tx_edit.ruler;
+            let ruler = self.tx_edit.ruler.clone();
             tb.header(row_h, |mut h| {
                 for (c, name) in heads.into_iter().enumerate() {
                     h.col(|ui| {
                         theme::head(ui, name);
-                        // 데이터 열: 8 바이트마다 오프셋 (오른쪽 바이트 칸의 줄 번호와 같은 16진). "00 11 22" 처럼
+                        // 데이터 열: 8 바이트마다 바이트 번호 (십진수, 오른쪽 바이트 칸의 줄 번호와 같음). "00 11 22" 처럼
                         // 바이트 사이에 빈칸 하나인 글자 위치에 맞춘다. 글자 칸이 스크롤돼 있으면 그만큼 민다.
                         if c == 8 {
-                            data_ruler(ui, ruler);
+                            data_ruler(ui, &ruler);
                         }
                     });
                 }
@@ -1764,7 +1764,7 @@ impl App {
                             editing: cur == Some(i),
                             cursor: &mut text_cursor,
                             mark: grid_mark.filter(|(l, _)| *l == i).map(|(_, k)| k),
-                            shift: &mut ruler_shift,
+                            ruler: &mut ruler_marks,
                         };
                         if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
                             act = Some((a, i));
@@ -1773,9 +1773,10 @@ impl App {
                 }
             });
         });
-        let shift = ruler_shift.unwrap_or(0.0);
-        if (self.tx_edit.ruler - shift).abs() > 0.5 {
-            self.tx_edit.ruler = shift;
+        let moved = ruler_marks.len() != self.tx_edit.ruler.len()
+            || ruler_marks.iter().zip(&self.tx_edit.ruler).any(|(a, b)| a.0 != b.0 || (a.1 - b.1).abs() > 0.5);
+        if moved {
+            self.tx_edit.ruler = ruler_marks;
             ui.ctx().request_repaint();
         }
         if self.tx_edit.text != text_cursor {
@@ -1934,9 +1935,10 @@ enum TxAct {
     Focus,
 }
 
-/// 송신 표 데이터 열 머리의 오프셋 눈금 (8 바이트마다 `08 10 18 …`). `shift` 는 글자가 밀린 양.
-/// 글자 칸 안쪽 여백(4)과 바이트당 세 글자("00 ")로 위치를 셈한다.
-fn data_ruler(ui: &mut egui::Ui, shift: f32) {
+/// 송신 표 데이터 열 머리의 바이트 번호 눈금 (8 바이트마다 `8 16 24 …`, 십진수).
+/// `marks` 는 치는 중(또는 바이트 칸이 가리키는) 줄에서 잰 (바이트, 화면 x) — 글자 칸이 밀려 있어도
+/// 실제 글자 바로 위에 찍는다. 없으면 밀리지 않은 칸 기준으로 셈한다 (안쪽 여백 4, 바이트당 "00 " 세 글자).
+fn data_ruler(ui: &mut egui::Ui, marks: &[(usize, f32)]) {
     let cell = ui.max_rect();
     let label_end = ui.min_rect().right();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -1944,13 +1946,20 @@ fn data_ruler(ui: &mut egui::Ui, shift: f32) {
     let col = theme::tone(ui, Tone::Dim);
     let y = cell.center().y;
     let p = ui.painter().with_clip_rect(cell);
-    for k in (8..64).step_by(8) {
-        let x = cell.left() + 4.0 + (k * 3) as f32 * cw - shift;
-        // 머리 글자와 겹치거나 열 밖이면 그리지 않는다
-        if x < label_end + cw || x + 2.0 * cw > cell.right() {
+    let guess: Vec<(usize, f32)>;
+    let marks = if marks.is_empty() {
+        guess = (8..64).step_by(8).map(|k| (k, cell.left() + 4.0 + (k * 3) as f32 * cw)).collect();
+        &guess
+    } else {
+        marks
+    };
+    for &(k, x) in marks {
+        // 바이트 두 글자의 가운데에. 머리 글자와 겹치거나 열 밖이면 그리지 않는다
+        let mid = x + cw;
+        if mid - cw < label_end + cw || mid + cw > cell.right() {
             continue;
         }
-        p.text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, format!("{k:02X}"), font.clone(), col);
+        p.text(egui::pos2(mid, y), egui::Align2::CENTER_CENTER, k.to_string(), font.clone(), col);
     }
 }
 
@@ -1966,8 +1975,8 @@ struct RowState<'a> {
     cursor: &'a mut Option<(usize, usize)>,
     /// 오른쪽 바이트 칸에서 고치는(가리키는) 바이트. 데이터 글자 칸에 그 자리를 표시한다.
     mark: Option<usize>,
-    /// 데이터 글자가 왼쪽으로 밀린 양 (머리의 오프셋 눈금을 맞춘다). 치는 중이거나 가리키는 줄만 채운다.
-    shift: &'a mut Option<f32>,
+    /// 머리의 오프셋 눈금 자리: (바이트, 그 첫 글자의 화면 x). 치는 중이거나 가리키는 줄만 채운다.
+    ruler: &'a mut Vec<(usize, f32)>,
 }
 
 fn tx_row(
@@ -1978,7 +1987,7 @@ fn tx_row(
     rt: &mut TxRt,
     st: RowState<'_>,
 ) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing, cursor, mark, shift } = st;
+    let RowState { aliases, ch_open, editing, cursor, mark, ruler } = st;
     let mut act = None;
     row.col(|ui| {
         if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
@@ -2059,8 +2068,13 @@ fn tx_row(
             let x1 = galley.pos_from_cursor(egui::text::CCursor::new(ci + 2)).min.x;
             // 그 바이트가 칸 오른쪽에 걸리게 밀되, 글자 끝을 넘지는 않게
             let off = (x1 + 8.0 - inner.width()).max(0.0).min((galley.size().x - inner.width()).max(0.0));
-            *shift = Some(off);
             let top = egui::pos2(inner.min.x - off, inner.center().y - galley.size().y / 2.0);
+            *ruler = (8..64)
+                .step_by(8)
+                .filter_map(|k| {
+                    digit_at(2 * k).map(|c| (k, top.x + galley.pos_from_cursor(egui::text::CCursor::new(c)).min.x))
+                })
+                .collect();
             let clip = p.with_clip_rect(inner.expand(2.0));
             clip.galley(top, galley.clone(), col);
             let mark = egui::Rect::from_min_max(
@@ -2084,8 +2098,16 @@ fn tx_row(
         }
         let out = te.id(te_id).desired_width(w).show(ui);
         let r = out.response;
-        if r.has_focus() {
-            *shift = Some((out.text_clip_rect.left() - out.galley_pos.x).max(0.0));
+        // 치는 줄이 없으면 첫 줄의 글자 위치로 (치는 줄 · 가리키는 줄이 뒤에서 덮어쓴다)
+        if r.has_focus() || ruler.is_empty() {
+            // 실제 글자 위치로 (빈칸 없이 친 데이터 · 스크롤된 칸에서도 맞게)
+            let digits: Vec<usize> =
+                l.data_hex.chars().enumerate().filter(|(_, c)| c.is_ascii_hexdigit()).map(|(ci, _)| ci).collect();
+            *ruler = (8..64)
+                .step_by(8)
+                .filter_map(|k| digits.get(2 * k).map(|&c| (k, c)))
+                .map(|(k, c)| (k, out.galley_pos.x + out.galley.pos_from_cursor(egui::text::CCursor::new(c)).min.x))
+                .collect();
         }
         // 커서가 몇 번째 바이트에 있나: 커서 앞 16진 글자 수 / 2 (공백 있든 없든)
         if r.has_focus() {
