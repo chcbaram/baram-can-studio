@@ -41,6 +41,8 @@ pub struct Settings {
     /// 그래프에 올린 신호.
     pub graph_keys: Vec<crate::app::graph::SigKey>,
     pub show_graph: bool,
+    /// 그래프를 별도 창으로 뗐다.
+    pub graph_detached: bool,
     /// 그래프 시간 구간 (초, 0 이면 전부).
     pub graph_window: f64,
     /// 외부 제어(`baram-can-studio ctl`) 허용.
@@ -68,6 +70,7 @@ impl Default for Settings {
             graph_keys: Vec::new(),
             // 그래프는 신호를 처음 올릴 때 켜진다 (처음 화면은 단순하게)
             show_graph: false,
+            graph_detached: false,
             graph_window: 10.0,
             control: true,
         }

@@ -256,6 +256,26 @@ impl App {
         }
     }
 
+    /// 별도 창으로 뗀 그래프 (OS 창 하나). 창을 닫으면 메인 화면으로 돌아온다.
+    /// 같은 화면 주기에 그리는 창(immediate)이라 메인 화면과 상태를 그대로 나눠 쓴다.
+    pub(super) fn graph_window(&mut self, ctx: &egui::Context) {
+        if !(self.s.show_graph && self.s.graph_detached) {
+            return;
+        }
+        let t = self.t();
+        let builder = egui::ViewportBuilder::default()
+            .with_title(t.graph_window_title)
+            .with_inner_size([900.0, 520.0])
+            .with_min_inner_size([420.0, 220.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("graph_window"), builder, |ui, _| {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                self.s.graph_detached = false;
+            }
+            let frame = theme::panel_frame(ui);
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| self.graph_panel(ui));
+        });
+    }
+
     /// 그래프 창: 구간 · 따라가기 · 모두 빼기, 그리고 띠들.
     pub(super) fn graph_panel(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
@@ -281,6 +301,16 @@ impl App {
                 self.graph.follow();
             }
             ui.label(theme::text(ui, "?", Tone::Dim)).on_hover_text(t.graph_tip);
+            // 별도 창으로 떼기 ↔ 메인 화면에 붙이기
+            theme::sep(ui);
+            let (label, tip) = if self.s.graph_detached {
+                (t.graph_dock, t.graph_dock_tip)
+            } else {
+                (t.graph_detach, t.graph_detach_tip)
+            };
+            if ui.button(label).on_hover_text(tip).clicked() {
+                self.s.graph_detached = !self.s.graph_detached;
+            }
         });
         if self.graph.is_empty() {
             theme::inset(ui, |ui| ui.weak(t.graph_hint));

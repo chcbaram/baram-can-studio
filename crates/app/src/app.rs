@@ -265,11 +265,13 @@ impl App {
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.editor.open = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("editor"));
         let tx_shot = shot.tx.is_some();
+        let graph_win = shot.graph_win;
         if shot.signals {
             self.s.show_signals = true;
             self.merge_dbc(signals::EXAMPLE_DBC, "example");
             // 그래프: 모터 속도 · 위치 · 엔진 회전수 (CAN1). 송신 편집 캡처면 편집 칸이 보이게 끈다
             self.s.show_graph = !tx_shot;
+            self.s.graph_detached = graph_win;
             let key = |id, sig: &str| graph::SigKey { ch: "CAN1".into(), ext: false, id, sig: sig.into() };
             self.s.graph_keys = vec![key(0x210, "speed"), key(0x210, "position"), key(0x100, "rpm")];
         }
@@ -1434,6 +1436,8 @@ impl App {
         egui::ScrollArea::horizontal().id_salt("msgs_h").auto_shrink(false).show(ui, |ui| {
             // 칸 글자를 고를 수 없게: 고를 수 있으면 글자가 마우스를 가져가 줄 강조(가리킨 줄)가 꺼진다
             ui.style_mut().interaction.selectable_labels = false;
+            // 표가 흘러가는 중인가 (가리키기 강조를 쉰다)
+            let moving = (self.s.auto_scroll && !r.paused) || self.replay.as_ref().is_some_and(|rp| rp.playing);
             // 그래프에서 누른 신호: (채널 번호, 확장, ID)
             let focus = self
                 .focus_plot
@@ -1510,8 +1514,9 @@ impl App {
                         });
                     }
                     let resp = row.response();
-                    // 가리키면 그래프에서 이 메시지의 신호 띠를 강조
-                    if resp.hovered() && msg.is_some() {
+                    // 가리키면 그래프에서 이 메시지의 신호 띠를 강조. 표가 흘러가는 중(자동 스크롤로 받는 중 ·
+                    // 리플레이 재생 중)에는 하지 않는다: 마우스 아래 줄이 계속 바뀌어 강조가 깜빡였다
+                    if resp.hovered() && msg.is_some() && !moving {
                         hover = Some(graph::Highlight {
                             ch: ch.clone(),
                             ext: frame.id_type == IdType::Ext,
@@ -2391,8 +2396,14 @@ impl eframe::App for App {
         // 트레이스가 사라졌다). 패널의 최소 크기는 지킨다 (`sized`).
         // 크기는 14 px 글자 기준이라 글자 크기에 맞춰 늘린다 (큰 글자에서 최소가 내용보다 작으면 넘친다)
         let z = theme::zoom(ui);
-        let (log, g, sig, ids, tx) =
-            (self.s.show_log, self.s.show_graph, self.s.show_signals, self.show_ids, self.s.show_tx);
+        // 그래프를 별도 창으로 뗐으면 메인 화면에는 자리를 두지 않는다
+        let (log, g, sig, ids, tx) = (
+            self.s.show_log,
+            self.s.show_graph && !self.s.graph_detached,
+            self.s.show_signals,
+            self.show_ids,
+            self.s.show_tx,
+        );
 
         // ── 높이 (아래 패널: 로그 · 송신 · 그래프, 가운데 트레이스)
         // 최소는 제목만 보이는 높이: 끝까지 줄이면 제목만 남는다 (내용은 스크롤 영역 안이라 넘치지 않는다).
@@ -2517,6 +2528,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
         self.signal_editor(&ui.ctx().clone());
+        self.graph_window(&ui.ctx().clone());
         // TRACE · 신호 창에서 가리킨 신호를 그래프가 다음 화면에 강조한다
         let mut hl = self.hover_plot.take();
         // 개발용 캡처: 가리킨 것처럼 (채널:ID:신호)
