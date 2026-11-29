@@ -2299,26 +2299,24 @@ impl eframe::App for App {
             [("log", log, first(0.16)), ("tx", tx, first(if g { 0.24 } else { 0.3 })), ("graph", g, first(0.26))];
         let now_h = |name: &str, d: f32| self.panel_h.get(name).copied().unwrap_or(d);
         let room = (avail_h - title_h).max(0.0);
-        let total: f32 = shown.iter().filter(|(_, on, _)| *on).map(|(n, _, d)| now_h(n, *d)).sum();
         // 창 높이가 바뀌었으면 아래 패널들도 같은 비율로 (트레이스도 같이 줄어든다).
         // 안 그러면 창을 줄일 때 패널들이 그대로 남아 트레이스만 제목까지 눌렸다.
-        let resized = (self.prev_avail_h > 0.0 && (avail_h - self.prev_avail_h).abs() > 0.5)
-            .then(|| (avail_h / self.prev_avail_h).min(1.0));
-        let max_of = |name: &str| {
-            let (_, _, d) = shown.iter().find(|(n, _, _)| *n == name).copied().unwrap_or(("", false, 0.0));
-            if let Some(k) = resized.filter(|k| *k < 1.0) {
-                (now_h(name, d) * k).max(title_h)
-            } else if total > room && total > 0.0 {
-                // 넘친다 (창이 줄었다 등): 모두 같은 비율로 줄인다. 다음 화면에서 합이 자리와 같아져 멈춘다
-                (now_h(name, d) * room / total).max(title_h)
-            } else {
-                // 하나를 끝까지 밀 수 있게: 다른 패널들의 지금 높이만 뺀다
-                let others: f32 =
-                    shown.iter().filter(|(n, on, _)| *on && *n != name).map(|(n, _, d)| now_h(n, *d)).sum();
-                (room - others).max(title_h)
-            }
+        let shrink = (self.prev_avail_h > 0.0 && (avail_h - self.prev_avail_h).abs() > 0.5)
+            .then(|| avail_h / self.prev_avail_h)
+            .filter(|k| *k < 1.0);
+        let resize_cap = |name: &str| {
+            let d = shown.iter().find(|(n, _, _)| *n == name).map_or(title_h, |s| s.2);
+            shrink.map(|k| (now_h(name, d) * k).max(title_h))
         };
-        let (max_log, max_tx, max_graph) = (max_of("log"), max_of("tx"), max_of("graph"));
+        let (rc_log, rc_tx, rc_graph) = (resize_cap("log"), resize_cap("tx"), resize_cap("graph"));
+        // 그리는 순서(로그 → 송신 → 그래프)대로 자리를 셈한다: 최대 = 자리 - 이미 그린 패널의 높이
+        // - 아직 안 그린 패널의 제목 높이. 그래서 아래 패널을 키우면 트레이스가 먼저 제목까지 줄고,
+        // 그다음 위 패널(예: 송신을 키우면 그래프)이 제목까지 밀린다. 합은 늘 자리 안이다.
+        let cap = |used: f32, later: usize, rc: Option<f32>| {
+            let c = (room - used - later as f32 * title_h).max(title_h);
+            rc.map_or(c, |r| c.min(r))
+        };
+        let mut used = 0.0;
         let default_h = |name: &str| shown.iter().find(|(n, _, _)| *n == name).map_or(title_h, |s| s.2);
 
         // ── 폭 (옆 패널: 왼쪽 · 신호 창 · ID 목록). 최소는 내용이 필요한 폭, 창이 모자라면 같은 비율로 줄인다.
@@ -2341,7 +2339,9 @@ impl eframe::App for App {
 
         if log {
             let p = egui::Panel::bottom("log").frame(frame).default_size(default_h("log"));
-            let r = self.sized(p, title_h, max_log).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            let max = cap(used, tx as usize + g as usize, rc_log);
+            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            used += r.response.rect.height();
             heights.push(("log", r.response.rect.height()));
         }
         let p = egui::Panel::left("left").frame(frame).default_size(300.0 * z);
@@ -2350,13 +2350,16 @@ impl eframe::App for App {
         // 송신 패널은 끌 수 있다 (View > Transmit panel): 받기만 볼 때 트레이스를 넓게
         if tx {
             let p = egui::Panel::bottom("tx").frame(frame).default_size(default_h("tx"));
-            let r = self.sized(p, title_h, max_tx).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+            let max = cap(used, g as usize, rc_tx);
+            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+            used += r.response.rect.height();
             heights.push(("tx", r.response.rect.height()));
         }
         // 그래프는 송신 표 위, 트레이스 바로 아래. 작으면 한 줄 요약으로 줄어든다.
         if g {
             let p = egui::Panel::bottom("graph").frame(frame).default_size(default_h("graph"));
-            let r = self.sized(p, title_h, max_graph).show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
+            let max = cap(used, 0, rc_graph);
+            let r = self.sized(p, title_h, max).show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
             heights.push(("graph", r.response.rect.height()));
         }
         if sig {
