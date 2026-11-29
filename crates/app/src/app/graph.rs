@@ -65,6 +65,12 @@ pub struct Graph {
     pub highlight: Option<Highlight>,
     /// 한 줄 요약에서 마우스를 올린 칸 (지난 화면).
     chip_hover: Option<usize>,
+    /// 한 줄 요약에서 오른쪽 클릭 메뉴가 열린 칸 (지난 화면).
+    chip_menu: Option<usize>,
+    /// 누른 제목 줄(칸)의 신호. 앱이 가져가 TRACE 에서 그 줄을 강조한다.
+    pub clicked: Option<SigKey>,
+    /// TRACE 에서 강조 중인 신호: 그 띠도 선택색으로 둔다.
+    pub focus: Option<SigKey>,
 }
 
 impl Default for Graph {
@@ -77,6 +83,9 @@ impl Default for Graph {
             hover_t: None,
             highlight: None,
             chip_hover: None,
+            chip_menu: None,
+            clicked: None,
+            focus: None,
         }
     }
 }
@@ -199,6 +208,8 @@ impl Graph {
         if strip_h < label_h * 2.5 {
             let mut compact_remove = None;
             let mut hovered = None;
+            let mut clicked = None;
+            let mut menu = None;
             ui.horizontal_wrapped(|ui| {
                 for (i, s) in self.series.iter().enumerate() {
                     let sig = db.find(s.key.ext, s.key.id).and_then(|m| m.signals.iter().find(|g| g.name == s.key.sig));
@@ -208,7 +219,10 @@ impl Graph {
                     };
                     // 신호마다 같은 여백의 칸. 다른 곳에서 가리키면 칸 전체를 선택색으로 (글자 폭만 칠하면 들쭉날쭉했다)
                     // 마우스를 올린 칸도 (지난 화면에 올린 것)
-                    let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&s.key)) || self.chip_hover == Some(i);
+                    let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&s.key))
+                        || self.chip_hover == Some(i)
+                        || self.chip_menu == Some(i)
+                        || self.focus.as_ref() == Some(&s.key);
                     let fill = if hl { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
                     let chip =
                         egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
@@ -216,20 +230,35 @@ impl Graph {
                             ui.label(egui::RichText::new(text).color(theme::series(ui, i)));
                         });
                     // 칸에서 오른쪽 클릭 → 빼기
-                    let r = chip.response.interact(Sense::click()).on_hover_text(t.remove_plot_tip);
+                    let r = chip.response.interact(Sense::click()).on_hover_text(t.plot_title_tip);
                     if r.hovered() {
                         hovered = Some(i);
                     }
-                    r.context_menu(|ui| {
-                        if ui.button(t.remove_plot).clicked() {
-                            compact_remove = Some(i);
-                            ui.close();
-                        }
-                    });
+                    if r.clicked() {
+                        clicked = Some(s.key.clone());
+                    }
+                    let open = r
+                        .context_menu(|ui| {
+                            if ui.button(t.remove_plot).clicked() {
+                                compact_remove = Some(i);
+                                ui.close();
+                            }
+                        })
+                        .is_some();
+                    if open {
+                        menu = Some(i);
+                    }
                 }
             });
             if self.chip_hover != hovered {
                 self.chip_hover = hovered;
+                ui.ctx().request_repaint();
+            }
+            if clicked.is_some() {
+                self.clicked = clicked;
+            }
+            if self.chip_menu != menu {
+                self.chip_menu = menu;
                 ui.ctx().request_repaint();
             }
             if !paused {
@@ -249,24 +278,36 @@ impl Graph {
             let h_here = if last_strip { strip_h + label_h } else { strip_h };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail.x, h_here), Sense::click_and_drag());
             let bottom_pad = if last_strip { label_h } else { 4.0 };
-            let top = rect.top() + label_h;
+            // 제목 줄 아래에 조금 띄워 그림 영역 (맨 위 눈금 숫자가 제목에 붙지 않게)
+            let title_bottom = rect.top() + label_h;
+            let top = title_bottom + 6.0;
             // 띠가 아주 낮으면(작은 창) 그림 영역이 뒤집히지 않게 최소 1 픽셀
             let plot = Rect::from_min_max(
                 Pos2::new(rect.left() + gutter, top),
                 Pos2::new(rect.right() - 4.0, (rect.bottom() - bottom_pad).max(top + 1.0)),
             );
             // 제목 줄: 마우스를 올리면 선택색, 오른쪽 클릭 메뉴로 빼기 (띠의 끌기 · 확대보다 먼저 받는다)
-            let title_row = Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), top));
+            let title_row = Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), title_bottom));
             let title_resp = ui
                 .interact(title_row, ui.scope_id().with(("graph_title", i)), Sense::click())
-                .on_hover_text(t.remove_plot_tip);
-            title_resp.context_menu(|ui| {
-                if ui.button(t.remove_plot).clicked() {
-                    remove = Some(i);
-                    ui.close();
-                }
-            });
-            let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&self.series[i].key)) || title_resp.hovered();
+                .on_hover_text(t.plot_title_tip);
+            // 누르면 TRACE 에서 이 신호가 있는 줄을 강조 (앱이 가져간다)
+            if title_resp.clicked() {
+                self.clicked = Some(self.series[i].key.clone());
+            }
+            // 메뉴가 열려 있는 동안에도 이 줄을 선택색으로 (마우스가 메뉴로 넘어가도)
+            let menu_open = title_resp
+                .context_menu(|ui| {
+                    if ui.button(t.remove_plot).clicked() {
+                        remove = Some(i);
+                        ui.close();
+                    }
+                })
+                .is_some();
+            let hl = self.highlight.as_ref().is_some_and(|h| h.matches(&self.series[i].key))
+                || title_resp.hovered()
+                || menu_open
+                || self.focus.as_ref() == Some(&self.series[i].key);
             let s = &mut self.series[i];
             // 범례 줄: ■ 메시지.신호 (채널)  지금 값
             let sig = db.find(s.key.ext, s.key.id).and_then(|m| m.signals.iter().find(|g| g.name == s.key.sig));
@@ -282,11 +323,7 @@ impl Graph {
             // 다른 곳(TRACE · 신호 창)에서 가리키는 신호: 제목 줄을 선택색으로
             let head = if hl {
                 let sel = ui.visuals().selection;
-                painter.rect_filled(
-                    Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), top)),
-                    0.0,
-                    sel.bg_fill,
-                );
+                painter.rect_filled(title_row, 0.0, sel.bg_fill);
                 sel.stroke.color
             } else {
                 theme::tone(ui, Tone::Head)
@@ -319,14 +356,17 @@ impl Graph {
             painter.rect_filled(plot, 0.0, theme::pal(ui).bg);
             let to_y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
             let to_x = |t: f64| plot.left() + ((t - x0) / (x1 - x0)) as f32 * plot.width();
-            // 띠가 낮으면 눈금 글자가 겹치지 않게 줄인다 (눈금 사이 최소 22)
-            let max_y_ticks = ((plot.height() / 22.0) as usize).max(1);
+            // 띠가 낮으면 눈금 글자가 겹치지 않게 줄인다 (눈금 사이 최소 18, 적어도 둘: 숫자는 그림 영역 안으로 당겨 겹치지 않는다)
+            let max_y_ticks = ((plot.height() / 18.0) as usize).max(2);
             let step = nice_step(hi - lo, max_y_ticks);
             for v in nice_ticks(lo, hi, max_y_ticks) {
                 let y = to_y(v);
                 painter.hline(plot.x_range(), y, Stroke::new(1.0, grid));
+                // 숫자가 그림 영역 위 · 아래로 넘지 않게 (넘으면 제목 줄 · 시간 눈금에 붙었다)
+                let half = small.size * 0.6;
+                let ty = y.clamp(plot.top() + half, (plot.bottom() - half).max(plot.top() + half));
                 painter.text(
-                    Pos2::new(plot.left() - 6.0, y),
+                    Pos2::new(plot.left() - 6.0, ty),
                     egui::Align2::RIGHT_CENTER,
                     format_tick(v, step),
                     small.clone(),

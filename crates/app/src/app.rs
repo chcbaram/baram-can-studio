@@ -159,6 +159,10 @@ pub struct App {
     drag_panel: Option<&'static str>,
     /// 이번 화면에 TRACE · 신호 창에서 마우스로 가리킨 것 (다음 화면 그래프가 강조한다).
     hover_plot: Option<graph::Highlight>,
+    /// 그래프 제목 줄을 눌러 TRACE · 신호 창에서 강조 중인 신호.
+    focus_plot: Option<graph::SigKey>,
+    /// 다음 화면에 By ID 를 그 줄로 스크롤한다 (누른 직후 한 번).
+    focus_scroll: bool,
 }
 
 impl App {
@@ -215,6 +219,8 @@ impl App {
             panel_top: HashMap::new(),
             drag_panel: None,
             hover_plot: None,
+            focus_plot: None,
+            focus_scroll: false,
         };
         app.scan();
         app.apply_shot_options();
@@ -1428,6 +1434,11 @@ impl App {
         egui::ScrollArea::horizontal().id_salt("msgs_h").auto_shrink(false).show(ui, |ui| {
             // 칸 글자를 고를 수 없게: 고를 수 있으면 글자가 마우스를 가져가 줄 강조(가리킨 줄)가 꺼진다
             ui.style_mut().interaction.selectable_labels = false;
+            // 그래프에서 누른 신호: (채널 번호, 확장, ID)
+            let focus = self
+                .focus_plot
+                .as_ref()
+                .and_then(|k| names.iter().find(|(_, n)| **n == k.ch).map(|(c, _)| (*c, k.ext, k.id)));
             let mut tb = TableBuilder::new(ui)
                 .id_salt("msgs")
                 .striped(true)
@@ -1465,6 +1476,12 @@ impl App {
                 body.rows(row_h, n, |mut row| {
                     let seq = if filtering { rows[row.index()] } else { first + row.index() as u64 };
                     let Some(e) = msgs.get_seq(seq) else { return };
+                    // 그래프에서 누른 신호의 메시지 줄
+                    if focus.is_some_and(|(ch, ext, id)| {
+                        e.ch == ch && e.frame.id == id && (e.frame.id_type == IdType::Ext) == ext
+                    }) {
+                        row.set_selected(true);
+                    }
                     let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
                     let mut cells = vec![
                         fmt::time_us(e.t_us),
@@ -1573,12 +1590,32 @@ impl App {
         egui::ScrollArea::horizontal().id_salt("by_id_h").auto_shrink(false).show(ui, |ui| {
             // 칸 글자를 고를 수 없게: 고를 수 있으면 글자가 마우스를 가져가 줄 강조(가리킨 줄)가 꺼진다
             ui.style_mut().interaction.selectable_labels = false;
+            // 그래프에서 누른 신호: 그 메시지 줄과 신호 줄을 선택 표시, 누른 직후 한 번 그 줄로 스크롤
+            let focus_line = |k: &Key, sig: Option<&str>| {
+                self.focus_plot.as_ref().is_some_and(|f| {
+                    names.get(&k.ch).is_some_and(|n| *n == f.ch)
+                        && k.ext == f.ext
+                        && k.id == f.id
+                        && sig.is_none_or(|s| s == f.sig)
+                })
+            };
+            let scroll_to = self
+                .focus_scroll
+                .then(|| {
+                    lines
+                        .iter()
+                        .position(|(k, _, sig)| sig.is_some() && focus_line(k, sig.as_ref().map(|(n, _)| n.as_str())))
+                })
+                .flatten();
             let mut tb = TableBuilder::new(ui)
                 .id_salt("by_id")
                 .striped(true)
                 .sense(egui::Sense::click())
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .column(Column::exact(100.0 * z));
+            if let Some(i) = scroll_to {
+                tb = tb.scroll_to_row(i, Some(egui::Align::Center));
+            }
             if has_db {
                 heads.push(t.h_msg_name);
                 tb = tb.column(Column::exact(110.0 * z));
@@ -1605,6 +1642,9 @@ impl App {
             .body(|body| {
                 body.rows(row_h, lines.len(), |mut row| {
                     let (k, st, sig) = &lines[row.index()];
+                    if focus_line(k, sig.as_ref().map(|(n, _)| n.as_str())) {
+                        row.set_selected(true);
+                    }
                     let f = &st.frame;
                     // 신호 줄: 데이터 칸에 "이름 = 값 단위", 나머지 칸은 비움
                     if let Some((name, value)) = sig {
@@ -1711,6 +1751,7 @@ impl App {
         });
         drop(lines);
         drop(r);
+        self.focus_scroll = false;
         if hover.is_some() {
             self.hover_plot = hover;
         }

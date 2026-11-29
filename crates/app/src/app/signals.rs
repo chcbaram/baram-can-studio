@@ -11,6 +11,8 @@ use eframe::egui::{self, RichText};
 
 use super::{App, Lvl};
 use crate::theme::{self, Tone};
+use baram_can_core::log::Dir;
+use baram_can_core::stats::Key;
 
 /// 예제 DBC: 가상 장치의 가짜 ECU 와 같은 배치.
 pub const EXAMPLE_DBC: &str = include_str!("../../../../examples/virtual-ecu.dbc");
@@ -196,10 +198,20 @@ impl App {
                             Some(i) => RichText::new("● ").color(theme::series(ui, i)),
                             None => RichText::new("  "),
                         };
-                        let r = ui
-                            .horizontal(|ui| {
-                                ui.label(mark);
-                                ui.label(RichText::new(value_text(&v)).monospace())
+                        // 그래프에서 누른 신호면 줄을 선택색으로
+                        let fill = if self.focus_plot.as_ref() == Some(&key) {
+                            ui.visuals().selection.bg_fill
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        let r = egui::Frame::NONE
+                            .fill(fill)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(mark);
+                                    ui.label(RichText::new(value_text(&v)).monospace())
+                                })
+                                .inner
                             })
                             .inner
                             .interact(egui::Sense::click())
@@ -275,7 +287,25 @@ impl App {
             return;
         }
         let db = &self.s.signals;
-        if let Some(i) = self.graph.ui(ui, t, db, self.s.graph_window, paused, cursor_s) {
+        self.graph.focus = self.focus_plot.clone();
+        let removed = self.graph.ui(ui, t, db, self.s.graph_window, paused, cursor_s);
+        // 제목 줄을 누르면 TRACE · 신호 창에서 그 신호 줄을 강조 (다시 누르면 해제)
+        if let Some(k) = self.graph.clicked.take() {
+            if self.focus_plot.as_ref() == Some(&k) {
+                self.focus_plot = None;
+            } else {
+                // By ID 에서 보이게 그 메시지를 펼친다
+                if let Some(ch) = self.names.iter().find(|(_, n)| **n == k.ch).map(|(c, _)| *c) {
+                    self.expanded.insert(Key { ext: k.ext, id: k.id, ch, dir: Dir::Rx });
+                }
+                self.focus_plot = Some(k);
+                self.focus_scroll = true;
+            }
+        }
+        if let Some(i) = removed {
+            if self.focus_plot.as_ref() == self.s.graph_keys.get(i) {
+                self.focus_plot = None;
+            }
             self.s.graph_keys.remove(i);
         }
     }
