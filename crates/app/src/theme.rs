@@ -207,13 +207,23 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         s.spacing.button_padding = egui::vec2(8.0, 3.0);
         s.spacing.menu_margin = egui::Margin::same(MENU_MARGIN);
         s.spacing.interact_size.y = 22.0;
-        // 스크롤바는 늘 보이게 (기본은 마우스를 올려야 나타나는 얇은 막대라 데이터가 더 있는지 알 수 없었다)
-        // 스크롤바는 늘 보이게: solid 는 자리만 차지하고 손잡이가 평소엔 투명(마우스를 올려야 보임)이라 바꾼다.
-        let mut sc = egui::style::ScrollStyle::solid();
+        // 스크롤바는 늘 보이게. egui 기본은 마우스를 올려야 나타나는 얇은 막대이고, solid 는 손잡이를
+        // 입력칸 바탕색(= 스크롤바 바탕색)으로 칠해서 우리 테마에서는 눌러야 보였다.
+        // 그래서 floating 방식을 쓰되 폭을 고정하고 자리를 차지하게(내용을 가리지 않게) 하고,
+        // 손잡이는 글자색을 흐리게 (평소 · 가리킴 · 끄는 중 순으로 진해진다).
+        let mut sc = egui::style::ScrollStyle::floating();
         sc.bar_width = 8.0;
-        sc.dormant_background_opacity = 0.35;
-        sc.dormant_handle_opacity = 0.6;
-        sc.active_handle_opacity = 0.8;
+        sc.floating_width = 8.0;
+        sc.bar_inner_margin = 2.0;
+        sc.bar_outer_margin = 0.0;
+        sc.floating_allocated_width = 10.0;
+        sc.foreground_color = true;
+        sc.dormant_background_opacity = 0.6;
+        sc.active_background_opacity = 0.8;
+        sc.interact_background_opacity = 1.0;
+        sc.dormant_handle_opacity = 0.3;
+        sc.active_handle_opacity = 0.45;
+        sc.interact_handle_opacity = 0.7;
         s.spacing.scroll = sc;
     });
 }

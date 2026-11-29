@@ -1051,9 +1051,8 @@ impl App {
                 c.job(Job::Led);
             }
         }
-        if menu.is_none() {
-            theme::menu_sep(ui);
-        }
+        // 지우기는 되돌릴 수 없으니 떼어 둔다
+        theme::menu_sep(ui);
         if ui.button(l(t.remove)).clicked() {
             self.remove_channel(id);
         }
@@ -1118,7 +1117,11 @@ impl App {
             ui.horizontal(|ui| {
                 theme::dot(ui, on, tone);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("⋯", |ui| self.channel_actions(ui, None, Some(id)));
+                    // 메뉴 막대의 메뉴와 같은 여백 · 모양 (egui 기본 팝업 메뉴는 글자 좌우 여백이 거의 없다)
+                    let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
+                    egui::containers::menu::MenuButton::new("⋯")
+                        .config(config)
+                        .ui(ui, |ui| self.channel_actions(ui, Some(theme::Menu { gutter: false }), Some(id)));
                     let label = if opened { t.close } else { t.open };
                     let tip = if opened { t.close_bus } else { t.open_bus };
                     ui.add_enabled_ui(online, |ui| {
@@ -1133,7 +1136,10 @@ impl App {
                         if r.clicked() {
                             self.sel_ch = Some(id);
                         }
-                        r.context_menu(|ui| self.channel_actions(ui, None, Some(id)));
+                        r.context_menu(|ui| {
+                            theme::menu_style(ui.style_mut());
+                            self.channel_actions(ui, Some(theme::Menu { gutter: false }), Some(id));
+                        });
                     });
                 });
             });
@@ -2019,16 +2025,10 @@ impl eframe::App for App {
         // 트레이스가 사라졌다). 패널의 최소 크기는 지킨다 (`sized`).
         // 크기는 14 px 글자 기준이라 글자 크기에 맞춰 늘린다 (큰 글자에서 최소가 내용보다 작으면 넘친다)
         let z = theme::zoom(ui);
-        let (center_min_w, center_min_h) = (320.0 * z, 160.0 * z);
+        let (center_min_w, center_min_h) = (320.0 * z, 220.0 * z);
         let budget_h = (ui.available_height() - center_min_h).max(0.0);
         let budget_w = (ui.available_width() - center_min_w).max(0.0);
         let (log, g, sig, ids) = (self.s.show_log, self.s.show_graph, self.s.show_signals, self.show_ids);
-        // 아래 패널 몫: 로그 1, 송신 2, 그래프 3
-        let hsum = (log as u8 + 2 + if g { 3 } else { 0 }) as f32;
-        let h_of = |weight: f32| budget_h * weight / hsum;
-        // 옆 패널 몫: 왼쪽 4, 신호 창 3, ID 목록 2
-        let wsum = (4 + if sig { 3 } else { 0 } + if ids { 2 } else { 0 }) as f32;
-        let w_of = |weight: f32| budget_w * weight / wsum;
         // 최소 크기 (14 px 글자 기준 × 배율). 창이 모자라면(작은 창 · 큰 글자) 모두 같은 비율로 줄인다.
         // 패널 내용은 스크롤 영역에 넣어 두었으므로 최소보다 작아져도 넘쳐 그려지지 않고 스크롤된다.
         let (min_log, min_tx, min_graph) = (96.0 * z, 140.0 * z, 104.0 * z);
@@ -2037,6 +2037,14 @@ impl eframe::App for App {
         let need_w = min_left + if sig { min_sig } else { 0.0 } + if ids { min_ids } else { 0.0 };
         let fit_h = (budget_h / need_h).min(1.0);
         let fit_w = (budget_w / need_w).min(1.0);
+        // 최대 = 자기 최소 + 최소들을 빼고 남는 자리의 몫. 그래서 모두 끝까지 끌어도 합이 예산을 넘지 않는다
+        // (예전엔 몫이 최소보다 작으면 최소를 최대로 써서, 작은 창에서 트레이스가 몇 줄만 남았다).
+        // 남는 자리 몫: 아래는 로그 1 · 송신 2 · 그래프 3, 옆은 왼쪽 4 · 신호 창 3 · ID 목록 2.
+        let hsum = (log as u8 + 2 + if g { 3 } else { 0 }) as f32;
+        let wsum = (4 + if sig { 3 } else { 0 } + if ids { 2 } else { 0 }) as f32;
+        let (extra_h, extra_w) = ((budget_h - need_h).max(0.0), (budget_w - need_w).max(0.0));
+        let h_max = |min: f32, weight: f32| min * fit_h + extra_h * weight / hsum;
+        let w_max = |min: f32, weight: f32| min * fit_w + extra_w * weight / wsum;
         // 패널 내용이 패널보다 크면 패널이 내용에 맞춰 커지며 다른 패널을 밀거나 덮는다. 그래서 늘 스크롤 영역 안에.
         fn body(ui: &mut egui::Ui, id: &str, f: impl FnOnce(&mut egui::Ui)) {
             egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, f);
@@ -2044,25 +2052,29 @@ impl eframe::App for App {
 
         if log {
             let p = egui::Panel::bottom("log").frame(frame).default_size(120.0 * z);
-            self.sized(p, min_log * fit_h, h_of(1.0)).show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
+            self.sized(p, min_log * fit_h, h_max(min_log, 1.0))
+                .show(ui, |ui| body(ui, "log_body", |ui| self.log_panel(ui)));
         }
         let p = egui::Panel::left("left").frame(frame).default_size(300.0 * z);
-        self.sized(p, min_left * fit_w, w_of(4.0)).show(ui, |ui| body(ui, "left_scroll", |ui| self.left_panel(ui)));
+        self.sized(p, min_left * fit_w, w_max(min_left, 4.0))
+            .show(ui, |ui| body(ui, "left_scroll", |ui| self.left_panel(ui)));
         let p = egui::Panel::bottom("tx").frame(frame).default_size(if g { 170.0 * z } else { 230.0 * z });
-        self.sized(p, min_tx * fit_h, h_of(2.0)).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
+        self.sized(p, min_tx * fit_h, h_max(min_tx, 2.0)).show(ui, |ui| body(ui, "tx_body", |ui| self.tx_list(ui)));
         // 그래프는 송신 표 위, 트레이스 바로 아래. 작으면 한 줄 요약으로 줄어든다.
         if g {
             let p = egui::Panel::bottom("graph").frame(frame).default_size(300.0 * z);
-            self.sized(p, min_graph * fit_h, h_of(3.0))
+            self.sized(p, min_graph * fit_h, h_max(min_graph, 3.0))
                 .show(ui, |ui| body(ui, "graph_body", |ui| self.graph_panel(ui)));
         }
         if sig {
             let p = egui::Panel::right("signals").frame(frame).default_size(280.0 * z);
-            self.sized(p, min_sig * fit_w, w_of(3.0)).show(ui, |ui| body(ui, "sig_body", |ui| self.signal_panel(ui)));
+            self.sized(p, min_sig * fit_w, w_max(min_sig, 3.0))
+                .show(ui, |ui| body(ui, "sig_body", |ui| self.signal_panel(ui)));
         }
         if ids {
             let p = egui::Panel::right("ids").frame(frame).default_size(170.0 * z);
-            self.sized(p, min_ids * fit_w, w_of(2.0)).show(ui, |ui| body(ui, "ids_body", |ui| self.id_panel(ui)));
+            self.sized(p, min_ids * fit_w, w_max(min_ids, 2.0))
+                .show(ui, |ui| body(ui, "ids_body", |ui| self.id_panel(ui)));
         }
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
