@@ -12,6 +12,8 @@
 
 ## 2. 참고한 도구
 
+자세한 조사(16 개 도구, 출처 포함)는 `45-reference-tools.md`. 아래는 처음 설계할 때의 요약.
+
 | 도구 | 종류 | 가져올 것 |
 |---|---|---|
 | PCAN-View (PEAK) | 무료, 장치 번들 | 위 수신 / 아래 송신 배치. 송신 줄마다 주기(ms)와 보낸 횟수. 수신은 ID 별 한 줄(개수 · 주기). 상태 줄에 버스 상태 · 부하 · 오류 카운터 |
@@ -19,7 +21,7 @@
 | Kvaser CanKing | 무료 | 채널마다 설정 창, 단순한 출력 창 |
 | BUSMASTER | 오픈소스 | 덮어쓰기 모드, 메시지 창 필터, 로그 · 재생 |
 | SavvyCAN | 오픈소스 | **Bus 열**로 여러 장치를 한 표에 섞어 보기, 받은 ID 목록 체크로 거르기, 로그 형식(CSV · candump · ASC) 열기/저장 |
-| cangaroo | 오픈소스 | 여러 인터페이스 동시 사용, 채널 이름(별칭), Trace 의 linear ↔ aggregated 전환 |
+| cangaroo | 오픈소스 | 주기 송신, Δt 보기, DBC 해석. (여러 인터페이스 동시 사용 · linear/aggregated 전환은 README 로 확인 못 함 — `45-reference-tools.md`) |
 
 공통으로 있는 것 = 사람들이 기대하는 것:
 1. 수신 표의 두 가지 보기 — 시간 순(Trace)과 ID 별 한 줄(Overwrite). ID 별 보기에는 개수 · 주기.
