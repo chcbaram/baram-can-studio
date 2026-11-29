@@ -168,3 +168,24 @@ pub fn demo_frames() -> Vec<(u64, u8, Dir, Frame)> {
     v.sort_by_key(|x| x.0);
     v
 }
+
+/// 캡처용 가짜 장치 버전 (보드 흉내 `fake_fdcan.py` 와 같은 모양).
+pub fn demo_version() -> Option<baram_can_proto::boot::VersionResp> {
+    let ver = |v: &str, n: &str, addr: u32| {
+        let mut b = Vec::with_capacity(72);
+        b.extend_from_slice(&0x5645_5220u32.to_le_bytes());
+        let mut field = |s: &str| {
+            let mut f = [0u8; 32];
+            f[..s.len()].copy_from_slice(s.as_bytes());
+            b.extend_from_slice(&f);
+        };
+        field(v);
+        field(n);
+        b.extend_from_slice(&addr.to_le_bytes());
+        b
+    };
+    let mut all = ver("B1.0.2", "STM32G4-FDCAN-BOOT", 0x0800_0000);
+    all.extend(ver("V1.3.0", "STM32G4-FDCAN-FW", 0x0800_8000));
+    all.extend(ver("", "", 0));
+    baram_can_proto::boot::VersionResp::decode(&all).ok()
+}

@@ -88,7 +88,8 @@ pub const LIGHT: Palette = Palette {
     fg: c(58, 58, 58),
     dim: c(104, 104, 100),
     head: c(28, 28, 28),
-    head_bg: c(224, 224, 220),
+    // 무채색 회색 띠는 밝은 바탕에서 '흐려진(비활성) 곳' 처럼 보여서, 선택색 계열의 옅은 청회색.
+    head_bg: c(218, 227, 238),
     line: c(212, 212, 207),
     border: c(170, 170, 165),
     border_hover: c(100, 100, 96),
@@ -434,7 +435,12 @@ pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &s
         .frame(egui::Frame::NONE)
         .backdrop_color(backdrop)
         .show(ctx, |ui| {
-            let frame = egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin::symmetric(24, 22));
+            let frame = egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin {
+                left: 28,
+                right: 28,
+                top: 34,
+                bottom: 24,
+            });
             let r = frame.show(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let font = TextStyle::Body.resolve(ui.style());
@@ -452,22 +458,27 @@ pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &s
                     }
                 });
             });
-            let rect = r.response.rect;
+            // 테두리는 창 가장자리에서 조금 들여 긋는다. 위쪽은 제목 글자 높이의 반만큼 들여서,
+            // 테두리에 박힌 제목(─┤ 제목 ├─)의 위 절반도 창 바탕 위에 오게 한다
+            // (창 밖으로 튀어나오면 뒤 화면 글자와 겹치거나 탭처럼 보인다).
             let painter = ui.painter();
             let line = Stroke::new(1.0, p.border_hover);
-            painter.rect_stroke(rect, CornerRadius::ZERO, line, egui::StrokeKind::Inside);
-            // 위 테두리에 박힌 제목: 바탕으로 선을 지우고 양쪽에 짧은 세로선 (┤ 제목 ├).
             let font = TextStyle::Body.resolve(ui.style());
             let galley = painter.layout_no_wrap(title.to_string(), font, p.head);
-            let (pad, x0, y) = (8.0, rect.left() + 16.0, rect.top() + 0.5);
-            let (w, h) = (galley.size().x + pad * 2.0, galley.size().y);
+            let h = galley.size().y;
+            let outer = r.response.rect;
+            let rect =
+                egui::Rect::from_min_max(outer.min + egui::vec2(6.0, h / 2.0 + 4.0), outer.max - egui::vec2(6.0, 6.0));
+            painter.rect_stroke(rect, CornerRadius::ZERO, line, egui::StrokeKind::Inside);
+            let (pad, x0, y) = (8.0, rect.left() + 14.0, rect.top() + 0.5);
+            let w = galley.size().x + pad * 2.0;
             painter.rect_filled(
                 egui::Rect::from_min_size(egui::pos2(x0, y - h / 2.0), egui::vec2(w, h)),
                 CornerRadius::ZERO,
                 p.panel_bg,
             );
             for x in [x0, x0 + w] {
-                painter.line_segment([egui::pos2(x, y - h / 2.0 + 2.0), egui::pos2(x, y + h / 2.0 - 2.0)], line);
+                painter.line_segment([egui::pos2(x, y - h / 2.0 + 3.0), egui::pos2(x, y + h / 2.0 - 3.0)], line);
             }
             painter.galley(egui::pos2(x0 + pad, y - h / 2.0), galley, p.head);
         });

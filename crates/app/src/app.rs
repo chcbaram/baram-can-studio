@@ -179,12 +179,66 @@ impl App {
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
         if demo > 0 {
-            self.names.insert(1, "CAN1".into());
-            self.names.insert(2, "CAN2".into());
+            self.demo_channels();
             let mut r = self.rec.lock();
             for (t, ch, dir, f) in dev::demo_frames_n(demo) {
                 r.record(t, ch, dir, f);
             }
+        }
+    }
+
+    /// 캡처용: 장치 두 대가 연결되어 열려 있는 모습 (작업 스레드 없이 겉모습만). 송신 목록 · 로그도 채운다.
+    fn demo_channels(&mut self) {
+        let caps = Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true };
+        let ports = ["/dev/cu.usbmodem1101", "/dev/cu.usbmodem1201"];
+        for (i, port) in ports.into_iter().enumerate() {
+            let id = i as ChId + 1;
+            let alias = format!("CAN{id}");
+            let cfg = ChCfg {
+                port: port.into(),
+                alias: alias.clone(),
+                nominal: Bitrate::K500 as u8,
+                data: Bitrate::M2 as u8,
+                ..Default::default()
+            };
+            let target =
+                Target { kind: backend::Kind::Fdcan, name: port.into(), desc: "0483:5740 stm32g4-fdcan".into() };
+            let (jobs, _) = std::sync::mpsc::channel();
+            self.names.insert(id, alias);
+            self.channels.push(Channel {
+                id,
+                cfg,
+                target,
+                jobs,
+                state: ChState::Online,
+                caps,
+                version: dev::demo_version().map(Box::new),
+                can_open: true,
+            });
+        }
+        self.sel_ch = Some(1);
+        let line = |ch: &str, id: &str, data: &str, sel: bool| TxLine {
+            selected: sel,
+            ch: ch.into(),
+            id_hex: id.into(),
+            data_hex: data.into(),
+            ..Default::default()
+        };
+        self.s.tx_lines = vec![
+            line("CAN1", "7DF", "02 01 0D 00 00 00 00 00", true),
+            line("CAN1", "123", "11 22 33 44 00 00 00 00", false),
+            line("CAN2", "18DAF110", "02 10 03 00 00 00 00 00", false),
+        ];
+        self.s.tx_lines[2].ext = true;
+        for (lvl, m) in [
+            (Lvl::Step, "CAN1: connecting /dev/cu.usbmodem1101"),
+            (Lvl::Ok, "CAN1: connected /dev/cu.usbmodem1101 (stm32g4-fdcan)"),
+            (Lvl::Ok, "CAN1: CAN open: OK"),
+            (Lvl::Step, "CAN2: connecting /dev/cu.usbmodem1201"),
+            (Lvl::Ok, "CAN2: connected /dev/cu.usbmodem1201 (stm32g4-fdcan)"),
+            (Lvl::Ok, "CAN2: CAN open: OK"),
+        ] {
+            self.logln(lvl, m);
         }
     }
 
