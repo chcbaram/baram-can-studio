@@ -1,0 +1,34 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: ECU TESTER
+
+BO_ 256 ENGINE: 8 ECU
+ SG_ counter : 0|8@1+ (1,0) [0|255] "" TESTER
+ SG_ rpm : 23|16@0+ (1,0) [0|65535] "rpm" TESTER
+ SG_ check : 56|8@1+ (1,0) [0|255] "" TESTER
+
+BO_ 291 BODY: 4 ECU
+ SG_ door : 0|8@1+ (1,0) [0|255] "" TESTER
+ SG_ seq : 16|8@1+ (1,0) [0|255] "" TESTER
+
+BO_ 528 MOTOR: 8 ECU
+ SG_ speed : 0|16@1- (0.1,0) [-3276.8|3276.7] "rpm" TESTER
+ SG_ position : 16|32@1- (0.01,0) [-21474836.48|21474836.47] "deg" TESTER
+ SG_ current : 48|8@1- (0.1,0) [-12.8|12.7] "A" TESTER
+ SG_ state : 56|2@1+ (1,0) [0|3] "" TESTER
+ SG_ temp : 58|6@1+ (1,20) [20|83] "degC" TESTER
+
+BO_ 2024 OBD_RESP: 8 ECU
+ SG_ length : 7|8@0+ (1,0) [0|255] "" TESTER
+ SG_ service : 15|8@0+ (1,0) [0|255] "" TESTER
+ SG_ pid M : 23|8@0+ (1,0) [0|255] "" TESTER
+ SG_ coolant m5 : 31|8@0+ (1,-40) [-40|215] "degC" TESTER
+ SG_ engine_rpm m12 : 31|16@0+ (0.25,0) [0|16383.75] "rpm" TESTER
+ SG_ vehicle_speed m13 : 31|8@0+ (1,0) [0|255] "km/h" TESTER
+
+CM_ BO_ 528 "Virtual motor controller (baram-can-studio virtual device)";
+VAL_ 528 state 0 "STOP" 1 "RUN" 2 "FAULT" ;

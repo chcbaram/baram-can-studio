@@ -30,6 +30,8 @@ use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
 
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+mod signals;
+
 use crate::dev;
 use crate::i18n::{self, Tr};
 use crate::recorder::Shared;
@@ -120,6 +122,10 @@ pub struct App {
     /// `hidden` 을 바꿀 때마다 올린다 (필터 캐시를 새로 만들 때를 알려고).
     hidden_gen: u64,
     show_ids: bool,
+    /// 신호 편집기 상태.
+    editor: signals::Editor,
+    /// By ID 에서 펼친 줄 (신호 값을 보임).
+    expanded: BTreeSet<Key>,
     t0: Instant,
     /// 송신 목록 줄마다의 실행 상태 (`s.tx_lines` 와 같은 순서 · 같은 길이). 저장하지 않는다.
     tx_rt: Vec<TxRt>,
@@ -150,6 +156,8 @@ impl App {
             hidden: BTreeSet::new(),
             hidden_gen: 0,
             show_ids: false,
+            editor: signals::Editor::default(),
+            expanded: BTreeSet::new(),
             s,
             bus,
             events,
@@ -185,6 +193,12 @@ impl App {
             self.s.lang = l.clone();
         }
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
+        self.editor.open = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("editor"));
+        if shot.signals {
+            self.s.show_signals = true;
+            self.merge_dbc(signals::EXAMPLE_DBC, "example");
+        }
+        let Some(shot) = &self.shot else { return };
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
         if let Some(p) = shot.open.clone() {
@@ -855,6 +869,28 @@ impl App {
                     self.rec.lock().msgs.set_capacity(self.s.trace_rows);
                 }
             });
+            theme::menu_top(ui, t.m_signals, true, force("Signals"), |ui, m| {
+                if ui.button(m.item(t.load_dbc)).clicked() {
+                    self.load_dbc();
+                }
+                if ui.button(m.item(t.load_example)).clicked() {
+                    self.merge_dbc(signals::EXAMPLE_DBC, "example");
+                }
+                let has = !self.s.signals.is_empty();
+                if ui.add_enabled(has, egui::Button::new(m.item(t.save_dbc))).clicked() {
+                    self.save_dbc();
+                }
+                if ui.add_enabled(has, egui::Button::new(m.item(t.clear_signals))).clicked() {
+                    self.s.signals = Default::default();
+                }
+                theme::menu_sep(ui);
+                m.check(ui, &mut self.editor.open, t.signal_editor);
+                m.check(ui, &mut self.s.show_signals, t.signal_panel);
+                theme::menu_sep(ui);
+                if ui.add_enabled(has, egui::Button::new(m.item(t.save_values))).clicked() {
+                    self.save_signal_values();
+                }
+            });
             theme::menu_top(ui, t.m_view, true, force("View"), |ui, m| {
                 for p in theme::ALL {
                     m.radio(ui, &mut self.s.theme, p.name.to_string(), t.theme_label(p.name));
@@ -1147,7 +1183,13 @@ impl App {
         let hw = self.s.show_hw_ts;
         let names = &self.names;
 
-        let mut heads = vec![t.h_time, "Δt ms", t.h_ch, t.h_dir, "ID", t.h_type, t.h_len];
+        let db = &self.s.signals;
+        let has_db = !db.is_empty();
+        let mut heads = vec![t.h_time, "Δt ms", t.h_ch, t.h_dir, "ID"];
+        if has_db {
+            heads.push(t.h_msg_name);
+        }
+        heads.extend([t.h_type, t.h_len]);
         // 줄 오른쪽 클릭 → 송신 목록에 추가. 표를 다 그린 뒤(잠금을 푼 뒤) 더한다.
         let mut add: Option<(String, Frame)> = None;
         let mut tb = TableBuilder::new(ui)
@@ -1161,9 +1203,11 @@ impl App {
             .column(Column::exact(70.0))
             .column(Column::exact(60.0))
             .column(Column::exact(36.0))
-            .column(Column::exact(80.0))
-            .column(Column::exact(100.0))
-            .column(Column::exact(36.0));
+            .column(Column::exact(80.0));
+        if has_db {
+            tb = tb.column(Column::exact(110.0));
+        }
+        tb = tb.column(Column::exact(100.0)).column(Column::exact(36.0));
         if hw {
             heads.push("HW ts");
             tb = tb.column(Column::exact(60.0));
@@ -1192,14 +1236,18 @@ impl App {
                     names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
                     if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
                     fmt::id(&e.frame),
-                    fmt::kind(&e.frame).into(),
-                    e.frame.len.to_string(),
                 ];
+                let msg = db.for_frame(&e.frame);
+                if has_db {
+                    cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
+                }
+                cells.extend([fmt::kind(&e.frame).into(), e.frame.len.to_string()]);
                 if hw {
                     cells.push(e.frame.timestamp.to_string());
                 }
                 cells.push(fmt::data_hex(&e.frame));
                 let ch = cells[2].clone();
+                let frame = e.frame;
                 for (i, c) in cells.into_iter().enumerate() {
                     row.col(|ui| {
                         if i == 0 {
@@ -1208,9 +1256,19 @@ impl App {
                         ui.label(RichText::new(c).color(col));
                     });
                 }
-                row.response().context_menu(|ui| {
+                let resp = row.response();
+                // 신호 정의가 있으면 마우스를 올렸을 때 해석한 값
+                if let Some(m) = msg {
+                    resp.clone().on_hover_ui(|ui| {
+                        ui.label(theme::text(ui, &m.name, Tone::Head));
+                        for v in m.decode(frame.payload()) {
+                            ui.label(RichText::new(signals::value_text(&v)).monospace());
+                        }
+                    });
+                }
+                resp.context_menu(|ui| {
                     if ui.button(t.add_to_tx).clicked() {
-                        add = Some((ch, e.frame));
+                        add = Some((ch, frame));
                         ui.close();
                     }
                 });
@@ -1227,11 +1285,27 @@ impl App {
         let t = self.t();
         let rec = self.rec.clone();
         let r = rec.lock();
-        let rows: Vec<(&Key, &IdStat)> =
-            r.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, finder, &s.frame)).collect();
+        let db = &self.s.signals;
+        let has_db = !db.is_empty();
+        // 줄 목록: 메시지 줄, 그리고 펼친 메시지 아래에 신호 줄 (신호 값 글자)
+        // 신호 줄은 (신호 이름, 값). 이름은 Name 칸, 값은 데이터 칸 (좁은 화면에서도 값이 보이게)
+        let mut lines: Vec<ByIdLine> = Vec::new();
+        // 개발용 캡처(_SIGNALS)는 모두 펼친다
+        let expand_all = self.shot.as_ref().is_some_and(|s| s.signals);
+        for (k, st) in r.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, finder, &s.frame)) {
+            lines.push((k, st, None));
+            if expand_all || self.expanded.contains(k) {
+                if let Some(m) = db.for_frame(&st.frame) {
+                    for v in m.decode(st.frame.payload()) {
+                        lines.push((k, st, Some((v.signal.name.clone(), signals::value_only(&v)))));
+                    }
+                }
+            }
+        }
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
         let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
+        let sig_col = theme::tone(ui, Tone::Ok);
         let hot = theme::tone(ui, Tone::Warn);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let now = self.rec.now_us();
@@ -1240,75 +1314,124 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 
         let mut add: Option<(String, Frame)> = None;
-        TableBuilder::new(ui)
+        let mut define: Option<Frame> = None;
+        let mut toggle: Option<Key> = None;
+        let mut heads = vec!["ID"];
+        let mut tb = TableBuilder::new(ui)
             .id_salt("by_id")
             .striped(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(90.0))
+            .column(Column::exact(100.0));
+        if has_db {
+            heads.push(t.h_msg_name);
+            tb = tb.column(Column::exact(110.0));
+        }
+        heads.extend([t.h_ch, t.h_dir, t.h_type, t.h_len, t.h_count, t.h_cycle, t.h_data]);
+        tb = tb
             .column(Column::exact(60.0))
             .column(Column::exact(36.0))
             .column(Column::exact(100.0))
             .column(Column::exact(36.0))
             .column(Column::exact(70.0))
             .column(Column::exact(80.0))
-            .column(Column::remainder())
-            .header(row_h, |mut h| {
-                for (i, t) in
-                    ["ID", t.h_ch, t.h_dir, t.h_type, t.h_len, t.h_count, t.h_cycle, t.h_data].into_iter().enumerate()
-                {
-                    h.col(|ui| {
+            .column(Column::remainder());
+        tb.header(row_h, |mut h| {
+            for (i, t) in heads.iter().enumerate() {
+                h.col(|ui| {
+                    if i == 0 {
+                        ui.add_space(theme::TEXT_INSET);
+                    }
+                    theme::head(ui, t);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(row_h, lines.len(), |mut row| {
+                let (k, st, sig) = &lines[row.index()];
+                let f = &st.frame;
+                // 신호 줄: 데이터 칸에 "이름 = 값 단위", 나머지 칸은 비움
+                if let Some((name, value)) = sig {
+                    // ID 칸 비움, Name 칸에 신호 이름, … 데이터 칸에 값
+                    row.col(|_| {});
+                    row.col(|ui| {
+                        ui.add_space(theme::TEXT_INSET);
+                        ui.label(RichText::new(name).color(sig_col));
+                    });
+                    for _ in 0..heads.len() - 3 {
+                        row.col(|_| {});
+                    }
+                    row.col(|ui| {
+                        ui.label(RichText::new(value).color(sig_col));
+                    });
+                    return;
+                }
+                let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
+                let msg = db.for_frame(f);
+                let mark = match (msg, expand_all || self.expanded.contains(k)) {
+                    (None, _) => "  ",
+                    (Some(_), false) => "▸ ",
+                    (Some(_), true) => "▾ ",
+                };
+                let mut cells = vec![format!("{mark}{}", fmt::id(f))];
+                if has_db {
+                    cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
+                }
+                cells.extend([
+                    names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)),
+                    if k.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                    fmt::kind(f).into(),
+                    f.len.to_string(),
+                    st.count.to_string(),
+                    st.cycle_us.map(fmt::dt_ms).unwrap_or_default(),
+                ]);
+                for (i, c) in cells.into_iter().enumerate() {
+                    row.col(|ui| {
                         if i == 0 {
                             ui.add_space(theme::TEXT_INSET);
                         }
-                        theme::head(ui, t);
+                        ui.label(RichText::new(c).color(col));
                     });
                 }
-            })
-            .body(|body| {
-                body.rows(row_h, rows.len(), |mut row| {
-                    let (k, st) = rows[row.index()];
-                    let col = if k.dir == Dir::Tx { tx_col } else { rx_col };
-                    let f = &st.frame;
-                    let cells = [
-                        fmt::id(f),
-                        names.get(&k.ch).cloned().unwrap_or_else(|| format!("#{}", k.ch)),
-                        if k.dir == Dir::Tx { "TX".into() } else { "RX".into() },
-                        fmt::kind(f).into(),
-                        f.len.to_string(),
-                        st.count.to_string(),
-                        st.cycle_us.map(fmt::dt_ms).unwrap_or_default(),
-                    ];
-                    for (i, c) in cells.into_iter().enumerate() {
-                        row.col(|ui| {
-                            if i == 0 {
-                                ui.add_space(theme::TEXT_INSET);
-                            }
-                            ui.label(RichText::new(c).color(col));
-                        });
+                row.col(|ui| {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (i, b) in f.payload().iter().enumerate() {
+                        let t = st.changed_us[i];
+                        let c = if t != 0 && now.saturating_sub(t) < CHANGED_HOLD_US { hot } else { col };
+                        let tf = egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+                        job.append(&format!("{b:02X}"), if i == 0 { 0.0 } else { 8.0 }, tf);
                     }
-                    row.col(|ui| {
-                        let mut job = egui::text::LayoutJob::default();
-                        for (i, b) in f.payload().iter().enumerate() {
-                            let t = st.changed_us[i];
-                            let c = if t != 0 && now.saturating_sub(t) < CHANGED_HOLD_US { hot } else { col };
-                            let tf = egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
-                            job.append(&format!("{b:02X}"), if i == 0 { 0.0 } else { 8.0 }, tf);
-                        }
-                        ui.label(job);
-                    });
-                    row.response().context_menu(|ui| {
-                        if ui.button(t.add_to_tx).clicked() {
-                            add = Some((names.get(&k.ch).cloned().unwrap_or_default(), st.frame));
-                            ui.close();
-                        }
-                    });
+                    ui.label(job);
+                });
+                let resp = row.response();
+                // 신호 정의가 있는 메시지는 줄을 누르면 펼치고 접는다
+                if msg.is_some() && resp.clicked() {
+                    toggle = Some(**k);
+                }
+                resp.context_menu(|ui| {
+                    if ui.button(t.add_to_tx).clicked() {
+                        add = Some((names.get(&k.ch).cloned().unwrap_or_default(), st.frame));
+                        ui.close();
+                    }
+                    if ui.button(t.define_signals).clicked() {
+                        define = Some(st.frame);
+                        ui.close();
+                    }
                 });
             });
-        drop(rows);
+        });
+        drop(lines);
         drop(r);
+        if let Some(k) = toggle {
+            if !self.expanded.remove(&k) {
+                self.expanded.insert(k);
+            }
+        }
         if let Some((ch, f)) = add {
             self.add_tx_from(ch, f);
+        }
+        if let Some(f) = define {
+            self.edit_message_for(&f);
         }
     }
 
@@ -1521,6 +1644,9 @@ fn rate_combo(ui: &mut egui::Ui, id: &str, v: &mut u8, nominal: bool) {
     });
 }
 
+/// By ID 표의 한 줄: 메시지 줄이면 신호 칸이 None, 신호 줄이면 (신호 이름, 값).
+type ByIdLine<'a> = (&'a Key, &'a IdStat, Option<(String, String)>);
+
 /// 송신 목록 줄 하나의 실행 상태 (저장하지 않음).
 struct TxRt {
     /// 작업 스레드가 주기 송신을 가려낼 때 쓰는 번호.
@@ -1670,6 +1796,14 @@ impl eframe::App for App {
             .min_size(120.0)
             .max_size((h * 0.35).max(120.0))
             .show(ui, |ui| self.tx_list(ui));
+        if self.s.show_signals {
+            egui::Panel::right("signals")
+                .frame(frame)
+                .resizable(true)
+                .default_size(300.0)
+                .min_size(200.0)
+                .show(ui, |ui| self.signal_panel(ui));
+        }
         if self.show_ids {
             egui::Panel::right("ids")
                 .frame(frame)
@@ -1681,6 +1815,7 @@ impl eframe::App for App {
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
+        self.signal_editor(&ui.ctx().clone());
     }
 
     /// 끝날 때 디스크 기록을 닫는다 (ASC 끝 줄, 버퍼 내리기).

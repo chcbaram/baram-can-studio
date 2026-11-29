@@ -144,10 +144,57 @@ fn ecu_frames(ms: u64) -> Vec<Frame> {
         let fd = Frame::new(0x2A0, IdType::Std, FrameFormat::FdBrs, &[(ms / 100) as u8; 12]).unwrap();
         v.push(fd);
     }
+    if ms % 20 == 9 {
+        v.push(motor(ms));
+    }
     if ms % 1000 == 7 {
         v.push(std(0x700, &[0x05])); // 살아 있음 (heartbeat)
     }
     v
+}
+
+/// 모터 (0x210, 20 ms): 속도가 -1500 ~ 1500 rpm 사이를 4 초 주기로 오르내리고, 위치는 속도를 적분한 값.
+/// `examples/virtual-ecu.dbc` 의 MOTOR 와 같은 배치:
+/// speed i16 LE ×0.1 rpm (바이트 0-1), position i32 LE ×0.01 deg (2-5), current i8 ×0.1 A (6), state/temp (7).
+fn motor(ms: u64) -> Frame {
+    // 삼각파: 0 → 1500 → 0 → -1500 → 0 (4 초)
+    let ph = (ms % 4000) as i64;
+    let rpm_x10: i64 = match ph {
+        0..=999 => ph * 15,
+        1000..=1999 => (2000 - ph) * 15,
+        2000..=2999 => -(ph - 2000) * 15,
+        _ => -(4000 - ph) * 15,
+    };
+    // 위치(0.01 deg) = ∫ rpm dt: rpm × 360 deg/rev ÷ 60 s × t
+    let cycles = (ms / 4000) as i64;
+    let pos = position_x100(ph) + cycles * position_x100(4000);
+    let current_x10 = (rpm_x10 / 150).clamp(-127, 127) as i8;
+    // 바이트 7: 상태 (비트 0-1: 0 STOP, 1 RUN, 2 FAULT) + 온도 (비트 2-7, 20 + n degC)
+    let state: u8 = if rpm_x10 == 0 { 0 } else { 1 };
+    let temp = (20 + (ms / 1000) % 40) as u8;
+    let mut d = [0u8; 8];
+    d[0..2].copy_from_slice(&(rpm_x10 as i16).to_le_bytes());
+    d[2..6].copy_from_slice(&(pos as i32).to_le_bytes());
+    d[6] = current_x10 as u8;
+    d[7] = state | ((temp - 20) << 2);
+    Frame::new(0x210, IdType::Std, FrameFormat::Classic, &d).unwrap()
+}
+
+/// 4 초 주기 안에서 `ph` ms 까지 돈 각도 (0.01 deg 단위). 삼각파 속도의 적분.
+fn position_x100(ph: i64) -> i64 {
+    // rpm(t) 를 1 ms 씩 더한다 (짧아서 그대로 계산)
+    let mut acc = 0i64;
+    for t in 0..ph {
+        let r = match t {
+            0..=999 => t * 15,
+            1000..=1999 => (2000 - t) * 15,
+            2000..=2999 => -(t - 2000) * 15,
+            _ => -(4000 - t) * 15,
+        };
+        // 1 rpm = 6 deg/s. 0.1 rpm × 6 deg/s × 1 ms = 0.0006 deg = 0.06 (0.01 deg 단위) → ×6 하고 끝에 /100
+        acc += r * 6;
+    }
+    acc / 100
 }
 
 /// OBD-II 요청(7DF 02 01 PID)에 대한 응답(7E8 03 41 PID 값...). 아니면 None.
@@ -397,5 +444,28 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         let r = rec.lock();
         assert!(!r.msgs.iter().any(|e| e.frame.id == 0x777), "monitor mode must not send");
+    }
+
+    /// 가상 ECU 프레임을 예제 DBC(`examples/virtual-ecu.dbc`)로 해석하면 그럴듯한 값이 나온다.
+    #[test]
+    fn example_dbc_matches_virtual_ecu() {
+        let (db, bad) = baram_can_core::dbc::parse(include_str!("../../../../examples/virtual-ecu.dbc"));
+        assert!(bad.is_empty(), "{bad:?}");
+        // 1 초 지점: 속도 최대 1500 rpm
+        let f = motor(1000);
+        let v = db.for_frame(&f).unwrap().decode(f.payload());
+        let get = |n: &str| v.iter().find(|x| x.signal.name == n).unwrap().phys;
+        assert!((get("speed") - 1500.0).abs() < 0.01);
+        assert!(get("position") > 0.0);
+        assert_eq!(v.iter().find(|x| x.signal.name == "state").unwrap().label(), Some("RUN"));
+        // OBD 응답: 회전수 1726 rpm (0x1AF8 / 4)
+        let req = Frame::new(0x7DF, IdType::Std, FrameFormat::Classic, &[2, 1, 0x0C, 0, 0, 0, 0, 0]).unwrap();
+        let r = obd_reply(&req).unwrap();
+        let v = db.for_frame(&r).unwrap().decode(r.payload());
+        assert_eq!(v.iter().find(|x| x.signal.name == "engine_rpm").unwrap().phys, 1726.0);
+        // 엔진 0x100 의 rpm (바이트 2-3 빅 엔디언)
+        let e = ecu_frames(10).into_iter().find(|f| f.id == 0x100).unwrap();
+        let rpm = db.for_frame(&e).unwrap().decode(e.payload())[1].phys;
+        assert!((800.0..=2800.0).contains(&rpm), "{rpm}");
     }
 }

@@ -458,31 +458,84 @@ pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &s
                     }
                 });
             });
-            // 테두리는 창 가장자리에서 조금 들여 긋는다. 위쪽은 제목 글자 높이의 반만큼 들여서,
-            // 테두리에 박힌 제목(─┤ 제목 ├─)의 위 절반도 창 바탕 위에 오게 한다
-            // (창 밖으로 튀어나오면 뒤 화면 글자와 겹치거나 탭처럼 보인다).
-            let painter = ui.painter();
-            let line = Stroke::new(1.0, p.border_hover);
-            let font = TextStyle::Body.resolve(ui.style());
-            let galley = painter.layout_no_wrap(title.to_string(), font, p.head);
-            let h = galley.size().y;
-            let outer = r.response.rect;
-            let rect =
-                egui::Rect::from_min_max(outer.min + egui::vec2(6.0, h / 2.0 + 4.0), outer.max - egui::vec2(6.0, 6.0));
-            painter.rect_stroke(rect, CornerRadius::ZERO, line, egui::StrokeKind::Inside);
-            let (pad, x0, y) = (8.0, rect.left() + 14.0, rect.top() + 0.5);
-            let w = galley.size().x + pad * 2.0;
-            painter.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(x0, y - h / 2.0), egui::vec2(w, h)),
-                CornerRadius::ZERO,
-                p.panel_bg,
-            );
-            for x in [x0, x0 + w] {
-                painter.line_segment([egui::pos2(x, y - h / 2.0 + 3.0), egui::pos2(x, y + h / 2.0 - 3.0)], line);
-            }
-            painter.galley(egui::pos2(x0 + pad, y - h / 2.0), galley, p.head);
+            titled_border(ui.painter(), r.response.rect, title, &p, ui.style());
         });
     if close || resp.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
         *open = false;
     }
+}
+
+/// 창 테두리와 위 테두리에 박힌 제목 (─┤ 제목 ├─). 대화상자 · 편집기 창이 같이 쓴다.
+/// 테두리는 창 가장자리에서 조금 들여 긋는다. 위쪽은 제목 글자 높이의 반만큼 들여서
+/// 제목의 위 절반도 창 바탕 위에 오게 한다 (창 밖으로 튀어나오면 뒤 화면 글자와 겹치거나 탭처럼 보인다).
+fn titled_border(painter: &egui::Painter, outer: egui::Rect, title: &str, p: &Palette, style: &Style) {
+    let line = Stroke::new(1.0, p.border_hover);
+    let font = TextStyle::Body.resolve(style);
+    let galley = painter.layout_no_wrap(title.to_string(), font, p.head);
+    let h = galley.size().y;
+    let rect = egui::Rect::from_min_max(outer.min + egui::vec2(6.0, h / 2.0 + 4.0), outer.max - egui::vec2(6.0, 6.0));
+    painter.rect_stroke(rect, CornerRadius::ZERO, line, egui::StrokeKind::Inside);
+    let (pad, x0, y) = (8.0, rect.left() + 14.0, rect.top() + 0.5);
+    let w = galley.size().x + pad * 2.0;
+    painter.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(x0, y - h / 2.0), egui::vec2(w, h)),
+        CornerRadius::ZERO,
+        p.panel_bg,
+    );
+    for x in [x0, x0 + w] {
+        painter.line_segment([egui::pos2(x, y - h / 2.0 + 3.0), egui::pos2(x, y + h / 2.0 - 3.0)], line);
+    }
+    painter.galley(egui::pos2(x0 + pad, y - h / 2.0), galley, p.head);
+}
+
+/// 움직이고 크기를 바꿀 수 있는 창 (모달 아님). 모양은 대화상자와 같다. Esc 로 닫힌다.
+pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
+    if !*open {
+        return;
+    }
+    let p = ctx.data(|d| d.get_temp::<Palette>(pal_id())).unwrap_or(DARK);
+    let frame =
+        egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin { left: 22, right: 22, top: 32, bottom: 18 });
+    let r = egui::Window::new(title)
+        .id(egui::Id::unique(("window", title)))
+        .title_bar(false)
+        .frame(frame)
+        .resizable(true)
+        .default_size(size)
+        // 메뉴 막대 · 장치 줄을 가리지 않게 그 아래에서 연다
+        .default_pos([60.0, 100.0])
+        .show(ctx, |ui| add(ui));
+    if let Some(r) = r {
+        let painter = ctx.layer_painter(r.response.layer_id);
+        titled_border(&painter, r.response.rect, title, &p, &ctx.global_style());
+        if r.response.contains_pointer() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *open = false;
+        }
+    }
+}
+
+/// 여러 값을 구분하는 색 (그래프 선 · 비트 배치도). baram-term retro-ui 의 시리즈 색을 조금 누그러뜨린 것.
+pub fn series(ui: &egui::Ui, i: usize) -> Color32 {
+    const DARK_S: [Color32; 8] = [
+        c(80, 200, 140),
+        c(100, 180, 230),
+        c(220, 190, 100),
+        c(220, 130, 210),
+        c(240, 130, 110),
+        c(170, 170, 240),
+        c(120, 215, 215),
+        c(200, 200, 200),
+    ];
+    const LIGHT_S: [Color32; 8] = [
+        c(0, 125, 70),
+        c(0, 100, 160),
+        c(150, 100, 0),
+        c(150, 40, 140),
+        c(190, 50, 30),
+        c(80, 80, 180),
+        c(0, 120, 120),
+        c(90, 90, 90),
+    ];
+    let s = if pal(ui).dark { DARK_S } else { LIGHT_S };
+    s[i % s.len()]
 }

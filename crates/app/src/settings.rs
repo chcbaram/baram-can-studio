@@ -1,6 +1,7 @@
 //! 저장하는 설정. eframe persistence 로 앱 종료 시 저장된다.
 //! 원본은 config.ini 와 송신 목록 파일을 따로 썼다.
 
+use baram_can_core::signal::Db;
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::can::{Bitrate, Filter, FilterType, FrameFormat, IdType, Mode, OpenOpt};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,10 @@ pub struct Settings {
     pub show_hw_ts: bool,
     pub show_log: bool,
     pub tx_lines: Vec<TxLine>,
+    /// 신호 정의 (DBC 에서 불러온 것 + 편집기로 고친 것).
+    pub signals: Db,
+    /// 신호 창 보이기.
+    pub show_signals: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +53,8 @@ impl Default for Settings {
             show_hw_ts: false,
             show_log: true,
             tx_lines: vec![TxLine::default()],
+            signals: Db::default(),
+            show_signals: false,
         }
     }
 }
