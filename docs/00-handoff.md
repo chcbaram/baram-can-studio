@@ -21,7 +21,7 @@
 | `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
 | `core`: 메시지 기록(링 버퍼, 줄마다 채널 번호), 표시 포맷, 송신 목록 한 줄(보낼 채널 이름) → 프레임 | 완료 | 단위 테스트 4개 |
 | 여러 장치 동시 연결 (U1): 채널마다 작업 스레드, 채널 목록 · 이름 · 채널별 설정, Trace 의 Ch 열, 송신 줄마다 채널 | 동작 (2026-11-29) | `cargo test -p baram-can-studio -- --ignored`: 가짜 장치 둘로 동시 연결 → LOOPBACK → 각 채널 에코가 제 채널 번호로 오는지. 화면은 실행만 확인 |
-| 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 Dark/Light · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (`docs/images/screenshot-mono.png`) |
+| 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 Dark/Light · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (화면: `docs/images/screenshot.png`, 캡처 모드 `BARAM_CAN_SCREENSHOT_DEMO=1` 로 찍음) |
 | 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
 | RS485 | 빼기로 함 (2026-11-29) | CAN 전용 분석기로 간다. 보드가 보내는 UART 패킷은 버린다 |
 | 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |

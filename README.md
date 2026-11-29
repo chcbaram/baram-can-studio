@@ -1,40 +1,63 @@
 # baram-can-studio
 
-[stm32g4-fdcan](https://github.com/chcbaram/stm32g4-fdcan) 보드를 위한 레트로 GUI. CAN-FD 버스 분석기: 송수신, 필터, (예정) 여러 장치 동시 연결 · 펌웨어 업데이트.
-원본 Python GUI(fdcan-gui)를 Rust + egui 단일 실행 파일로 다시 만든다. slcan · SocketCAN 장치도 붙일 예정이다.
+CAN · CAN-FD 버스 분석기. [stm32g4-fdcan](https://github.com/chcbaram/stm32g4-fdcan) 보드를 USB 로 붙여
+버스의 프레임을 보고 보낸다. 장치 여러 대를 동시에 붙여 한 화면에서 볼 수 있다.
+Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로 화면(Dark · Light)을 쓴다.
 
-![screenshot](docs/images/screenshot-mono.png)
+![baram-can-studio](docs/images/screenshot.png)
 
 | | |
 |---|---|
-| 상태 | **뼈대** — 연결 · CAN 열기 · 송수신 · 필터 동작 (가짜 장치로 확인, 실제 보드 확인 전) |
-| 언어 | Rust (stable), egui 0.37 |
-| 장치 | stm32g4-fdcan (USB CDC) · slcan / SocketCAN 은 예정 |
-| OS | macOS · Windows · Linux |
+| 상태 | **개발 중** — 보드 흉내(가짜 장치)로 확인. 실제 보드 확인 전 |
+| OS | macOS · Windows · Linux (같은 화면) |
+| 장치 | stm32g4-fdcan (USB CDC). slcan · SocketCAN 은 예정 |
+| 화면 언어 | English · 한국어 |
+
+## 할 수 있는 것
+
+- **여러 장치 동시 연결**: 장치마다 채널(CAN1, CAN2 …). 송수신 기록은 한 표에서 시간 순으로, 줄마다 채널 표시
+- **채널 설정**: 모드(NORMAL · MONITOR · LOOPBACK), 비트레이트, CAN-FD · BRS, 하드웨어 필터
+- **수신 표 (Trace)**
+  - **By time**: 시간 순. 같은 ID 의 직전 프레임과의 간격(Δt)
+  - **By ID**: ID 마다 한 줄. 개수 · 주기, 최근에 바뀐 바이트 강조
+  - 일시정지(Space), 찾기(ID · 데이터), ID 목록에서 숨기기
+  - 기록 100 만 줄까지 (설정에서 바꿈). 많이 쌓여도 화면이 느려지지 않는다
+- **송신 목록**: 줄마다 채널 · ID · FD · DLC · 데이터, 한 번 보내기(⌘/Ctrl+Enter) · 반복
+- **상태 줄**: 채널별 상태, RX · TX 개수
+
+예정: 줄별 주기 송신, 버스 부하 · 오류 상태, 기록 저장/불러오기(CSV · candump · ASC), DBC 신호 해석.
+자세한 계획은 [docs/00-handoff.md](docs/00-handoff.md).
+
+<details>
+<summary>대화상자 (About)</summary>
+
+![About](docs/images/screenshot-about.png)
+
+</details>
 
 ## 실행
 
 ```bash
-cargo run -p baram-can-studio
+cargo run --release -p baram-can-studio
 ```
 
-Linux 는 `libudev-dev` 가 필요하다. 보드 없이 시험하려면:
+Linux 는 `libudev-dev` 가 필요하다. 보드 없이 써 보려면 보드 흉내를 띄운다 (macOS · Linux):
 
 ```bash
-python3 tools/fake_fdcan.py                          # 찍힌 pty 경로를 아래에 넣는다
-BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio   # 여러 개면 쉼표로
+python3 tools/fake_fdcan.py                                    # 찍힌 pty 경로를 아래에
+BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio      # 여러 개면 쉼표로
 ```
 
 ## 구성
 
 ```
 crates/proto   baram-can-proto   보드 패킷 프로토콜 (no_std, 할당 없음)
-crates/core    baram-can-core    메시지 기록 · 포맷 · 송신 목록 (no_std + alloc)
+crates/core    baram-can-core    기록 · ID 별 통계 · 포맷 · 송신 목록 (no_std + alloc)
 crates/app     baram-can-studio  egui 앱, 장치 백엔드
-tools/         fake_fdcan.py     보드 흉내
+tools/         fake_fdcan.py     보드 흉내 (고부하 시험 모드 포함)
 docs/          개발 문서 — docs/00-handoff.md 부터
 ```
 
 ## 라이선스
 
-MIT
+MIT. 글꼴 BaramCanMono 는 D2Coding(SIL OFL 1.1)에서 만든 것 — [crates/app/assets/fonts](crates/app/assets/fonts).

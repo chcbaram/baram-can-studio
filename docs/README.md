@@ -10,4 +10,4 @@
 | [45-reference-tools](45-reference-tools.md) | 다른 CAN 분석 도구 조사 (상용 · 오픈소스 16 개)와 가져올 것 |
 | [50-firmware](50-firmware.md) | 펌웨어 요구 사항: 분석기로 쓰려면 보드가 해 줘야 할 것 (계속 고쳐 씀) |
 
-![baram-can-studio](images/screenshot-mono.png)
+![baram-can-studio](images/screenshot.png)
