@@ -2087,7 +2087,14 @@ fn tx_row(
                 egui::Stroke::new(1.5, theme::tone(ui, Tone::Warn)),
                 egui::StrokeKind::Outside,
             );
+            // 누르면 입력칸으로: 누른 자리의 글자에 커서를 둔다 (안 두면 egui 기본 자리로 가서 엉뚱한 곳이 된다)
             if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let cc = galley.cursor_from_pos(pos - top);
+                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cc)));
+                    state.store(ui.ctx(), te_id);
+                }
                 ui.memory_mut(|m| m.request_focus(te_id));
             }
             return;
