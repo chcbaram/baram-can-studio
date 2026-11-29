@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/proto", "crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Hancheol Cho"]
+repository = "https://github.com/chcbaram/baram-can-studio"
+rust-version = "1.85"
+
+[workspace.dependencies]
+baram-can-proto = { path = "crates/proto" }
+baram-can-core = { path = "crates/core" }
+
+[profile.release]
+lto = "thin"
+opt-level = 3

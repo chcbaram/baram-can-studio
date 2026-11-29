@@ -1,0 +1,131 @@
+# 00. 인수인계 — 여기서부터 이어서 작업한다
+
+> 작성: 2026-11-29. Claude(채팅)에서 저장소 뼈대를 만들고, 이후 작업은 VS Code(Claude Code)에서 이어 간다.
+> 이 문서를 먼저 읽고, 「4. 다음 작업」의 맨 위 항목부터 진행한다. 끝낸 항목은 이 문서에서 체크하고 날짜를 적는다.
+
+## 1. 무엇을 만드나
+
+`stm32g4-fdcan/software/fdcan-gui`(Python · PySide6 · pandas, 약 3,100줄)를 **Rust + egui 단일 실행 파일**로 다시 만든다.
+
+- 겉모습은 baram-term(retro-ui)과 같은 레트로 테마. 색 값은 `retro-ui/src/retroui/theme.py` 를 그대로 옮겼다.
+- 첫 대상은 stm32g4-fdcan 보드. 뒤에 **slcan · SocketCAN** 장치도 같은 화면으로 다룬다.
+- `proto` · `core` 크레이트는 `no_std` 로 유지해서, 나중에 MCU + LCD 화면을 만들 때 그대로 가져간다.
+- 이름: 저장소·실행 파일 `baram-can-studio`, 라이브러리 `baram-can-proto` · `baram-can-core`.
+
+원본 위치(같은 Mac): `~/hdd/git/stm32g4-fdcan/software/fdcan-gui/`
+
+## 2. 현재 상태
+
+| 항목 | 상태 | 확인 방법 |
+|---|---|---|
+| `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · RS485 · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
+| `core`: 메시지 기록(링 버퍼), 표시 포맷, 송신 목록 한 줄 → 프레임 | 완료 | 단위 테스트 4개 |
+| 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 4종 · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (`docs/images/screenshot-mono.png`) |
+| 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
+| RS485 탭 | 안 함 | 수신은 로그에만 찍힘 |
+| 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |
+| CI (`.github/workflows/ci.yml`) | 작성만 | 아직 돌려 보지 않음 |
+
+**아직 확인하지 못한 것**
+- [ ] 실제 stm32g4-fdcan 보드로 동작 (가짜 장치로만 확인)
+- [x] macOS 빌드 · 테스트 · clippy 통과 (2026-11-29, Apple Silicon, rustc 1.100.1). 화면 실행은 S1 에서
+- [ ] Windows 에서 빌드·실행
+- [x] `thumbv7em-none-eabihf` 로 `proto` · `core` 빌드 (2026-11-29, macOS 로컬)
+
+## 3. 실행
+
+**처음 한 번:** ~~`tools/dotfiles/` 를 `.vscode` · `.github` 로 옮기기~~ — 2026-11-29 완료, 스크립트와 `tools/dotfiles/` 는 지웠다.
+
+```bash
+cargo run -p baram-can-studio            # 앱
+cargo test --workspace                    # 테스트
+cargo clippy --workspace --all-targets    # 경고 0 유지
+
+# 보드 없이 시험 (macOS · Linux)
+python3 tools/fake_fdcan.py               # 찍힌 경로를 복사. 예) /dev/ttys012
+BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio
+```
+
+VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장치 포트를 물어본 뒤 디버거로 실행한다 (CodeLLDB 확장 필요).
+
+## 4. 다음 작업 (위에서부터)
+
+### S1. 실제 보드로 확인
+- [ ] macOS 에서 `cargo run`, 보드 연결 → 목록에 `/dev/cu.usbmodem*` 가 `[stm32g4-fdcan]` 으로 나오는지
+- [ ] Connect → 왼쪽에 boot · firm 이름과 버전이 나오는지
+- [ ] Open(NORMAL, 500K/2M 등) → 다른 CAN 노드와 송수신
+- [ ] LOOPBACK 으로 송신 → 에코 수신
+- [ ] 필터 Set → Get 값이 같은지, 필터 밖 ID 가 걸러지는지
+- [ ] Repeat 1 ms 로 돌려서 수신 표가 버티는지 (원본 대비 CPU 사용량)
+- [ ] 보드를 뽑았을 때 `rx error` → Disconnected 로 돌아오는지
+- 문제가 나오면 원본 Python 과 같은 바이트가 나가는지부터 본다 (`proto` 테스트에 원본 바이트를 추가).
+
+### S2. 수신 표 보강
+- [ ] 보드 timestamp 열 추가 (`Frame.timestamp`, 원본은 쓰지 않고 PC 시각만 찍었다)
+- [ ] 일시정지, ID 로 거르기(화면 필터), 같은 ID 묶어 보기(마지막 값 + 개수 + 주기)
+- [ ] CSV 저장 (원본 `btnSaveRxTable`). 파일 대화상자는 `rfd` 크레이트
+- [ ] 송신 목록 파일 저장/불러오기 (원본 `saveSendMsg` / `loadSendMsg`)
+
+### S3. RS485 탭
+- [ ] `Caps.rs485` 일 때만 보이는 탭. Open(baud) · Close · 16진/문자 송신 · 수신 창
+- [ ] 원본: `tab/tab_rs485.py`, `lib/cmd_rs485.py`. payload 는 `proto::rs485`
+
+### S4. 펌웨어 업데이트
+원본 `lib/down_firm.py` 순서를 그대로 따른다. 작업 스레드에서 돌리고 진행 막대를 `Event` 로 보낸다.
+1. 파일을 읽어 오프셋 1024(`boot::SIZE_VER`)의 `FirmVer` 를 읽는다. magic `"VER "`, 이름에 `STM32G4-FDCAN-FW` 가 있어야 한다.
+2. `FW_BEGIN(파일 이름, 크기)`
+3. `FW_ERASE(0, 1024 + 크기)` — 타임아웃 5 s
+4. `FW_WRITE(1024 + off, 256바이트씩)`
+5. 태그를 주소 0 에: `FirmTag { fw_addr: 1024, fw_size, fw_crc: crc16(파일), tag_crc: 0 }`
+6. `FW_VERIFY` (1 s) → `FW_END` → `FW_UPDATE` (5 s)
+- [ ] 구현하고 실제 보드로 확인. 실패 시 어느 단계에서 멈췄는지 로그에 남긴다.
+
+### S5. slcan 백엔드 → `docs/30-backends.md`
+### S6. SocketCAN 백엔드 → `docs/30-backends.md`
+
+### S7. 배포
+- [ ] 아이콘, `cargo-dist` 또는 `cargo-bundle` 로 macOS `.app` · Windows `.exe` · Linux 바이너리
+- [ ] Linux 는 udev 규칙(시리얼 권한) 안내, Windows 는 드라이버가 필요 없는지 확인
+
+### S8. 나중에
+- [ ] 레트로 테마를 baram-ecat 과 공용 크레이트로 분리 (`crates/app/src/theme.rs` 한 파일에 모아 둠)
+- [ ] 한글 글꼴: retro-ui 의 D2Coding(OFL) 을 넣을지. 지금은 egui 기본 글꼴이라 화면 문구는 영문
+- [ ] MCU 화면이 필요해지면 `core` 를 embedded-graphics 화면에서 쓰기 (`docs/20-architecture.md` 3절)
+
+## 5. 원본과 대응
+
+| 원본 (Python) | 여기 (Rust) |
+|---|---|
+| `lib/cmd.py` `Cmd.send` / `CmdThread.parsingPacket` | `proto/src/packet.rs` `encode` / `Parser` |
+| `lib/cmd.py` `sendCmdRxResp` | `app/src/backend/fdcan.rs` `Fdcan::request` |
+| `lib/err_code.py` | `proto/src/err.rs` |
+| `lib/cmd_can.py` | `proto/src/can.rs` + `Fdcan` 의 `Device` 구현 |
+| `lib/cmd_rs485.py` | `proto/src/rs485.rs` (화면은 S3) |
+| `lib/cmd_boot.py`, `lib/down_firm.py` | `proto/src/boot.rs` (흐름은 S4) |
+| `lib/util.py` `utilGetCrc` | `proto/src/crc.rs` |
+| `tab/tab_can.py` 수신 표 (pandas) | `core/src/log.rs` `MsgLog` + `app.rs` `msg_table` |
+| `tab/tab_can.py` 송신 표 | `core/src/txlist.rs` `TxLine` + `app.rs` `tx_list` |
+| `fdcan-gui.py` btnScan · btnConnect | `backend/fdcan.rs` `scan` · `Fdcan::open` |
+| config.ini | eframe persistence (`settings.rs`) |
+
+## 6. 원본과 일부러 다르게 한 것
+
+- 파서: `02 02 FD ...` 처럼 STX0 가 겹쳐 와도 동기를 잃지 않는다. LEN 이 버퍼(4096)보다 크면 버린다.
+- 수신 루프: 1바이트씩이 아니라 최대 4 KB 씩 읽고, 묶음마다 화면을 한 번만 깨운다.
+- 연결: 버전 응답이 세 번 다 없으면 연결하지 않는다 (원본은 로그만 찍고 닫았다).
+- DLC: 송신 시 데이터가 DLC 길이보다 짧으면 0 으로 채운다 (원본과 같음). Classic 에서 DLC 9 이상은 거부.
+- macOS 에서는 `/dev/tty.*` 를 숨기고 `/dev/cu.*` 만 보여 준다.
+
+## 7. 알아 둘 것
+
+- **egui 0.37 API** 가 예전 예제와 다르다. `App::ui(&mut self, ui, frame)` 와 `App::logic(ctx, frame)` 으로 나뉘었고, 패널은 `egui::Panel::top("id").show(ui, ..)` 처럼 `ui` 를 받는다. 인터넷 예제의 `TopBottomPanel` · `SidePanel` · `update()` 는 그대로 쓰면 안 된다.
+- 테마에서 `override_text_color` 를 쓰지 않는다. 쓰면 선택 항목 글자가 반전되지 않는다. 또 egui 는 `widgets.active` 글자색을 strong 글자색으로도 쓰므로 반전색(검정)을 넣으면 제목이 안 보인다.
+- 화면 스레드에서 블로킹 I/O 금지. 응답이 필요한 명령은 `Job` 으로 작업 스레드에 보낸다.
+- 시리얼: Linux 는 `libudev-dev` 가 있어야 빌드된다 (`serialport` 의 USB 정보). USB CDC 라 baud 값은 의미 없다.
+- `Event::Connected` 의 `version` 은 `Box` 다 (clippy `large_enum_variant`).
+
+## 8. 정해야 할 것
+
+- [ ] 원본 fdcan-gui 는 stm32g4-fdcan 저장소에 그대로 두고, README 에 이 저장소 링크만 걸지
+- [ ] `proto::can::Frame` 을 모든 백엔드의 공용 프레임 타입으로 계속 쓸지, `core` 에 일반 `CanFrame` 을 두고 백엔드마다 변환할지 (slcan 들어갈 때 결정. `docs/30-backends.md` 2절)
+- [ ] 수신 표 최대 행 수 기본값 (지금 10,000, 원본과 같음)

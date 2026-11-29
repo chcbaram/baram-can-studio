@@ -1,0 +1,10 @@
+# 문서
+
+| 문서 | 내용 |
+|---|---|
+| [00-handoff](00-handoff.md) | **인수인계. 여기부터 읽는다.** 현재 상태, 실행 방법, 다음 작업 목록, 원본 대응표 |
+| [10-protocol](10-protocol.md) | stm32g4-fdcan USB CDC 패킷 · 명령 · payload 형식 |
+| [20-architecture](20-architecture.md) | 크레이트 나누기, 스레드 구조, MCU 로 넓힐 때 |
+| [30-backends](30-backends.md) | 장치 종류 늘리기 (slcan · SocketCAN) |
+
+![baram-can-studio](images/screenshot-mono.png)

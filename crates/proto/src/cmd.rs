@@ -1,0 +1,33 @@
+//! 명령 번호. 원본: `lib/cmd_boot.py`, `lib/cmd_can.py`, `lib/cmd_rs485.py`.
+
+// 부트로더 / 장치 정보 (PacketType::Cmd)
+pub const BOOT_INFO: u16 = 0x0000;
+pub const BOOT_VERSION: u16 = 0x0001;
+pub const BOOT_FLASH_ERASE: u16 = 0x0003;
+pub const BOOT_FLASH_WRITE: u16 = 0x0004;
+pub const BOOT_FLASH_READ: u16 = 0x0005;
+pub const BOOT_FW_VER: u16 = 0x0006;
+pub const BOOT_FW_ERASE: u16 = 0x0007;
+pub const BOOT_FW_WRITE: u16 = 0x0008;
+pub const BOOT_FW_READ: u16 = 0x0009;
+pub const BOOT_FW_VERIFY: u16 = 0x000A;
+pub const BOOT_FW_UPDATE: u16 = 0x000B;
+pub const BOOT_FW_JUMP: u16 = 0x000C;
+pub const BOOT_FW_BEGIN: u16 = 0x000D;
+pub const BOOT_FW_END: u16 = 0x000E;
+pub const BOOT_LED: u16 = 0x0010;
+
+// RS485
+pub const RS485_OPEN: u16 = 0x0100;
+pub const RS485_CLOSE: u16 = 0x0101;
+/// PacketType::Uart 로 오간다.
+pub const RS485_DATA: u16 = 0x0102;
+
+// CAN
+pub const CAN_OPEN: u16 = 0x0110;
+pub const CAN_CLOSE: u16 = 0x0111;
+/// PacketType::Can 으로 오간다. 응답을 기다리지 않는다.
+pub const CAN_DATA: u16 = 0x0112;
+pub const CAN_ERR_INFO: u16 = 0x0113;
+pub const CAN_SET_FILTER: u16 = 0x0114;
+pub const CAN_GET_FILTER: u16 = 0x0115;

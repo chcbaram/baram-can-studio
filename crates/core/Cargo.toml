@@ -1,0 +1,19 @@
+[package]
+name = "baram-can-core"
+description = "baram-can UI-independent model: message log, formatting (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+# 규칙: std 와 GUI 크레이트에 의존하지 않는다. alloc 까지만.
+[dependencies]
+baram-can-proto.workspace = true
+serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
+
+[features]
+default = []
+# PC 앱에서 설정 저장용. MCU 에서는 끈다.
+serde = ["dep:serde"]

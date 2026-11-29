@@ -1,0 +1,17 @@
+[package]
+name = "baram-can-studio"
+description = "Retro GUI for the stm32g4-fdcan board: CAN-FD monitor/sender, RS485, firmware update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+baram-can-proto.workspace = true
+baram-can-core = { workspace = true, features = ["serde"] }
+eframe = { version = "0.37", features = ["persistence"] }
+egui_extras = "0.37"
+serialport = "4.10"
+serde = { version = "1", features = ["derive"] }

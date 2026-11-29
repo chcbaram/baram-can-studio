@@ -1,0 +1,98 @@
+//! 송수신 메시지 기록. 원본은 pandas DataFrame + 최대 행 수 제한이었다.
+
+use alloc::collections::VecDeque;
+use baram_can_proto::can::Frame;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Rx,
+    Tx,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Entry {
+    /// 기록 순번. 지워져도 계속 올라간다 (표에서 몇 개를 놓쳤는지 알 수 있게).
+    pub seq: u64,
+    /// 호스트 시각(ms). 시계는 호출하는 쪽이 준다 (no_std 라서).
+    pub t_ms: u64,
+    pub dir: Dir,
+    pub frame: Frame,
+}
+
+/// 개수 제한 링 버퍼. 가득 차면 가장 오래된 것부터 버린다.
+pub struct MsgLog {
+    cap: usize,
+    next_seq: u64,
+    rx_count: u64,
+    tx_count: u64,
+    items: VecDeque<Entry>,
+}
+
+impl MsgLog {
+    pub fn new(cap: usize) -> Self {
+        Self { cap: cap.max(1), next_seq: 0, rx_count: 0, tx_count: 0, items: VecDeque::with_capacity(cap.min(4096)) }
+    }
+
+    pub fn push(&mut self, t_ms: u64, dir: Dir, frame: Frame) {
+        if self.items.len() == self.cap {
+            self.items.pop_front();
+        }
+        match dir {
+            Dir::Rx => self.rx_count += 1,
+            Dir::Tx => self.tx_count += 1,
+        }
+        self.items.push_back(Entry { seq: self.next_seq, t_ms, dir, frame });
+        self.next_seq += 1;
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    /// 0 이 가장 오래된 것.
+    pub fn get(&self, i: usize) -> Option<&Entry> {
+        self.items.get(i)
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Entry> {
+        self.items.iter()
+    }
+
+    pub fn rx_count(&self) -> u64 {
+        self.rx_count
+    }
+
+    pub fn tx_count(&self) -> u64 {
+        self.tx_count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drops_oldest() {
+        let mut l = MsgLog::new(3);
+        for i in 0..5 {
+            let f = Frame { id: i, ..Default::default() };
+            l.push(i as u64, Dir::Rx, f);
+        }
+        assert_eq!(l.len(), 3);
+        assert_eq!(l.get(0).unwrap().frame.id, 2);
+        assert_eq!(l.get(0).unwrap().seq, 2);
+        assert_eq!(l.rx_count(), 5);
+    }
+}

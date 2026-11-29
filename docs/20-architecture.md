@@ -1,0 +1,45 @@
+# 20. 구조
+
+## 1. 크레이트
+
+```text
+crates/
+  proto/   baram-can-proto   #![no_std], 할당 없음, 의존성 없음
+                             패킷 파서·인코더, 명령 번호, 오류 코드, CAN · RS485 · 부트 payload, CRC16
+  core/    baram-can-core    #![no_std] + alloc. 의존: proto (+ 선택 serde)
+                             메시지 기록(링 버퍼), 화면용 포맷, 송신 목록 한 줄 → 프레임
+  app/     baram-can-studio  std. eframe/egui, serialport
+                             backend/ (장치), app.rs (화면), theme.rs, settings.rs
+tools/fake_fdcan.py          보드 흉내 (pty)
+```
+
+규칙
+- `proto` 에 의존성을 추가하지 않는다. `core` 는 `alloc` 까지만 쓴다.
+- 지키는 방법: CI 가 `cargo build -p baram-can-proto -p baram-can-core --target thumbv7em-none-eabihf` 를 돌린다. std 를 끌어오면 여기서 깨진다.
+- 화면 문자열 포맷처럼 MCU 에서도 쓸 만한 것은 `core` 에, egui 에 묶인 것은 `app` 에 둔다.
+
+## 2. 스레드
+
+```text
+ 화면 (egui)  ── Job ──▶  작업 스레드  ── Device trait ──▶  백엔드 (fdcan / slcan / socketcan)
+     ▲                         │                                   │
+     └──────── Event ──────────┴───────────── 수신 스레드 ◀────────┘
+```
+
+| 스레드 | 하는 일 |
+|---|---|
+| 화면 | `Job` 을 보내고, 매 프레임 `Event` 를 비워서 상태를 바꾼다. 블로킹 I/O 없음 |
+| 작업 (`worker`) | `Job` 을 하나씩. 응답을 기다리는 명령(`request`)은 여기서만 |
+| 수신 (백엔드가 띄움) | 포트를 읽어 패킷으로 자른다. RESP 는 작업 스레드로(mpsc), 나머지는 `Event` 로 화면에 |
+
+- 화면 깨우기: `Emitter` 가 `ctx.request_repaint()` 를 부른다. 수신은 읽은 묶음마다 한 번만 깨운다.
+- Repeat 송신은 화면 `logic()` 에서 시각을 보고 `Job::CanSend` 를 보낸다. 1 ms 단위 정확도가 필요해지면 작업 스레드로 옮긴다.
+
+## 3. MCU 로 넓힐 때
+
+지금 할 일은 `proto` · `core` 를 no_std 로 지키는 것까지다. 실제 MCU 화면은 대상이 정해지면 만든다.
+
+- MCU 가 PC 와 같은 프로토콜로 말할 때: `proto` 를 그대로 쓴다 (파서 버퍼는 `Parser<256>` 처럼 작게).
+- MCU + LCD 단독 CAN 분석기: `core` 의 `MsgLog` · `fmt` · `txlist` 를 쓰고, 화면은 `embedded-graphics` 로 따로 만든다.
+  레트로 테마(검정 배경 · 고정폭 · 1px 테두리 · 반전 선택)는 embedded-graphics 로 그리기 쉽다.
+- PC 와 MCU 화면을 한 코드로 묶고 싶으면 Slint 를 검토한다. 단, 임베디드 사용은 GPLv3 또는 유료 라이선스다.

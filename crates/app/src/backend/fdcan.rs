@@ -1,0 +1,220 @@
+//! stm32g4-fdcan 보드 백엔드 (USB CDC, baram-can-proto 패킷).
+//! 원본: `stm32g4-fdcan/software/fdcan-gui/lib/cmd.py` (Cmd, CmdThread).
+
+use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use baram_can_proto::boot::VersionResp;
+use baram_can_proto::can::{Filter, Frame, OpenOpt};
+use baram_can_proto::{cmd, err, packet, PacketType, Parser};
+
+use super::{Caps, Device, Emitter, Event, Kind, Target};
+
+/// stm32g4-fdcan USB CDC 의 VID/PID (원본 btnScan 과 같음).
+pub const VID: u16 = 0x0483;
+pub const PID: u16 = 0x5740;
+/// PC 쪽 파서 버퍼 (원본 CmdPacket.data 4096).
+const RX_BUF: usize = 4096;
+const TIMEOUT: Duration = Duration::from_millis(500);
+
+/// `only_fdcan` 이 꺼져 있으면 USB 시리얼 전부를 fdcan 후보로 보여 준다 (원본 동작).
+pub fn scan(only_fdcan: bool) -> Vec<Target> {
+    let mut out = Vec::new();
+    let Ok(ports) = serialport::available_ports() else { return out };
+    for p in ports {
+        let serialport::SerialPortType::UsbPort(u) = &p.port_type else { continue };
+        // macOS 는 tty.* 와 cu.* 가 같이 나온다. cu.* 만 쓴다.
+        if cfg!(target_os = "macos") && p.port_name.starts_with("/dev/tty.") {
+            continue;
+        }
+        let is_fdcan = u.vid == VID && u.pid == PID;
+        if only_fdcan && !is_fdcan {
+            continue;
+        }
+        let desc = format!(
+            "{:04X}:{:04X} {} S/N {}",
+            u.vid,
+            u.pid,
+            u.product.as_deref().unwrap_or(""),
+            u.serial_number.as_deref().unwrap_or("-")
+        );
+        out.push(Target { kind: Kind::Fdcan, name: p.port_name, desc });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// 받은 패킷 한 개 (파서 버퍼에서 복사한 것). RESP 만 작업 스레드로 온다.
+#[derive(Debug, Clone)]
+struct Resp {
+    cmd: u16,
+    err: u16,
+    data: Vec<u8>,
+}
+
+pub struct Fdcan {
+    port: Box<dyn serialport::SerialPort>,
+    resp_rx: Receiver<Resp>,
+    stop: Arc<AtomicBool>,
+    rx_thread: Option<JoinHandle<()>>,
+    version: Option<VersionResp>,
+}
+
+impl Fdcan {
+    pub fn open(name: &str, em: Emitter) -> Result<Self, String> {
+        // USB CDC 라 baud 는 의미 없다. 원본은 600 을 넣었다.
+        let port =
+            serialport::new(name, 115_200).timeout(Duration::from_millis(20)).open().map_err(|e| e.to_string())?;
+        let _ = port.clear(serialport::ClearBuffer::All);
+        let reader = port.try_clone().map_err(|e| e.to_string())?;
+        let (resp_tx, resp_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let h = thread::Builder::new()
+            .name("fdcan-rx".into())
+            .spawn(move || rx_loop(reader, resp_tx, em, stop2))
+            .map_err(|e| e.to_string())?;
+        let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None };
+
+        // 원본: 100 ms 타임아웃으로 버전 읽기를 세 번까지 시도. 실패하면 연결하지 않는다.
+        for _ in 0..3 {
+            if let Ok(p) = d.request(cmd::BOOT_VERSION, &[], Duration::from_millis(100)) {
+                d.version = VersionResp::decode(&p.data).ok();
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if d.version.is_none() {
+            Box::new(d).close();
+            return Err("no version response (not an stm32g4-fdcan?)".into());
+        }
+        Ok(d)
+    }
+
+    fn send(&mut self, ptype: PacketType, cmd: u16, data: &[u8]) -> Result<(), String> {
+        let mut buf = vec![0u8; packet::encoded_len(data.len())];
+        let n = packet::encode(&mut buf, ptype, cmd, err::OK, data).map_err(|e| format!("{e:?}"))?;
+        self.port.write_all(&buf[..n]).map_err(|e| e.to_string())
+    }
+
+    /// 원본 `sendCmdRxResp`. 남아 있던 응답을 버리고, 보내고, 기다린다.
+    fn request(&mut self, cmd: u16, data: &[u8], timeout: Duration) -> Result<Resp, String> {
+        while self.resp_rx.try_recv().is_ok() {}
+        self.send(PacketType::Cmd, cmd, data)?;
+        loop {
+            match self.resp_rx.recv_timeout(timeout) {
+                // 다른 명령의 늦은 응답은 버린다.
+                Ok(p) if p.cmd != cmd => continue,
+                Ok(p) if p.err != err::OK => return Err(err::name(p.err).into()),
+                Ok(p) => return Ok(p),
+                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(err::name(err::CMD_RX_TIMEOUT).into())
+                }
+            }
+        }
+    }
+}
+
+impl Device for Fdcan {
+    fn caps(&self) -> Caps {
+        Caps { fd: true, hw_filter: true, modes: true, rs485: true, firmware_update: true, led: true }
+    }
+
+    fn version(&self) -> Option<VersionResp> {
+        self.version
+    }
+
+    fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
+        let mut b = [0u8; OpenOpt::LEN];
+        opt.encode(&mut b).map_err(|e| format!("{e:?}"))?;
+        self.request(cmd::CAN_OPEN, &b, TIMEOUT).map(|_| ())
+    }
+
+    fn can_close(&mut self) -> Result<(), String> {
+        self.request(cmd::CAN_CLOSE, &[], TIMEOUT).map(|_| ())
+    }
+
+    fn can_send(&mut self, f: &Frame) -> Result<(), String> {
+        let mut b = [0u8; Frame::MAX_LEN];
+        let n = f.encode(&mut b).map_err(|e| format!("{e:?}"))?;
+        self.send(PacketType::Can, cmd::CAN_DATA, &b[..n])
+    }
+
+    fn set_filter(&mut self, f: &Filter) -> Result<(), String> {
+        let mut b = [0u8; Filter::LEN];
+        f.encode(&mut b).map_err(|e| format!("{e:?}"))?;
+        self.request(cmd::CAN_SET_FILTER, &b, TIMEOUT).map(|_| ())
+    }
+
+    fn get_filter(&mut self) -> Result<Filter, String> {
+        let p = self.request(cmd::CAN_GET_FILTER, &[], TIMEOUT)?;
+        Filter::decode(&p.data).map_err(|e| format!("{e:?}"))
+    }
+
+    fn led(&mut self) -> Result<(), String> {
+        self.request(cmd::BOOT_LED, &[], TIMEOUT).map(|_| ())
+    }
+
+    fn close(mut self: Box<Self>) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.rx_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em: Emitter, stop: Arc<AtomicBool>) {
+    let mut parser: Box<Parser<RX_BUF>> = Box::new(Parser::new());
+    let mut buf = [0u8; 4096];
+    while !stop.load(Ordering::Relaxed) {
+        let n = match port.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::TimedOut => continue,
+            Err(e) => {
+                em.send_quiet(Event::Log(format!("rx error: {e}")));
+                em.send(Event::Disconnected);
+                break;
+            }
+        };
+        let mut woke = false;
+        for &b in &buf[..n] {
+            let Some(r) = parser.push(b) else { continue };
+            let p = match r {
+                Ok(p) => p,
+                Err(e) => {
+                    em.send_quiet(Event::Log(format!("rx {e:?}")));
+                    woke = true;
+                    continue;
+                }
+            };
+            match p.ptype {
+                PacketType::Resp => {
+                    let _ = resp_tx.send(Resp { cmd: p.cmd, err: p.err, data: p.data.to_vec() });
+                }
+                PacketType::Can if p.cmd == cmd::CAN_DATA => {
+                    if let Ok(f) = Frame::decode(p.data) {
+                        em.send_quiet(Event::CanRx(f));
+                        woke = true;
+                    }
+                }
+                PacketType::Uart if p.cmd == cmd::RS485_DATA => {
+                    em.send_quiet(Event::Rs485Rx(p.data.to_vec()));
+                    woke = true;
+                }
+                PacketType::Log => {
+                    em.send_quiet(Event::DeviceLog(String::from_utf8_lossy(p.data).into_owned()));
+                    woke = true;
+                }
+                _ => {}
+            }
+        }
+        // 한 번 읽은 묶음마다 한 번만 깨운다 (프레임마다 깨우면 화면이 바빠진다).
+        if woke {
+            em.wake();
+        }
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "inputs": [
+    { "id": "port", "type": "promptString", "description": "fake_fdcan.py 가 찍은 경로 (비우면 실제 장치만)", "default": "" }
+  ],
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug baram-can-studio",
+      "cargo": { "args": ["build", "-p", "baram-can-studio"], "filter": { "kind": "bin" } },
+      "env": { "BARAM_CAN_PORT": "${input:port}" },
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

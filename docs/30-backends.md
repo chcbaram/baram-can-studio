@@ -1,0 +1,41 @@
+# 30. 백엔드 (장치 종류 늘리기)
+
+## 1. 붙이는 방법
+
+1. `crates/app/src/backend/<name>.rs` 에 `Device` trait 를 구현한다.
+2. `scan()` 이 `Target { kind, name, desc }` 목록을 돌려준다.
+3. `open()` 이 수신 스레드를 띄우고, 받은 프레임을 `Emitter::send_quiet(Event::CanRx(..))` 로 보낸 뒤 묶음마다 `wake()`.
+4. `caps()` 로 할 수 있는 일을 알린다. 화면은 `Caps` 만 보고 모드 · FD · 필터 · RS485 · 업데이트 UI 를 켜고 끈다.
+5. `backend/mod.rs` 의 `Kind` 와 `connect()` 에 한 줄씩 더한다.
+
+| `Caps` | fdcan | slcan (예상) | SocketCAN (예상) |
+|---|---|---|---|
+| fd | O | 펌웨어에 따라 | 인터페이스에 따라 |
+| hw_filter | O | X (화면 필터로 대신) | 소켓 필터로 가능 |
+| modes (monitor/loopback) | O | listen-only(`L`) 정도 | `ip link` 설정 |
+| rs485 · firmware_update · led | O | X | X |
+
+## 2. 프레임 타입
+
+지금은 `baram_can_proto::can::Frame` 을 모든 백엔드가 같이 쓴다. 필드(id, id_type, FD/BRS, dlc, len, data[64], timestamp)는
+일반 CAN-FD 프레임과 같아서 변환만 하면 된다. 단점은 fdcan 프로토콜 크레이트에 일반 타입이 들어 있다는 것.
+slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는 변환 함수만 갖게 바꾼다 (00-handoff 8절).
+
+## 3. slcan (S5)
+
+- 대상: CANable · CANtact 등 Lawicel ASCII 펌웨어. USB 시리얼.
+- 목록: VID/PID 로 거른다 (예: CANable `1D50:606F`). 모르면 「FDCAN only」 를 끄고 시리얼 포트를 고르게 한다 — 그러려면 `Target` 에 kind 를 고르는 UI 가 필요하다.
+- 열기: `C\r` → `S0`~`S8\r` (10K~1M) → `O\r`. FD 지원 펌웨어는 데이터 비트레이트 명령이 따로 있다 (펌웨어마다 다르니 문서 확인).
+- 송신: `t<III><L><DD..>\r` (STD), `T<IIIIIIII><L><DD..>\r` (EXT). FD 는 `d`/`D`, BRS 는 `b`/`B` 를 쓰는 펌웨어가 많다.
+- 수신: 같은 형식을 `\r` 단위로 파싱. 응답 `\r`(OK) / `\a`(오류).
+- 비트레이트 표는 fdcan 과 다르다 (`S0`=10K … `S8`=1M). `Bitrate` 를 그대로 쓰지 말고 매핑한다.
+- ASCII 파서는 `core` 에 `no_std` 로 두면 MCU 에서도 쓸 수 있다.
+
+## 4. SocketCAN (S6)
+
+- Linux 전용. `[target.'cfg(target_os = "linux")'.dependencies] socketcan = "3"`.
+- 목록: `/sys/class/net/*/type` 이 280(ARPHRD_CAN) 인 인터페이스.
+- 열기: `CanFdSocket::open("can0")`. 비트레이트는 보통 `ip link set can0 type can bitrate 500000 dbitrate 2000000 fd on` 으로 미리 정한다.
+  앱에서 바꾸려면 netlink 와 CAP_NET_ADMIN 이 필요하다 — 처음에는 「설정은 밖에서」 로 두고 화면에 안내만 한다.
+- 시험: `sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up`, 다른 터미널에서 `candump vcan0` / `cansend vcan0 123#11223344`.
+- macOS · Windows 빌드에서는 목록이 비고 `open` 이 오류를 돌려준다 (지금 자리만 있는 코드가 그렇게 되어 있다).
