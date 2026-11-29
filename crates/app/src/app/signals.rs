@@ -62,6 +62,11 @@ fn values_text(v: &[(i64, String)]) -> String {
     v.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join(", ")
 }
 
+/// 별도 그래프 창의 viewport.
+pub(super) fn graph_viewport() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("graph_window")
+}
+
 impl App {
     pub(super) fn load_dbc(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter("DBC", &["dbc"]).pick_file() else { return };
@@ -256,71 +261,27 @@ impl App {
         }
     }
 
-    /// 별도 창으로 뗀 그래프 (OS 창 하나). 창을 닫으면 메인 화면으로 돌아온다.
-    /// 같은 화면 주기에 그리는 창(immediate)이라 메인 화면과 상태를 그대로 나눠 쓴다.
-    pub(super) fn graph_window(&mut self, ctx: &egui::Context) {
-        if !(self.s.show_graph && self.s.graph_detached) {
-            return;
+    /// 메인 화면 ↔ 그래프: 그래프가 한 일을 설정에 반영하고, 그래프에 지금 상태를 넘긴다 (매 화면 · 패널을 그린 뒤).
+    pub(super) fn sync_graph(&mut self) {
+        let out = std::mem::take(&mut self.gv.lock().out);
+        if let Some(k) = out.remove {
+            if self.focus_plot.as_ref() == Some(&k) {
+                self.focus_plot = None;
+            }
+            self.s.graph_keys.retain(|g| *g != k);
         }
-        let t = self.t();
-        let builder = egui::ViewportBuilder::default()
-            .with_title(t.graph_window_title)
-            .with_inner_size([900.0, 520.0])
-            .with_min_inner_size([420.0, 220.0]);
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("graph_window"), builder, |ui, _| {
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
-                self.s.graph_detached = false;
-            }
-            let frame = theme::panel_frame(ui);
-            egui::CentralPanel::default().frame(frame).show(ui, |ui| self.graph_panel(ui));
-        });
-    }
-
-    /// 그래프 창: 구간 · 따라가기 · 모두 빼기, 그리고 띠들.
-    pub(super) fn graph_panel(&mut self, ui: &mut egui::Ui) {
-        let t = self.t();
-        theme::section(ui, t.graph);
-        // 리플레이를 재생하거나 끄는 중이면 커서를 따라간다 (멈춰 있으면 확대 · 이동)
-        let following = self.replay.as_ref().is_some_and(|r| r.playing || r.scrubbing);
-        let cursor_s = self.replay.as_ref().map(|r| r.cur_us as f64 / 1e6);
-        let paused = self.paused() && !following;
-        ui.horizontal(|ui| {
-            ui.label(theme::text(ui, t.graph_window.to_uppercase(), Tone::Dim));
-            for w in super::graph::WINDOWS {
-                let label = if w == 0.0 { t.all.to_string() } else { format!("{w:.0}s") };
-                ui.selectable_value(&mut self.s.graph_window, w, label);
-            }
-            theme::sep(ui);
-            if ui.add_enabled(!self.s.graph_keys.is_empty(), egui::Button::new(t.remove_all)).clicked() {
-                self.s.graph_keys.clear();
-            }
-            if paused && cursor_s.is_none() {
-                ui.label(theme::text(ui, "PAUSED", Tone::Warn));
-            }
-            if self.graph.has_view() && ui.button(t.follow).clicked() {
-                self.graph.follow();
-            }
-            ui.label(theme::text(ui, "?", Tone::Dim)).on_hover_text(t.graph_tip);
-            // 별도 창으로 떼기 ↔ 메인 화면에 붙이기
-            theme::sep(ui);
-            let (label, tip) = if self.s.graph_detached {
-                (t.graph_dock, t.graph_dock_tip)
-            } else {
-                (t.graph_detach, t.graph_detach_tip)
-            };
-            if ui.button(label).on_hover_text(tip).clicked() {
-                self.s.graph_detached = !self.s.graph_detached;
-            }
-        });
-        if self.graph.is_empty() {
-            theme::inset(ui, |ui| ui.weak(t.graph_hint));
-            return;
+        if out.remove_all {
+            self.s.graph_keys.clear();
+            self.focus_plot = None;
         }
-        let db = &self.s.signals;
-        self.graph.focus = self.focus_plot.clone();
-        let removed = self.graph.ui(ui, t, db, self.s.graph_window, paused, cursor_s);
+        if let Some(w) = out.window {
+            self.s.graph_window = w;
+        }
+        if out.toggle_detach {
+            self.s.graph_detached = !self.s.graph_detached;
+        }
         // 제목 줄을 누르면 TRACE · 신호 창에서 그 신호 줄을 강조 (다시 누르면 해제)
-        if let Some(k) = self.graph.clicked.take() {
+        if let Some(k) = out.clicked {
             if self.focus_plot.as_ref() == Some(&k) {
                 self.focus_plot = None;
             } else {
@@ -332,12 +293,63 @@ impl App {
                 self.focus_scroll = true;
             }
         }
-        if let Some(i) = removed {
-            if self.focus_plot.as_ref() == self.s.graph_keys.get(i) {
-                self.focus_plot = None;
-            }
-            self.s.graph_keys.remove(i);
+        // 리플레이를 재생하거나 끄는 중이면 커서를 따라간다 (멈춰 있으면 확대 · 이동)
+        let following = self.replay.as_ref().is_some_and(|r| r.playing || r.scrubbing);
+        let cursor_s = self.replay.as_ref().map(|r| r.cur_us as f64 / 1e6);
+        let paused = self.paused() && !following;
+        let t = self.t();
+        let mut v = self.gv.lock();
+        if v.keys != self.s.graph_keys {
+            v.keys = self.s.graph_keys.clone();
         }
+        if v.db != self.s.signals {
+            v.db = self.s.signals.clone();
+        }
+        v.window_s = self.s.graph_window;
+        v.paused = paused;
+        v.show_paused = paused && cursor_s.is_none();
+        v.cursor_s = cursor_s;
+        v.t = t;
+        v.detached = self.s.graph_detached;
+        v.graph.focus = self.focus_plot.clone();
+    }
+
+    /// 별도 창으로 뗀 그래프 (OS 창 하나). 창을 닫거나 붙이기를 누르면 메인 화면으로 돌아온다.
+    /// 자기 주기로 그린다 (deferred): 메인 화면을 기다리게 하지 않는다. 받는 중이면 30 번/초 다시 그린다.
+    pub(super) fn graph_window(&mut self, ctx: &egui::Context) {
+        if !(self.s.show_graph && self.s.graph_detached) {
+            return;
+        }
+        let t = self.t();
+        let builder = egui::ViewportBuilder::default()
+            .with_title(t.graph_window_title)
+            .with_inner_size([900.0, 520.0])
+            .with_min_inner_size([420.0, 220.0]);
+        let gv = self.gv.clone();
+        ctx.show_viewport_deferred(graph_viewport(), builder, move |ui, _| {
+            let ctx = ui.ctx().clone();
+            let mut v = gv.lock();
+            if ctx.input(|i| i.viewport().close_requested()) {
+                v.out.toggle_detach = true;
+            }
+            let frame = theme::panel_frame(ui);
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| super::graph_view::panel(ui, &mut v));
+            // 받는 중 · 리플레이 재생 중이면 계속 따라 그린다 (30 번/초)
+            if !v.paused {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            // 한 일이 있으면 메인 화면이 가져가게 깨운다
+            if !v.out.is_empty() {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        });
+    }
+
+    /// 그래프 창 (메인 화면에 붙었을 때).
+    pub(super) fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        let gv = self.gv.clone();
+        super::graph_view::panel(ui, &mut gv.lock());
+        self.sync_graph();
     }
 
     /// 신호 편집기 창: 왼쪽 메시지 목록, 오른쪽 메시지 · 신호 표 · 비트 배치 · 최근 프레임 해석.

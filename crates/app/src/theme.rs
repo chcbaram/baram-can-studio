@@ -525,8 +525,34 @@ pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2],
         .show(ctx, |ui| add(ui));
     if let Some(r) = r {
         let painter = ctx.layer_painter(r.response.layer_id);
-        titled_border(&painter, r.response.rect, title, &p, &ctx.global_style());
+        let style = ctx.global_style();
+        titled_border(&painter, r.response.rect, title, &p, &style);
         if r.response.contains_pointer() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *open = false;
+        }
+        // 닫기: 오른쪽 위 테두리에 제목 표시와 같은 모양의 × 칸 (창 위에 얹은 작은 영역이라 눌린다)
+        let font = TextStyle::Body.resolve(&style);
+        let h = painter.layout_no_wrap("×".into(), font.clone(), p.head).size().y;
+        let w = h + 12.0;
+        let line_y = r.response.rect.top() + h / 2.0 + 4.0 + 0.5;
+        let x1 = r.response.rect.right() - 6.0 - 14.0;
+        let tag = egui::Rect::from_min_max(egui::pos2(x1 - w, line_y - h / 2.0), egui::pos2(x1, line_y + h / 2.0));
+        let area = egui::Area::new(egui::Id::unique(("window_close", title)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(tag.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(tag.size(), egui::Sense::click());
+                let line = Stroke::new(1.0, p.border_hover);
+                let painter = ui.painter();
+                painter.rect_filled(rect, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.panel_bg });
+                for x in [rect.left(), rect.right()] {
+                    painter.line_segment([egui::pos2(x, rect.top() + 3.0), egui::pos2(x, rect.bottom() - 3.0)], line);
+                }
+                let col = if resp.hovered() { p.error } else { p.head };
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "×", font.clone(), col);
+                resp
+            });
+        if area.inner.clicked() {
             *open = false;
         }
     }

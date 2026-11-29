@@ -32,6 +32,7 @@ use std::io::Write as _;
 use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 mod ctl_api;
 pub mod graph;
+mod graph_view;
 mod replay_ui;
 mod signals;
 mod tx_edit;
@@ -128,7 +129,8 @@ pub struct App {
     show_ids: bool,
     /// 신호 편집기 상태.
     editor: signals::Editor,
-    graph: graph::Graph,
+    /// 그래프 (메인 화면 · 별도 창이 같이 쓴다).
+    gv: graph_view::SharedGraph,
     /// 기록 파일 리플레이 (열려 있으면 라이브 수신 대신 파일을 시간 축으로 본다).
     replay: Option<crate::replay::Replay>,
     /// By ID 에서 펼친 줄 (신호 값을 보임).
@@ -180,6 +182,7 @@ impl App {
         theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let rec = Shared::new(s.trace_rows);
+        let gv = graph_view::SharedGraph::new(rec.clone(), i18n::tr(&s.lang));
         let (bus, events) = backend::event_bus(rec.clone(), move || ctx.request_repaint());
         let mut app = Self {
             rec,
@@ -189,7 +192,7 @@ impl App {
             hidden_gen: 0,
             show_ids: false,
             editor: signals::Editor::default(),
-            graph: graph::Graph::default(),
+            gv,
             replay: None,
             expanded: BTreeSet::new(),
             s,
@@ -501,7 +504,7 @@ impl App {
         let n = rows.len();
         let rp = crate::replay::Replay::new(path.to_path_buf(), rows, &ids, &mut self.rec.lock());
         self.replay = Some(rp);
-        self.graph.follow();
+        self.gv.lock().graph.follow();
         let cap = self.s.trace_rows;
         self.logln(Lvl::Ok, format!("opened {n} frames from {} (replay; live capture paused)", path.display()));
         if n > cap {
@@ -1064,7 +1067,10 @@ impl App {
                     self.s.signals = Default::default();
                 }
                 theme::menu_sep(ui);
-                m.check(ui, &mut self.editor.open, t.signal_editor);
+                // 편집기는 켜고 끄는 항목이 아니라 여는 동작 (닫기는 창 오른쪽 위 × · Esc)
+                if ui.button(m.item(&format!("{}...", t.signal_editor))).clicked() {
+                    self.editor.open = true;
+                }
                 m.check(ui, &mut self.s.show_signals, t.signal_panel);
                 m.check(ui, &mut self.s.show_graph, t.graph);
                 theme::menu_sep(ui);
@@ -2354,12 +2360,6 @@ impl eframe::App for App {
         self.replay_logic(ctx);
         self.ctl_poll(ctx);
         self.sync_periodic();
-        // 그래프: 고른 신호 목록에 맞추고, 새로 들어온 프레임을 해석해 덧붙인다
-        if self.s.show_graph {
-            self.graph.sync_keys(&self.s.graph_keys);
-            let r = self.rec.lock();
-            self.graph.update(&r, &self.s.signals);
-        }
         // 디스크 기록: 1 초마다 내리고, 쓰다가 오류가 났으면 멈춘다.
         if self.last_flush.elapsed() >= Duration::from_secs(1) {
             self.last_flush = Instant::now();
@@ -2390,6 +2390,8 @@ impl eframe::App for App {
         if self.replay.is_some() {
             egui::Panel::bottom("replay").frame(frame).show(ui, |ui| self.replay_bar(ui));
         }
+        // 그래프와 주고받기 (별도 창이면 그 창이 한 일을 여기서 가져간다)
+        self.sync_graph();
 
         // 크기 예산: 가운데 트레이스에 최소 자리를 먼저 떼어 두고, 남는 것을 열린 패널끼리 비율로 나눠
         // 각자의 최대로 삼는다. 모든 패널을 끝까지 끌어도 합이 창을 넘지 않는다 (예전엔 서로 겹치거나
@@ -2538,9 +2540,16 @@ impl eframe::App for App {
                 hl = Some(graph::Highlight { ch: ch.into(), ext: id > 0x7FF, id, sig: p.next().map(str::to_string) });
             }
         }
-        if self.graph.highlight != hl {
-            self.graph.highlight = hl;
+        let changed = {
+            let mut v = self.gv.lock();
+            let changed = v.graph.highlight != hl;
+            v.graph.highlight = hl;
+            changed
+        };
+        if changed {
             ui.ctx().request_repaint();
+            // 별도 창이면 그 창도 다시 그린다 (자기 주기로 그리므로)
+            ui.ctx().request_repaint_of(signals::graph_viewport());
         }
     }
 
