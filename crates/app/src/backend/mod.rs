@@ -9,9 +9,11 @@
 //! | `slcan` | 자리만 | Lawicel ASCII. CANable 등. FD 는 펌웨어마다 다름 |
 //! | `socketcan` | 자리만 | Linux 전용. can0 / vcan0 |
 //!
-//! 스레드 구조 (baram-ecat 과 같은 틀):
-//! - 화면(egui): `Job` 을 보내고 `Event` 를 그린다. 블로킹 I/O 를 하지 않는다.
-//! - 작업 스레드: `Job` 을 하나씩 처리한다. 응답을 기다리는 명령은 여기서 기다린다.
+//! 스레드 구조 (baram-ecat 과 같은 틀). 장치(채널) 하나마다 작업 스레드 하나:
+//! - 화면(egui): 채널마다 `Job` 을 보내고, 모든 채널의 `(ChId, Event)` 를 한 곳에서 받아 그린다.
+//!   블로킹 I/O 를 하지 않는다.
+//! - 작업 스레드 (채널마다): `Job` 을 하나씩 처리한다. 응답을 기다리는 명령은 여기서 기다린다.
+//!   한 장치가 응답을 기다리는 동안 다른 장치는 막히지 않는다. `Job` 보내는 쪽을 버리면 장치를 닫고 끝난다.
 //! - 수신 스레드: 백엔드가 직접 띄운다. 받은 것을 `Event` 로 화면에 보낸다.
 
 pub mod fdcan;
@@ -63,12 +65,18 @@ pub struct Target {
     pub desc: String,
 }
 
+/// 채널 번호. 화면이 채널을 만들 때 붙인다. 실행할 때마다 새로 매기므로 저장하지 않는다.
+pub type ChId = u8;
+
 /// 모든 백엔드의 장치 목록.
 pub fn scan(only_fdcan: bool) -> Vec<Target> {
     let mut v = fdcan::scan(only_fdcan);
-    // 시험용: USB 가 아닌 포트(pty, 가상 시리얼)를 fdcan 으로 붙인다. 예) BARAM_CAN_PORT=/dev/pts/3
-    if let Some(p) = std::env::var("BARAM_CAN_PORT").ok().filter(|p| !p.trim().is_empty()) {
-        v.push(Target { kind: Kind::Fdcan, name: p, desc: "BARAM_CAN_PORT".into() });
+    // 시험용: USB 가 아닌 포트(pty, 가상 시리얼)를 fdcan 으로 붙인다. 쉼표로 여러 개.
+    // 예) BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013
+    if let Ok(ports) = std::env::var("BARAM_CAN_PORT") {
+        for p in ports.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            v.push(Target { kind: Kind::Fdcan, name: p.into(), desc: "BARAM_CAN_PORT".into() });
+        }
     }
     if !only_fdcan {
         v.extend(slcan::scan());
@@ -91,10 +99,25 @@ pub enum Job {
     Led,
 }
 
+/// 로그 한 줄의 종류. 화면이 색으로 구분한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lvl {
+    /// 보통 정보.
+    Info,
+    /// 진행 중인 단계 (연결 중 등).
+    Step,
+    /// 성공.
+    Ok,
+    /// 주의 (연결 끊김 등).
+    Warn,
+    /// 실패.
+    Err,
+}
+
 /// 작업 스레드·수신 스레드 → 화면.
 #[derive(Debug)]
 pub enum Event {
-    Log(String),
+    Log(Lvl, String),
     Connected {
         target: Target,
         caps: Caps,
@@ -108,27 +131,47 @@ pub enum Event {
     DeviceLog(String),
 }
 
-/// 이벤트를 보내고 화면을 깨운다. 백엔드의 수신 스레드가 복제해서 쓴다.
+/// 모든 채널의 이벤트가 모이는 곳. 화면이 하나 만들어 두고, 채널을 만들 때마다 `spawn_worker` 에 준다.
+#[derive(Clone)]
+pub struct EventBus {
+    tx: Sender<(ChId, Event)>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// 이벤트 모이는 곳과, 화면이 비울 받는 쪽.
+pub fn event_bus(repaint: impl Fn() + Send + Sync + 'static) -> (EventBus, Receiver<(ChId, Event)>) {
+    let (tx, rx) = mpsc::channel();
+    (EventBus { tx, repaint: Arc::new(repaint) }, rx)
+}
+
+/// 채널 번호를 붙여 이벤트를 보내고 화면을 깨운다. 백엔드의 수신 스레드가 복제해서 쓴다.
 #[derive(Clone)]
 pub struct Emitter {
-    tx: Sender<Event>,
-    repaint: Arc<dyn Fn() + Send + Sync>,
+    ch: ChId,
+    bus: EventBus,
 }
 
 impl Emitter {
     pub fn send(&self, e: Event) {
-        let _ = self.tx.send(e);
-        (self.repaint)();
+        self.send_quiet(e);
+        self.wake();
     }
     /// 여러 개를 보낸 뒤 한 번만 깨울 때.
     pub fn send_quiet(&self, e: Event) {
-        let _ = self.tx.send(e);
+        let _ = self.bus.tx.send((self.ch, e));
     }
     pub fn wake(&self) {
-        (self.repaint)();
+        (self.bus.repaint)();
     }
-    pub fn log(&self, s: impl Into<String>) {
-        self.send(Event::Log(s.into()));
+    pub fn log(&self, lvl: Lvl, s: impl Into<String>) {
+        self.send(Event::Log(lvl, s.into()));
+    }
+    /// "<what>: OK" 또는 "<what>: <오류>".
+    fn result<T>(&self, what: &str, r: &Result<T, String>) {
+        match r {
+            Ok(_) => self.log(Lvl::Ok, format!("{what}: OK")),
+            Err(e) => self.log(Lvl::Err, format!("{what}: {e}")),
+        }
     }
 }
 
@@ -163,13 +206,12 @@ fn connect(t: &Target, em: Emitter) -> Result<Box<dyn Device>, String> {
     }
 }
 
-/// 작업 스레드를 띄운다.
-pub fn spawn_worker(repaint: impl Fn() + Send + Sync + 'static) -> (Sender<Job>, Receiver<Event>) {
+/// 채널 하나의 작업 스레드를 띄운다. 돌려받은 `Sender` 를 버리면 장치를 닫고 스레드가 끝난다.
+pub fn spawn_worker(bus: &EventBus, ch: ChId) -> Sender<Job> {
     let (job_tx, job_rx) = mpsc::channel::<Job>();
-    let (ev_tx, ev_rx) = mpsc::channel::<Event>();
-    let em = Emitter { tx: ev_tx, repaint: Arc::new(repaint) };
-    thread::Builder::new().name("worker".into()).spawn(move || worker(job_rx, em)).expect("spawn worker");
-    (job_tx, ev_rx)
+    let em = Emitter { ch, bus: bus.clone() };
+    thread::Builder::new().name(format!("worker-{ch}")).spawn(move || worker(job_rx, em)).expect("spawn worker");
+    job_tx
 }
 
 fn worker(jobs: Receiver<Job>, em: Emitter) {
@@ -186,7 +228,10 @@ fn worker(jobs: Receiver<Job>, em: Emitter) {
                         dev = Some(d);
                         em.send(Event::Connected { target: t, caps, version });
                     }
-                    Err(e) => em.log(format!("connect {} failed: {e}", t.name)),
+                    Err(e) => {
+                        em.send_quiet(Event::Log(Lvl::Err, format!("connect {} failed: {e}", t.name)));
+                        em.send(Event::Disconnected);
+                    }
                 }
             }
             Job::Disconnect => {
@@ -197,13 +242,13 @@ fn worker(jobs: Receiver<Job>, em: Emitter) {
             }
             job => {
                 let Some(d) = dev.as_mut() else {
-                    em.log("not connected");
+                    em.log(Lvl::Err, "not connected");
                     continue;
                 };
                 match job {
                     Job::CanOpen(opt) => {
                         let r = d.can_open(&opt);
-                        em.log(format!("CAN open: {}", ok_or(&r)));
+                        em.result("CAN open", &r);
                         em.send(Event::CanOpened(r.is_ok()));
                         if r.is_ok() && d.caps().hw_filter {
                             if let Ok(f) = d.get_filter() {
@@ -213,25 +258,25 @@ fn worker(jobs: Receiver<Job>, em: Emitter) {
                     }
                     Job::CanClose => {
                         let r = d.can_close();
-                        em.log(format!("CAN close: {}", ok_or(&r)));
+                        em.result("CAN close", &r);
                         em.send(Event::CanOpened(false));
                     }
                     Job::CanSetFilter(f) => {
                         let r = d.set_filter(&f);
-                        em.log(format!("set filter: {}", ok_or(&r)));
+                        em.result("set filter", &r);
                     }
                     Job::CanGetFilter => match d.get_filter() {
                         Ok(f) => em.send(Event::CanFilter(f)),
-                        Err(e) => em.log(format!("get filter: {e}")),
+                        Err(e) => em.log(Lvl::Err, format!("get filter: {e}")),
                     },
                     Job::CanSend(f) => {
                         if let Err(e) = d.can_send(&f) {
-                            em.log(format!("send failed: {e}"));
+                            em.log(Lvl::Err, format!("send failed: {e}"));
                         }
                     }
                     Job::Led => {
                         let r = d.led();
-                        em.log(format!("LED: {}", ok_or(&r)));
+                        em.result("LED", &r);
                     }
                     Job::Connect(_) | Job::Disconnect => unreachable!(),
                 }
@@ -243,9 +288,92 @@ fn worker(jobs: Receiver<Job>, em: Emitter) {
     }
 }
 
-fn ok_or<T>(r: &Result<T, String>) -> String {
-    match r {
-        Ok(_) => "OK".into(),
-        Err(e) => e.clone(),
+#[cfg(all(test, unix))]
+mod tests {
+    //! 보드 흉내(`tools/fake_fdcan.py`) 두 개로 채널 두 개를 동시에 돌려 본다.
+    //! python3 와 pty 가 있어야 해서 기본으로는 건너뛴다:
+    //! `cargo test -p baram-can-studio -- --ignored`
+
+    use super::*;
+    use baram_can_proto::can::{FrameFormat, IdType};
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct Fake {
+        child: Child,
+        _out: BufReader<ChildStdout>,
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// 보드 흉내를 띄우고 pty 경로를 받는다.
+    fn fake() -> (Fake, String) {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/fake_fdcan.py");
+        let mut child = Command::new("python3").arg(script).stdout(Stdio::piped()).spawn().expect("python3");
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut path = String::new();
+        out.read_line(&mut path).unwrap();
+        (Fake { child, _out: out }, path.trim().to_string())
+    }
+
+    /// `want` 이 모두 참이 될 때까지 이벤트를 받는다. 받은 것은 전부 돌려준다.
+    fn wait(
+        rx: &Receiver<(ChId, Event)>,
+        n: usize,
+        mut hit: impl FnMut(&(ChId, Event)) -> Option<usize>,
+    ) -> Vec<(ChId, Event)> {
+        let mut seen = vec![false; n];
+        let mut all = Vec::new();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !seen.iter().all(|s| *s) {
+            let left = end.saturating_duration_since(Instant::now());
+            let ev = rx.recv_timeout(left).unwrap_or_else(|_| panic!("timeout, seen {seen:?}, got {all:?}"));
+            if let Some(i) = hit(&ev) {
+                seen[i] = true;
+            }
+            all.push(ev);
+        }
+        all
+    }
+
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn two_channels_at_once() {
+        let (bus, rx) = event_bus(|| {});
+        let (_f1, p1) = fake();
+        let (_f2, p2) = fake();
+        let chans = [(1, spawn_worker(&bus, 1), p1), (2, spawn_worker(&bus, 2), p2)];
+        for (_, jobs, port) in &chans {
+            jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port.clone(), desc: String::new() })).unwrap();
+        }
+        wait(&rx, 2, |(ch, e)| matches!(e, Event::Connected { .. }).then(|| *ch as usize - 1));
+
+        let opt = crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(); // LOOPBACK
+        for (_, jobs, _) in &chans {
+            jobs.send(Job::CanOpen(opt)).unwrap();
+        }
+        wait(&rx, 2, |(ch, e)| matches!(e, Event::CanOpened(true)).then(|| *ch as usize - 1));
+
+        // 채널 1 은 0x111, 채널 2 는 0x222 를 보낸다. 에코가 보낸 채널 번호로만 돌아와야 한다.
+        for (ch, jobs, _) in &chans {
+            let id = 0x111 * *ch as u32;
+            let f = Frame::new(id, IdType::Std, FrameFormat::Classic, &[*ch, 2, 3]).unwrap();
+            jobs.send(Job::CanSend(f)).unwrap();
+        }
+        let got = wait(&rx, 2, |(ch, e)| match e {
+            Event::CanRx(f) if f.id == 0x111 * *ch as u32 => Some(*ch as usize - 1),
+            _ => None,
+        });
+        for (ch, e) in &got {
+            if let Event::CanRx(f) = e {
+                assert!(f.id == 0x100 || f.id == 0x111 * *ch as u32, "ch {ch} got id {:X}", f.id);
+            }
+        }
     }
 }

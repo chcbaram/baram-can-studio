@@ -22,7 +22,7 @@ Linux 는 `libudev-dev` 가 필요하다. 보드 없이 시험하려면:
 
 ```bash
 python3 tools/fake_fdcan.py                          # 찍힌 pty 경로를 아래에 넣는다
-BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio
+BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio   # 여러 개면 쉼표로
 ```
 
 ## 구성

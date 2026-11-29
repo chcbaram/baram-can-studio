@@ -7,8 +7,11 @@ use baram_can_proto::CodecError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct TxLine {
     pub selected: bool,
+    /// 보낼 채널의 이름 (예: "CAN1"). 채널 번호는 실행할 때마다 바뀌므로 이름으로 저장한다.
+    pub ch: String,
     /// 16진 문자열 그대로 보관한다 (편집 중인 값을 잃지 않게).
     pub id_hex: String,
     pub ext: bool,
@@ -24,6 +27,7 @@ impl Default for TxLine {
     fn default() -> Self {
         Self {
             selected: true,
+            ch: String::from("CAN1"),
             id_hex: String::from("123"),
             ext: false,
             fd: false,

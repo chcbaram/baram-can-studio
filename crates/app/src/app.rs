@@ -1,15 +1,17 @@
-//! 화면. 배치는 원본 fdcan-gui 의 CAN 탭을 따른다.
+//! 화면. 배치는 `docs/40-ui-design.md` 3절.
 //!
 //! ```text
-//! ┌ 메뉴: File · Device · View · Help ─────────────────────────────────┐
-//! ├ 상단: 장치 선택 · Scan · Connect ──────────────────────────────────┤
-//! │ 왼쪽: 장치 정보      │ 가운데 위: 수신/송신 기록 표 (가상 스크롤)   │
-//! │       CAN 열기 설정  │ 가운데 아래: 송신 목록 (Send · Repeat)       │
-//! │       필터           │                                             │
-//! ├ 아래: 로그 ─────────────────────────────────────────────────────────┤
-//! └ 상태 줄: 연결 · CAN 상태 · RX/TX 수 ───────────────────────────────┘
+//! ┌ 메뉴: File · Channel · View · Help ──────────────────────────────────┐
+//! ├ 장치 목록 · Scan · Add ──────────────────────────────────────────────┤
+//! │ 왼쪽: 채널 목록       │ 가운데 위: 송수신 기록 (모든 채널, Ch 열)     │
+//! │       고른 채널 설정  │ 가운데 아래: 송신 목록 (줄마다 채널)          │
+//! ├ 아래: 로그 (View > Log panel) ───────────────────────────────────────┤
+//! └ 상태 줄: 채널별 상태 · RX/TX 수 ─────────────────────────────────────┘
 //! ```
+//!
+//! 장치 하나 = 채널 하나. 채널마다 작업 스레드가 따로 돈다 (`backend::spawn_worker`).
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -17,26 +19,80 @@ use baram_can_core::fmt;
 use baram_can_core::log::{Dir, MsgLog};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
-use baram_can_proto::can::{dlc_to_len, Bitrate, FilterType, IdType};
+use baram_can_proto::can::{dlc_to_len, Bitrate};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 
-use crate::backend::{self, Caps, Event, Job, Target};
-use crate::settings::{Settings, KEY};
-use crate::theme;
+use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+use crate::settings::{ChCfg, Settings, KEY};
+use crate::theme::{self, Tone};
 
 const MODES: [&str; 3] = ["NORMAL", "MONITOR", "LOOPBACK"];
 
-pub struct App {
-    s: Settings,
+/// 장치 목록 다시 읽기.
+const KEY_SCAN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F5);
+/// 고른 송신 줄 보내기. macOS 는 Cmd, 나머지는 Ctrl.
+const KEY_SEND: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+
+fn lvl_tone(l: Lvl) -> Tone {
+    match l {
+        Lvl::Info => Tone::Normal,
+        Lvl::Step => Tone::Info,
+        Lvl::Ok => Tone::Ok,
+        Lvl::Warn => Tone::Warn,
+        Lvl::Err => Tone::Err,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChState {
+    Connecting,
+    Online,
+    Offline,
+}
+
+/// 붙인 장치 하나.
+struct Channel {
+    id: ChId,
+    cfg: ChCfg,
+    target: Target,
     jobs: Sender<Job>,
-    events: Receiver<Event>,
-    targets: Vec<Target>,
-    sel_target: usize,
-    connected: Option<(Target, Caps)>,
+    state: ChState,
+    caps: Caps,
     version: Option<Box<VersionResp>>,
     can_open: bool,
-    log: Vec<String>,
+}
+
+impl Channel {
+    fn job(&self, j: Job) {
+        let _ = self.jobs.send(j);
+    }
+
+    /// (장치가 살아 있나, 상태 글자, 색)
+    fn status(&self) -> (bool, &'static str, Tone) {
+        match (self.state, self.can_open) {
+            (ChState::Connecting, _) => (false, "CONNECTING", Tone::Info),
+            (ChState::Offline, _) => (false, "OFFLINE", Tone::Err),
+            (ChState::Online, true) => (true, "OPEN", Tone::Ok),
+            (ChState::Online, false) => (true, "CLOSED", Tone::Normal),
+        }
+    }
+}
+
+pub struct App {
+    s: Settings,
+    bus: EventBus,
+    events: Receiver<(ChId, Event)>,
+    targets: Vec<Target>,
+    sel_target: usize,
+    channels: Vec<Channel>,
+    sel_ch: Option<ChId>,
+    next_id: ChId,
+    /// 채널 번호 → 이름. 채널을 지워도 남겨서 기록 표의 지난 줄도 이름으로 보인다.
+    names: HashMap<ChId, String>,
+    /// 이름 고치는 칸. Enter 나 칸을 떠날 때 적용한다 (글자마다 바꾸면 송신 목록이 엉뚱한 채널을 따라간다).
+    alias_edit: (ChId, String),
+    log: Vec<(Lvl, String)>,
     msgs: MsgLog,
     t0: Instant,
     repeat: Option<Instant>,
@@ -46,20 +102,23 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let s: Settings = cc.storage.and_then(|st| eframe::get_value(st, KEY)).unwrap_or_default();
+        let mut s: Settings = cc.storage.and_then(|st| eframe::get_value(st, KEY)).unwrap_or_default();
+        s.theme = theme::by_name(&s.theme).name.into();
         theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let (jobs, events) = backend::spawn_worker(move || ctx.request_repaint());
+        let (bus, events) = backend::event_bus(move || ctx.request_repaint());
         let mut app = Self {
             msgs: MsgLog::new(s.rx_max),
             s,
-            jobs,
+            bus,
             events,
             targets: Vec::new(),
             sel_target: 0,
-            connected: None,
-            version: None,
-            can_open: false,
+            channels: Vec::new(),
+            sel_ch: None,
+            next_id: 1,
+            names: HashMap::new(),
+            alias_edit: (0, String::new()),
             log: Vec::new(),
             t0: Instant::now(),
             repeat: None,
@@ -74,109 +133,231 @@ impl App {
         self.t0.elapsed().as_millis() as u64
     }
 
-    fn logln(&mut self, s: impl Into<String>) {
+    fn logln(&mut self, lvl: Lvl, s: impl Into<String>) {
         let t = fmt::time_ms(self.now_ms());
-        self.log.push(format!("[{t}] {}", s.into()));
+        self.log.push((lvl, format!("[{t}] {}", s.into())));
         if self.log.len() > 2000 {
             self.log.drain(..500);
         }
     }
 
-    fn scan(&mut self) {
-        self.targets = backend::scan(self.s.only_fdcan);
-        self.sel_target = self.targets.iter().position(|t| t.name == self.s.last_port).unwrap_or(0);
-        let n = self.targets.len();
-        self.logln(format!("scan: {n} device(s)"));
+    // ── 채널 ──────────────────────────────────────────────────
+
+    fn ch(&self, id: ChId) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
     }
 
-    fn job(&mut self, j: Job) {
-        let _ = self.jobs.send(j);
+    fn ch_mut(&mut self, id: ChId) -> Option<&mut Channel> {
+        self.channels.iter_mut().find(|c| c.id == id)
+    }
+
+    fn sel(&self) -> Option<&Channel> {
+        self.sel_ch.and_then(|id| self.ch(id))
+    }
+
+    fn name(&self, id: ChId) -> String {
+        self.names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"))
+    }
+
+    fn is_added(&self, port: &str) -> bool {
+        self.channels.iter().any(|c| c.cfg.port == port)
+    }
+
+    fn alias_used(&self, alias: &str, except: Option<ChId>) -> bool {
+        self.channels.iter().any(|c| Some(c.id) != except && c.cfg.alias == alias)
+    }
+
+    /// `want` 이 비어 있지 않고 아무도 안 쓰면 그것, 아니면 비어 있는 가장 작은 CANn.
+    fn free_alias(&self, want: &str) -> String {
+        if !want.is_empty() && !self.alias_used(want, None) {
+            return want.into();
+        }
+        (1..).map(|n| format!("CAN{n}")).find(|a| !self.alias_used(a, None)).unwrap_or_default()
+    }
+
+    fn scan(&mut self) {
+        self.targets = backend::scan(self.s.only_fdcan);
+        self.sel_target = self
+            .targets
+            .iter()
+            .position(|t| t.name == self.s.last_port && !self.is_added(&t.name))
+            .or_else(|| self.targets.iter().position(|t| !self.is_added(&t.name)))
+            .unwrap_or(0);
+        let n = self.targets.len();
+        self.logln(Lvl::Info, format!("scan: {n} device(s)"));
+    }
+
+    fn target_addable(&self) -> bool {
+        self.targets.get(self.sel_target).is_some_and(|t| !self.is_added(&t.name))
+    }
+
+    fn add_selected(&mut self) {
+        if let Some(t) = self.targets.get(self.sel_target).cloned() {
+            self.add_channel(t);
+        }
+    }
+
+    fn add_channel(&mut self, t: Target) {
+        if self.is_added(&t.name) {
+            self.logln(Lvl::Warn, format!("{} is already added", t.name));
+            return;
+        }
+        let saved = self.s.channels.iter().find(|c| c.port == t.name).cloned();
+        let want = saved.as_ref().map(|c| c.alias.clone()).unwrap_or_default();
+        let mut cfg = saved.unwrap_or_default();
+        cfg.port = t.name.clone();
+        cfg.alias = self.free_alias(&want);
+
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let jobs = backend::spawn_worker(&self.bus, id);
+        let _ = jobs.send(Job::Connect(t.clone()));
+        self.logln(Lvl::Step, format!("{}: connecting {}", cfg.alias, t.name));
+        self.names.insert(id, cfg.alias.clone());
+        self.s.last_port = t.name.clone();
+        self.channels.push(Channel {
+            id,
+            cfg,
+            target: t,
+            jobs,
+            state: ChState::Connecting,
+            caps: Caps::default(),
+            version: None,
+            can_open: false,
+        });
+        self.sel_ch = Some(id);
+    }
+
+    /// 채널을 지운다. 작업 스레드는 `Job` 보내는 쪽이 사라지면 장치를 닫고 끝난다.
+    fn remove_channel(&mut self, id: ChId) {
+        let Some(i) = self.channels.iter().position(|c| c.id == id) else { return };
+        let c = self.channels.remove(i);
+        self.s.remember(&c.cfg);
+        self.logln(Lvl::Info, format!("{}: removed", c.cfg.alias));
+        if self.sel_ch == Some(id) {
+            self.sel_ch = self.channels.first().map(|c| c.id);
+        }
+    }
+
+    fn reconnect(&mut self, id: ChId) {
+        if let Some(c) = self.ch_mut(id) {
+            c.state = ChState::Connecting;
+            c.job(Job::Connect(c.target.clone()));
+            let msg = format!("{}: connecting {}", c.cfg.alias, c.target.name);
+            self.logln(Lvl::Step, msg);
+        }
+    }
+
+    /// 이름 바꾸기. 비었거나 겹치면 되돌린다. 송신 목록에서 옛 이름을 가리키던 줄도 따라 바꾼다.
+    fn rename(&mut self, id: ChId, new: String) {
+        let new = new.trim().to_string();
+        let Some(old) = self.ch(id).map(|c| c.cfg.alias.clone()) else { return };
+        if new == old {
+            return;
+        }
+        if new.is_empty() || self.alias_used(&new, Some(id)) {
+            self.logln(Lvl::Err, format!("{old}: name '{new}' is empty or in use"));
+            self.alias_edit.1 = old;
+            return;
+        }
+        for l in self.s.tx_lines.iter_mut().filter(|l| l.ch == old) {
+            l.ch = new.clone();
+        }
+        if let Some(c) = self.ch_mut(id) {
+            c.cfg.alias = new.clone();
+        }
+        self.names.insert(id, new.clone());
+        self.logln(Lvl::Info, format!("{old}: renamed to {new}"));
     }
 
     fn drain_events(&mut self) {
-        while let Ok(ev) = self.events.try_recv() {
-            match ev {
-                Event::Log(s) => self.logln(s),
-                Event::DeviceLog(s) => self.logln(format!("dev: {}", s.trim_end())),
-                Event::Connected { target, caps, version } => {
-                    self.logln(format!("connected: {} ({})", target.name, target.kind.label()));
-                    self.s.last_port = target.name.clone();
-                    self.connected = Some((target, caps));
-                    self.version = version;
-                }
-                Event::Disconnected => {
-                    self.logln("disconnected");
-                    self.connected = None;
-                    self.version = None;
-                    self.can_open = false;
-                    self.repeat = None;
-                }
-                Event::CanOpened(o) => self.can_open = o,
-                Event::CanFilter(f) => {
-                    self.s.filter_range = f.ftype == FilterType::Range;
-                    self.s.filter_ext = f.id_type == IdType::Ext;
-                    self.s.filter_id1 = format!("{:X}", f.id1);
-                    self.s.filter_id2 = format!("{:X}", f.id2);
-                }
+        while let Ok((id, ev)) = self.events.try_recv() {
+            // 가장 많이 오는 것. 이름을 만들지 않고 바로 넣는다.
+            let ev = match ev {
                 Event::CanRx(f) => {
                     let t = self.now_ms();
-                    self.msgs.push(t, Dir::Rx, f);
+                    self.msgs.push(t, id, Dir::Rx, f);
+                    continue;
+                }
+                ev => ev,
+            };
+            let name = self.name(id);
+            match ev {
+                Event::CanRx(_) => unreachable!(),
+                Event::Log(lvl, s) => self.logln(lvl, format!("{name}: {s}")),
+                Event::DeviceLog(s) => self.logln(Lvl::Info, format!("{name}: dev: {}", s.trim_end())),
+                Event::Connected { target, caps, version } => {
+                    self.logln(Lvl::Ok, format!("{name}: connected {} ({})", target.name, target.kind.label()));
+                    if let Some(c) = self.ch_mut(id) {
+                        c.state = ChState::Online;
+                        c.caps = caps;
+                        c.version = version;
+                        c.target = target;
+                    }
+                }
+                Event::Disconnected => {
+                    let was = self.ch(id).map(|c| c.state);
+                    if let Some(c) = self.ch_mut(id) {
+                        c.state = ChState::Offline;
+                        c.can_open = false;
+                        c.version = None;
+                    }
+                    if was == Some(ChState::Online) {
+                        self.logln(Lvl::Warn, format!("{name}: disconnected"));
+                    }
+                }
+                Event::CanOpened(o) => {
+                    if let Some(c) = self.ch_mut(id) {
+                        c.can_open = o;
+                    }
+                }
+                Event::CanFilter(f) => {
+                    if let Some(c) = self.ch_mut(id) {
+                        c.cfg.set_filter(&f);
+                    }
                 }
             }
         }
     }
 
-    fn send_selected(&mut self) {
+    fn any_open(&self) -> bool {
+        self.channels.iter().any(|c| c.can_open)
+    }
+
+    /// 고른 줄을 각자의 채널로 보낸다. `manual` 이 아니면(Repeat) 오류를 로그에 찍지 않는다.
+    fn send_selected(&mut self, manual: bool) {
         let mut out = Vec::new();
         let mut errs = Vec::new();
         for (i, l) in self.s.tx_lines.iter().enumerate().filter(|(_, l)| l.selected) {
+            let n = i + 1;
+            let Some(c) = self.channels.iter().find(|c| c.cfg.alias == l.ch) else {
+                errs.push(format!("tx line {n}: no channel '{}'", l.ch));
+                continue;
+            };
+            if !c.can_open {
+                errs.push(format!("tx line {n}: {} is not open", l.ch));
+                continue;
+            }
             match l.to_frame() {
-                Ok(f) => out.push(f),
-                Err(e) => errs.push(format!("tx line {}: {e:?}", i + 1)),
+                Ok(f) => out.push((c.id, f)),
+                Err(e) => errs.push(format!("tx line {n}: {e:?}")),
             }
         }
-        for e in errs {
-            self.logln(e);
+        if manual {
+            for e in errs {
+                self.logln(Lvl::Err, e);
+            }
         }
-        for f in out {
+        for (id, f) in out {
             let t = self.now_ms();
-            self.msgs.push(t, Dir::Tx, f);
-            self.job(Job::CanSend(f));
+            self.msgs.push(t, id, Dir::Tx, f);
+            if let Some(c) = self.ch(id) {
+                c.job(Job::CanSend(f));
+            }
         }
     }
 
     // ── 화면 조각 ─────────────────────────────────────────────
-
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let is_conn = self.connected.is_some();
-            ui.add_enabled_ui(!is_conn, |ui| {
-                let label = self
-                    .targets
-                    .get(self.sel_target)
-                    .map(|t| format!("{} [{}]", t.name, t.kind.label()))
-                    .unwrap_or_else(|| "(no device)".into());
-                egui::ComboBox::from_id_salt("dev").width(320.0).selected_text(label).show_ui(ui, |ui| {
-                    for (i, t) in self.targets.iter().enumerate() {
-                        ui.selectable_value(&mut self.sel_target, i, format!("{} [{}]", t.name, t.kind.label()))
-                            .on_hover_text(&t.desc);
-                    }
-                });
-                if ui.button("Scan").clicked() {
-                    self.scan();
-                }
-                ui.checkbox(&mut self.s.only_fdcan, "FDCAN only");
-            });
-            if is_conn {
-                if ui.button("Disconnect").clicked() {
-                    self.job(Job::Disconnect);
-                }
-            } else if ui.add_enabled(!self.targets.is_empty(), egui::Button::new("Connect")).clicked() {
-                let t = self.targets[self.sel_target].clone();
-                self.job(Job::Connect(t));
-            }
-        });
-    }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let config = egui::containers::menu::MenuConfig::new().style(theme::menu_style);
@@ -193,32 +374,27 @@ impl App {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Device", |ui| {
-                let is_conn = self.connected.is_some();
-                if ui.add_enabled(!is_conn, egui::Button::new("Scan")).clicked() {
+            ui.menu_button("Channel", |ui| {
+                let scan = egui::Button::new("Scan devices").shortcut_text(ui.ctx().format_shortcut(&KEY_SCAN));
+                if ui.add(scan).clicked() {
                     self.scan();
                 }
-                ui.add_enabled(!is_conn, egui::Checkbox::new(&mut self.s.only_fdcan, "FDCAN only"));
-                ui.separator();
-                if is_conn {
-                    if ui.button("Disconnect").clicked() {
-                        self.job(Job::Disconnect);
-                    }
-                } else if ui.add_enabled(!self.targets.is_empty(), egui::Button::new("Connect")).clicked() {
-                    let t = self.targets[self.sel_target].clone();
-                    self.job(Job::Connect(t));
+                ui.checkbox(&mut self.s.only_fdcan, "FDCAN only");
+                if ui.add_enabled(self.target_addable(), egui::Button::new("Add selected device")).clicked() {
+                    self.add_selected();
                 }
-                let led = self.connected.as_ref().is_some_and(|(_, c)| c.led);
-                if ui.add_enabled(led, egui::Button::new("Blink LED")).clicked() {
-                    self.job(Job::Led);
+                ui.separator();
+                self.channel_actions(ui);
+                ui.separator();
+                let send = egui::Button::new("Send selected lines").shortcut_text(ui.ctx().format_shortcut(&KEY_SEND));
+                if ui.add_enabled(self.any_open(), send).clicked() {
+                    self.send_selected(true);
                 }
             });
             ui.menu_button("View", |ui| {
-                ui.menu_button("Theme", |ui| {
-                    for p in theme::ALL {
-                        ui.radio_value(&mut self.s.theme, p.name.to_string(), p.name);
-                    }
-                });
+                for p in theme::ALL {
+                    ui.radio_value(&mut self.s.theme, p.name.to_string(), p.label);
+                }
                 ui.menu_button("Font size", |ui| {
                     for px in theme::FONT_SIZES {
                         ui.radio_value(&mut self.s.font_px, px, format!("{px} px"));
@@ -226,12 +402,346 @@ impl App {
                 });
                 ui.separator();
                 ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
+                ui.checkbox(&mut self.s.show_log, "Log panel");
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("About").clicked() {
                     self.show_about = true;
                 }
             });
+        });
+    }
+
+    /// 고른 채널에 대한 버튼: 다시 연결 · 연결 끊기 · 지우기 · LED. 메뉴와 왼쪽 패널이 같이 쓴다.
+    fn channel_actions(&mut self, ui: &mut egui::Ui) {
+        let Some((id, state, led)) = self.sel().map(|c| (c.id, c.state, c.caps.led)) else {
+            ui.add_enabled(false, egui::Button::new("Remove"));
+            return;
+        };
+        let online = state == ChState::Online;
+        if state == ChState::Offline {
+            if ui.button("Reconnect").clicked() {
+                self.reconnect(id);
+            }
+        } else if ui.add_enabled(online, egui::Button::new("Disconnect")).clicked() {
+            if let Some(c) = self.ch(id) {
+                c.job(Job::Disconnect);
+            }
+        }
+        if ui.button("Remove").clicked() {
+            self.remove_channel(id);
+        }
+        if online && led && ui.button("Blink LED").clicked() {
+            if let Some(c) = self.ch(id) {
+                c.job(Job::Led);
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            theme::field(ui, "Device");
+            let used: Vec<bool> = self.targets.iter().map(|t| self.is_added(&t.name)).collect();
+            let text = |t: &Target, used: bool| {
+                format!("{} [{}]{}", t.name, t.kind.label(), if used { " (added)" } else { "" })
+            };
+            let label = self
+                .targets
+                .get(self.sel_target)
+                .map(|t| text(t, used[self.sel_target]))
+                .unwrap_or_else(|| "(no device)".into());
+            egui::ComboBox::from_id_salt("dev").width(360.0).selected_text(label).show_ui(ui, |ui| {
+                for (i, t) in self.targets.iter().enumerate() {
+                    ui.add_enabled_ui(!used[i], |ui| {
+                        ui.selectable_value(&mut self.sel_target, i, text(t, used[i])).on_hover_text(&t.desc);
+                    });
+                }
+            });
+            if ui.button("Scan").clicked() {
+                self.scan();
+            }
+            ui.checkbox(&mut self.s.only_fdcan, "FDCAN only");
+            if ui.add_enabled(self.target_addable(), egui::Button::new("Add")).clicked() {
+                self.add_selected();
+            }
+        });
+    }
+
+    fn left_panel(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Channels");
+        if self.channels.is_empty() {
+            ui.weak("No channel. Pick a device above and press Add.");
+        }
+        let mut pick = None;
+        for c in &self.channels {
+            let (on, st, t) = c.status();
+            ui.horizontal(|ui| {
+                theme::dot(ui, on, t);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    let text = format!("{:<6} {:<10} {}", c.cfg.alias, st, c.cfg.port_short());
+                    let r = ui.selectable_label(self.sel_ch == Some(c.id), text).on_hover_text(&c.target.desc);
+                    if r.clicked() {
+                        pick = Some(c.id);
+                    }
+                });
+            });
+        }
+        if pick.is_some() {
+            self.sel_ch = pick;
+        }
+        ui.horizontal(|ui| self.channel_actions(ui));
+
+        let Some(id) = self.sel_ch.filter(|id| self.ch(*id).is_some()) else { return };
+        if self.alias_edit.0 != id {
+            self.alias_edit = (id, self.ch(id).map(|c| c.cfg.alias.clone()).unwrap_or_default());
+        }
+
+        ui.add_space(12.0);
+        theme::section(ui, "Device");
+        let mut commit = false;
+        egui::Grid::new("dev_info").num_columns(2).show(ui, |ui| {
+            theme::field(ui, "Name");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.alias_edit.1).desired_width(120.0));
+            commit = r.lost_focus();
+            ui.end_row();
+            let Some(c) = self.ch(id) else { return };
+            theme::field(ui, "Port");
+            ui.label(&c.cfg.port).on_hover_text(&c.target.desc);
+            ui.end_row();
+            if let Some(v) = &c.version {
+                theme::field(ui, "Boot");
+                ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
+                ui.end_row();
+                theme::field(ui, "Firm");
+                ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
+                ui.end_row();
+            }
+        });
+        if commit {
+            let new = self.alias_edit.1.clone();
+            self.rename(id, new);
+        }
+
+        ui.add_space(12.0);
+        theme::section(ui, "Bus");
+        let Some(c) = self.ch_mut(id) else { return };
+        let online = c.state == ChState::Online;
+        let caps = c.caps;
+        let editable = online && !c.can_open;
+        ui.add_enabled_ui(editable, |ui| {
+            egui::Grid::new("open").num_columns(2).show(ui, |ui| {
+                if caps.modes || !online {
+                    theme::field(ui, "Mode");
+                    egui::ComboBox::from_id_salt("mode").selected_text(MODES[c.cfg.mode as usize % 3]).show_ui(
+                        ui,
+                        |ui| {
+                            for (i, m) in MODES.iter().enumerate() {
+                                ui.selectable_value(&mut c.cfg.mode, i as u8, *m);
+                            }
+                        },
+                    );
+                    ui.end_row();
+                }
+                theme::field(ui, "Nominal");
+                rate_combo(ui, "nom", &mut c.cfg.nominal, true);
+                ui.end_row();
+                theme::field(ui, "FD");
+                ui.horizontal(|ui| {
+                    ui.add_enabled(caps.fd || !online, egui::Checkbox::new(&mut c.cfg.fd, "FD"));
+                    ui.add_enabled(c.cfg.fd, egui::Checkbox::new(&mut c.cfg.brs, "BRS"));
+                });
+                ui.end_row();
+                theme::field(ui, "Data");
+                ui.add_enabled_ui(c.cfg.fd && c.cfg.brs, |ui| rate_combo(ui, "data", &mut c.cfg.data, false));
+                ui.end_row();
+            });
+        });
+        ui.horizontal(|ui| {
+            if !c.can_open {
+                if ui.add_enabled(online, egui::Button::new("Open")).clicked() {
+                    c.job(Job::CanOpen(c.cfg.open_opt()));
+                }
+            } else if ui.button("Close").clicked() {
+                c.job(Job::CanClose);
+            }
+            let (_, st, t) = c.status();
+            ui.label(theme::text(ui, st, t));
+        });
+
+        if caps.hw_filter || !online {
+            ui.add_space(12.0);
+            theme::section(ui, "HW filter");
+            let mut bad = false;
+            ui.add_enabled_ui(c.can_open, |ui| {
+                egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
+                    theme::field(ui, "Type");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut c.cfg.filter_range, false, "MASK");
+                        ui.radio_value(&mut c.cfg.filter_range, true, "RANGE");
+                    });
+                    ui.end_row();
+                    theme::field(ui, "ID");
+                    ui.checkbox(&mut c.cfg.filter_ext, "Ext");
+                    ui.end_row();
+                    theme::field(ui, if c.cfg.filter_range { "From" } else { "ID" });
+                    ui.text_edit_singleline(&mut c.cfg.filter_id1);
+                    ui.end_row();
+                    theme::field(ui, if c.cfg.filter_range { "To" } else { "Mask" });
+                    ui.text_edit_singleline(&mut c.cfg.filter_id2);
+                    ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Set").clicked() {
+                        match c.cfg.filter() {
+                            Some(f) => c.job(Job::CanSetFilter(f)),
+                            None => bad = true,
+                        }
+                    }
+                    if ui.button("Get").clicked() {
+                        c.job(Job::CanGetFilter);
+                    }
+                });
+            });
+            if bad {
+                let name = self.name(id);
+                self.logln(Lvl::Err, format!("{name}: filter: bad hex"));
+            }
+        }
+    }
+
+    fn msg_table(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Trace");
+        ui.horizontal(|ui| {
+            if ui.button("Clear").clicked() {
+                self.msgs.clear();
+            }
+            ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
+            ui.weak(format!("{} / {} rows", self.msgs.len(), self.msgs.capacity()));
+        });
+        let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+        let rx_col = ui.visuals().text_color();
+        let tx_col = theme::tone(ui, Tone::Info);
+        let names = &self.names;
+        TableBuilder::new(ui)
+            .id_salt("msgs")
+            .striped(true)
+            .stick_to_bottom(self.s.auto_scroll)
+            .column(Column::exact(90.0))
+            .column(Column::exact(60.0))
+            .column(Column::exact(80.0))
+            .column(Column::exact(40.0))
+            .column(Column::exact(100.0))
+            .column(Column::exact(36.0))
+            .column(Column::remainder())
+            .header(row_h, |mut h| {
+                for t in ["Time", "Ch", "ID", "Dir", "Type", "Len", "Data"] {
+                    h.col(|ui| {
+                        theme::head(ui, t);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(row_h, self.msgs.len(), |mut row| {
+                    let Some(e) = self.msgs.get(row.index()) else { return };
+                    let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
+                    let cells = [
+                        fmt::time_ms(e.t_ms),
+                        names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
+                        fmt::id(&e.frame),
+                        if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
+                        fmt::kind(&e.frame).into(),
+                        e.frame.len.to_string(),
+                        fmt::data_hex(&e.frame),
+                    ];
+                    for c in cells {
+                        row.col(|ui| {
+                            ui.label(RichText::new(c).color(col));
+                        });
+                    }
+                });
+            });
+    }
+
+    fn tx_list(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Transmit");
+        let can_send = self.any_open();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
+                self.send_selected(true);
+            }
+            let rep = if self.repeat.is_some() { "Stop" } else { "Repeat" };
+            if ui.add_enabled(can_send, egui::Button::new(rep)).clicked() {
+                self.repeat = if self.repeat.is_some() { None } else { Some(Instant::now()) };
+            }
+            ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(1..=60_000).suffix(" ms"));
+            if ui.button("+ Line").clicked() {
+                let mut l = self.s.tx_lines.last().cloned().unwrap_or_default();
+                if let Some(c) = self.sel() {
+                    l.ch = c.cfg.alias.clone();
+                }
+                self.s.tx_lines.push(l);
+            }
+        });
+        let aliases: Vec<String> = self.channels.iter().map(|c| c.cfg.alias.clone()).collect();
+        let mut del = None;
+        egui::ScrollArea::vertical().id_salt("txs").auto_shrink(false).show(ui, |ui| {
+            egui::Grid::new("txgrid").striped(true).num_columns(9).show(ui, |ui| {
+                for h in ["Sel", "Ch", "ID (hex)", "Ext", "FD", "BRS", "DLC", "Data (hex)", ""] {
+                    theme::head(ui, h);
+                }
+                ui.end_row();
+                for (i, l) in self.s.tx_lines.iter_mut().enumerate() {
+                    tx_row(ui, i, l, &aliases);
+                    if ui.small_button("x").clicked() {
+                        del = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(i) = del {
+            self.s.tx_lines.remove(i);
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if self.channels.is_empty() {
+                theme::dot(ui, false, Tone::Dim);
+                ui.label(theme::text(ui, "no channel", Tone::Dim));
+                theme::sep(ui);
+            }
+            for c in &self.channels {
+                let (on, st, t) = c.status();
+                theme::dot(ui, on, t);
+                ui.label(&c.cfg.alias);
+                ui.label(theme::text(ui, st, t));
+                theme::sep(ui);
+            }
+            ui.label(format!("RX {}  TX {}", self.msgs.rx_count(), self.msgs.tx_count()));
+            if self.repeat.is_some() {
+                theme::sep(ui);
+                ui.label(theme::text(ui, format!("REPEAT {} ms", self.s.repeat_ms), Tone::Info));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ctx = ui.ctx().clone();
+                let hint = format!("{} send · {} scan", ctx.format_shortcut(&KEY_SEND), ctx.format_shortcut(&KEY_SCAN));
+                ui.label(theme::text(ui, hint, Tone::Dim));
+            });
+        });
+    }
+
+    fn log_panel(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Log");
+        ui.horizontal(|ui| {
+            if ui.button("Clear").clicked() {
+                self.log.clear();
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("logs").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+            for (lvl, l) in &self.log {
+                ui.label(theme::text(ui, l, lvl_tone(*lvl)));
+            }
         });
     }
 
@@ -249,214 +759,6 @@ impl App {
                 ui.weak("Font: BaramCanMono, based on D2Coding (SIL OFL 1.1)");
             });
     }
-
-    fn left_panel(&mut self, ui: &mut egui::Ui) {
-        let caps = self.connected.as_ref().map(|(_, c)| *c).unwrap_or_default();
-        theme::section(ui, "Device");
-        match (&self.connected, &self.version) {
-            (Some((t, _)), Some(v)) => {
-                ui.label(&t.name);
-                ui.label(format!("boot {} {}", v.boot.name_str(), v.boot.version_str()));
-                ui.label(format!("firm {} {}", v.firm.name_str(), v.firm.version_str()));
-            }
-            (Some((t, _)), None) => {
-                ui.label(&t.name);
-            }
-            _ => {
-                ui.weak("not connected");
-            }
-        }
-        if caps.led && ui.button("LED").clicked() {
-            self.job(Job::Led);
-        }
-        ui.add_space(12.0);
-        theme::section(ui, "CAN");
-        let editable = self.connected.is_some() && !self.can_open;
-        ui.add_enabled_ui(editable, |ui| {
-            egui::Grid::new("open").num_columns(2).show(ui, |ui| {
-                if caps.modes || self.connected.is_none() {
-                    ui.label("Mode");
-                    egui::ComboBox::from_id_salt("mode").selected_text(MODES[self.s.mode as usize % 3]).show_ui(
-                        ui,
-                        |ui| {
-                            for (i, m) in MODES.iter().enumerate() {
-                                ui.selectable_value(&mut self.s.mode, i as u8, *m);
-                            }
-                        },
-                    );
-                    ui.end_row();
-                }
-                ui.label("Nominal");
-                rate_combo(ui, "nom", &mut self.s.nominal, true);
-                ui.end_row();
-                ui.label("FD");
-                ui.horizontal(|ui| {
-                    ui.add_enabled(caps.fd || self.connected.is_none(), egui::Checkbox::new(&mut self.s.fd, "FD"));
-                    ui.add_enabled(self.s.fd, egui::Checkbox::new(&mut self.s.brs, "BRS"));
-                });
-                ui.end_row();
-                ui.label("Data");
-                ui.add_enabled_ui(self.s.fd && self.s.brs, |ui| rate_combo(ui, "data", &mut self.s.data, false));
-                ui.end_row();
-            });
-        });
-        ui.horizontal(|ui| {
-            if !self.can_open {
-                if ui.add_enabled(self.connected.is_some(), egui::Button::new("Open")).clicked() {
-                    let o = self.s.open_opt();
-                    self.job(Job::CanOpen(o));
-                }
-            } else if ui.button("Close").clicked() {
-                self.job(Job::CanClose);
-                self.repeat = None;
-            }
-            let (txt, col) = if self.can_open {
-                ("OPEN", ui.visuals().strong_text_color())
-            } else {
-                ("CLOSED", ui.visuals().weak_text_color())
-            };
-            ui.label(RichText::new(txt).color(col));
-        });
-        if caps.hw_filter || self.connected.is_none() {
-            ui.add_space(12.0);
-            theme::section(ui, "Filter");
-            ui.add_enabled_ui(self.can_open, |ui| {
-                egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
-                    ui.label("Type");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.s.filter_range, false, "MASK");
-                        ui.radio_value(&mut self.s.filter_range, true, "RANGE");
-                    });
-                    ui.end_row();
-                    ui.label("ID");
-                    ui.checkbox(&mut self.s.filter_ext, "Ext");
-                    ui.end_row();
-                    ui.label(if self.s.filter_range { "From" } else { "ID" });
-                    ui.text_edit_singleline(&mut self.s.filter_id1);
-                    ui.end_row();
-                    ui.label(if self.s.filter_range { "To" } else { "Mask" });
-                    ui.text_edit_singleline(&mut self.s.filter_id2);
-                    ui.end_row();
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Set").clicked() {
-                        match self.s.filter() {
-                            Some(f) => self.job(Job::CanSetFilter(f)),
-                            None => self.logln("filter: bad hex"),
-                        }
-                    }
-                    if ui.button("Get").clicked() {
-                        self.job(Job::CanGetFilter);
-                    }
-                });
-            });
-        }
-    }
-
-    fn msg_table(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Messages");
-        ui.horizontal(|ui| {
-            if ui.button("Clear").clicked() {
-                self.msgs.clear();
-            }
-            ui.checkbox(&mut self.s.auto_scroll, "Auto scroll");
-            ui.weak(format!("{} / {} rows", self.msgs.len(), self.msgs.capacity()));
-        });
-        let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-        let rx_col = ui.visuals().text_color();
-        let tx_col = ui.visuals().widgets.hovered.fg_stroke.color;
-        TableBuilder::new(ui)
-            .id_salt("msgs")
-            .striped(true)
-            .stick_to_bottom(self.s.auto_scroll)
-            .column(Column::exact(90.0))
-            .column(Column::exact(80.0))
-            .column(Column::exact(40.0))
-            .column(Column::exact(100.0))
-            .column(Column::exact(36.0))
-            .column(Column::remainder())
-            .header(row_h, |mut h| {
-                for t in ["Time", "ID", "Dir", "Type", "Len", "Data"] {
-                    h.col(|ui| {
-                        ui.strong(t);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(row_h, self.msgs.len(), |mut row| {
-                    let Some(e) = self.msgs.get(row.index()) else { return };
-                    let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
-                    let cells = [
-                        fmt::time_ms(e.t_ms),
-                        fmt::id(&e.frame),
-                        if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
-                        fmt::kind(&e.frame).into(),
-                        e.frame.len.to_string(),
-                        fmt::data_hex(&e.frame),
-                    ];
-                    for c in cells {
-                        row.col(|ui| {
-                            ui.label(RichText::new(c).color(col));
-                        });
-                    }
-                });
-            });
-    }
-
-    fn tx_list(&mut self, ui: &mut egui::Ui) {
-        let can_send = self.can_open;
-        theme::section(ui, "Send");
-        ui.horizontal(|ui| {
-            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
-                self.send_selected();
-            }
-            let rep = if self.repeat.is_some() { "Stop" } else { "Repeat" };
-            if ui.add_enabled(can_send, egui::Button::new(rep)).clicked() {
-                self.repeat = if self.repeat.is_some() { None } else { Some(Instant::now()) };
-            }
-            ui.add(egui::DragValue::new(&mut self.s.repeat_ms).range(1..=60_000).suffix(" ms"));
-            if ui.button("+ Line").clicked() {
-                let l = self.s.tx_lines.last().cloned().unwrap_or_default();
-                self.s.tx_lines.push(l);
-            }
-        });
-        let mut del = None;
-        egui::ScrollArea::vertical().id_salt("txs").show(ui, |ui| {
-            egui::Grid::new("txgrid").striped(true).num_columns(8).show(ui, |ui| {
-                for h in ["Sel", "ID (hex)", "Ext", "FD", "BRS", "DLC", "Data (hex)", ""] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for (i, l) in self.s.tx_lines.iter_mut().enumerate() {
-                    tx_row(ui, i, l);
-                    if ui.small_button("x").clicked() {
-                        del = Some(i);
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        if let Some(i) = del {
-            self.s.tx_lines.remove(i);
-        }
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            match &self.connected {
-                Some((t, _)) => ui.label(format!("{} [{}]", t.name, t.kind.label())),
-                None => ui.weak("offline"),
-            };
-            ui.separator();
-            ui.label(if self.can_open { "CAN OPEN" } else { "CAN CLOSED" });
-            ui.separator();
-            ui.label(format!("RX {}  TX {}", self.msgs.rx_count(), self.msgs.tx_count()));
-            if self.repeat.is_some() {
-                ui.separator();
-                ui.label(format!("repeat {} ms", self.s.repeat_ms));
-            }
-        });
-    }
 }
 
 fn rate_combo(ui: &mut egui::Ui, id: &str, v: &mut u8, nominal: bool) {
@@ -467,8 +769,15 @@ fn rate_combo(ui: &mut egui::Ui, id: &str, v: &mut u8, nominal: bool) {
     });
 }
 
-fn tx_row(ui: &mut egui::Ui, i: usize, l: &mut TxLine) {
+fn tx_row(ui: &mut egui::Ui, i: usize, l: &mut TxLine, aliases: &[String]) {
     ui.checkbox(&mut l.selected, "");
+    let known = aliases.contains(&l.ch);
+    let ch_text = if known { RichText::new(&l.ch) } else { RichText::new(&l.ch).color(ui.visuals().error_fg_color) };
+    egui::ComboBox::from_id_salt(("ch", i)).width(70.0).selected_text(ch_text).show_ui(ui, |ui| {
+        for a in aliases {
+            ui.selectable_value(&mut l.ch, a.clone(), a);
+        }
+    });
     ui.add_sized([90.0, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut l.id_hex));
     ui.checkbox(&mut l.ext, "");
     ui.checkbox(&mut l.fd, "");
@@ -496,46 +805,63 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let want = (self.s.theme.clone(), self.s.font_px);
         if want != self.theme_applied {
-            let p = theme::ALL.iter().find(|p| p.name == self.s.theme).copied().unwrap_or(theme::MONO);
-            theme::apply(ctx, &p, self.s.font_px);
+            theme::apply(ctx, &theme::by_name(&self.s.theme), self.s.font_px);
             self.theme_applied = want;
         }
         self.drain_events();
+        if ctx.input_mut(|i| i.consume_shortcut(&KEY_SCAN)) {
+            self.scan();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&KEY_SEND)) && self.any_open() {
+            self.send_selected(true);
+        }
         if let Some(next) = self.repeat {
-            let now = Instant::now();
-            if now >= next {
-                self.send_selected();
-                self.repeat = Some(now + Duration::from_millis(self.s.repeat_ms.max(1) as u64));
+            if !self.any_open() {
+                self.repeat = None;
+                self.logln(Lvl::Warn, "repeat stopped: no open channel");
+            } else {
+                let now = Instant::now();
+                if now >= next {
+                    self.send_selected(false);
+                    self.repeat = Some(now + Duration::from_millis(self.s.repeat_ms.max(1) as u64));
+                }
+                ctx.request_repaint_after(Duration::from_millis(self.s.repeat_ms.clamp(1, 50) as u64));
             }
-            ctx.request_repaint_after(Duration::from_millis(self.s.repeat_ms.clamp(1, 50) as u64));
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let frame = theme::panel_frame(ui.style());
+        let frame = theme::panel_frame(ui);
         egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("top").frame(frame).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| self.status_bar(ui));
-        egui::Panel::bottom("log").frame(frame).resizable(true).default_size(140.0).show(ui, |ui| {
-            theme::section(ui, "Log");
-            ui.horizontal(|ui| {
-                if ui.button("Clear").clicked() {
-                    self.log.clear();
-                }
-            });
-            egui::ScrollArea::vertical().id_salt("logs").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                for l in &self.log {
-                    ui.label(l);
-                }
-            });
+        if self.s.show_log {
+            egui::Panel::bottom("log")
+                .frame(frame)
+                .resizable(true)
+                .default_size(140.0)
+                .min_size(90.0)
+                .show(ui, |ui| self.log_panel(ui));
+        }
+        // 내용이 패널보다 길면 스크롤한다. 스크롤이 없으면 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려진다.
+        egui::Panel::left("left").frame(frame).resizable(true).default_size(300.0).min_size(240.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("left_scroll").auto_shrink(false).show(ui, |ui| self.left_panel(ui));
         });
-        egui::Panel::left("left").frame(frame).resizable(true).default_size(280.0).show(ui, |ui| self.left_panel(ui));
-        egui::Panel::bottom("tx").frame(frame).resizable(true).default_size(200.0).show(ui, |ui| self.tx_list(ui));
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| self.msg_table(ui));
+        egui::Panel::bottom("tx")
+            .frame(frame)
+            .resizable(true)
+            .default_size(200.0)
+            .min_size(120.0)
+            .show(ui, |ui| self.tx_list(ui));
+        let central = theme::central_frame(ui);
+        egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        for c in &self.channels {
+            self.s.remember(&c.cfg);
+        }
         eframe::set_value(storage, KEY, &self.s);
     }
 }

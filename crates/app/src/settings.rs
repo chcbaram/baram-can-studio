@@ -2,7 +2,7 @@
 //! 원본은 config.ini 와 송신 목록 파일을 따로 썼다.
 
 use baram_can_core::txlist::TxLine;
-use baram_can_proto::can::{Bitrate, FilterType, FrameFormat, IdType, Mode, OpenOpt};
+use baram_can_proto::can::{Bitrate, Filter, FilterType, FrameFormat, IdType, Mode, OpenOpt};
 use serde::{Deserialize, Serialize};
 
 pub const KEY: &str = "baram-can-studio";
@@ -13,7 +13,52 @@ pub struct Settings {
     pub theme: String,
     pub font_px: f32,
     pub only_fdcan: bool,
+    /// 장치 목록에서 마지막으로 고른 포트.
     pub last_port: String,
+    /// 채널 설정. 장치 경로(`port`)로 찾는다. 한 번 붙였던 장치는 다시 붙일 때 이름 · 설정을 되살린다.
+    pub channels: Vec<ChCfg>,
+    pub rx_max: usize,
+    pub auto_scroll: bool,
+    pub show_log: bool,
+    pub repeat_ms: u32,
+    pub tx_lines: Vec<TxLine>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            font_px: 14.0,
+            only_fdcan: true,
+            last_port: String::new(),
+            channels: Vec::new(),
+            rx_max: 10_000,
+            auto_scroll: true,
+            show_log: true,
+            repeat_ms: 100,
+            tx_lines: vec![TxLine::default()],
+        }
+    }
+}
+
+impl Settings {
+    /// 저장된 채널 설정을 고친다 (없으면 더한다).
+    pub fn remember(&mut self, cfg: &ChCfg) {
+        match self.channels.iter_mut().find(|c| c.port == cfg.port) {
+            Some(c) => *c = cfg.clone(),
+            None => self.channels.push(cfg.clone()),
+        }
+    }
+}
+
+/// 채널(장치) 하나의 설정: 이름, CAN 열기 옵션, 하드웨어 필터.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChCfg {
+    /// 장치 경로. 예) /dev/cu.usbmodem1412102, COM5
+    pub port: String,
+    /// 화면에 보이는 이름. 예) CAN1
+    pub alias: String,
     /// 0 NORMAL, 1 MONITOR, 2 LOOPBACK
     pub mode: u8,
     pub fd: bool,
@@ -24,19 +69,13 @@ pub struct Settings {
     pub filter_ext: bool,
     pub filter_id1: String,
     pub filter_id2: String,
-    pub rx_max: usize,
-    pub auto_scroll: bool,
-    pub repeat_ms: u32,
-    pub tx_lines: Vec<TxLine>,
 }
 
-impl Default for Settings {
+impl Default for ChCfg {
     fn default() -> Self {
         Self {
-            theme: "mono".into(),
-            font_px: 14.0,
-            only_fdcan: true,
-            last_port: String::new(),
+            port: String::new(),
+            alias: "CAN1".into(),
             mode: 0,
             fd: true,
             brs: true,
@@ -46,15 +85,11 @@ impl Default for Settings {
             filter_ext: false,
             filter_id1: "0".into(),
             filter_id2: "0".into(),
-            rx_max: 10_000,
-            auto_scroll: true,
-            repeat_ms: 100,
-            tx_lines: vec![TxLine::default()],
         }
     }
 }
 
-impl Settings {
+impl ChCfg {
     pub fn open_opt(&self) -> OpenOpt {
         OpenOpt {
             mode: match self.mode {
@@ -72,12 +107,24 @@ impl Settings {
         }
     }
 
-    pub fn filter(&self) -> Option<baram_can_proto::can::Filter> {
-        Some(baram_can_proto::can::Filter {
+    pub fn filter(&self) -> Option<Filter> {
+        Some(Filter {
             ftype: if self.filter_range { FilterType::Range } else { FilterType::Mask },
             id_type: if self.filter_ext { IdType::Ext } else { IdType::Std },
             id1: u32::from_str_radix(self.filter_id1.trim(), 16).ok()?,
             id2: u32::from_str_radix(self.filter_id2.trim(), 16).ok()?,
         })
+    }
+
+    pub fn set_filter(&mut self, f: &Filter) {
+        self.filter_range = f.ftype == FilterType::Range;
+        self.filter_ext = f.id_type == IdType::Ext;
+        self.filter_id1 = format!("{:X}", f.id1);
+        self.filter_id2 = format!("{:X}", f.id2);
+    }
+
+    /// 짧게 보여 줄 장치 이름. 경로의 마지막 부분.
+    pub fn port_short(&self) -> &str {
+        self.port.rsplit(['/', '\\']).next().unwrap_or(&self.port)
     }
 }

@@ -12,7 +12,7 @@ use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
 use baram_can_proto::{cmd, err, packet, PacketType, Parser};
 
-use super::{Caps, Device, Emitter, Event, Kind, Target};
+use super::{Caps, Device, Emitter, Event, Kind, Lvl, Target};
 
 /// stm32g4-fdcan USB CDC 의 VID/PID (원본 btnScan 과 같음).
 pub const VID: u16 = 0x0483;
@@ -67,8 +67,14 @@ pub struct Fdcan {
 impl Fdcan {
     pub fn open(name: &str, em: Emitter) -> Result<Self, String> {
         // USB CDC 라 baud 는 의미 없다. 원본은 600 을 넣었다.
-        let port =
-            serialport::new(name, 115_200).timeout(Duration::from_millis(20)).open().map_err(|e| e.to_string())?;
+        let open = |baud| serialport::new(name, baud).timeout(Duration::from_millis(20)).open();
+        // macOS 의 serialport 는 baud 를 IOSSIOSPEED ioctl 로 넣는데, pty(가짜 장치)에서는 ENOTTY 로 실패한다.
+        // baud 0 이면 그 ioctl 을 건너뛴다.
+        let port = match open(115_200) {
+            Err(_) if cfg!(target_os = "macos") => open(0),
+            r => r,
+        }
+        .map_err(|e| e.to_string())?;
         let _ = port.clear(serialport::ClearBuffer::All);
         let reader = port.try_clone().map_err(|e| e.to_string())?;
         let (resp_tx, resp_rx) = mpsc::channel();
@@ -175,7 +181,7 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::TimedOut => continue,
             Err(e) => {
-                em.send_quiet(Event::Log(format!("rx error: {e}")));
+                em.send_quiet(Event::Log(Lvl::Err, format!("rx error: {e}")));
                 em.send(Event::Disconnected);
                 break;
             }
@@ -186,7 +192,7 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
             let p = match r {
                 Ok(p) => p,
                 Err(e) => {
-                    em.send_quiet(Event::Log(format!("rx {e:?}")));
+                    em.send_quiet(Event::Log(Lvl::Warn, format!("rx {e:?}")));
                     woke = true;
                     continue;
                 }

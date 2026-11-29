@@ -22,6 +22,9 @@ python3 tools/fake_fdcan.py   # 보드 흉내. 찍힌 경로를 BARAM_CAN_PORT �
 - 화면 스레드에서 블로킹 I/O 금지. 응답을 기다리는 일은 `backend::Job` 으로 작업 스레드에 보낸다.
 - 장치마다 다른 기능은 `Caps` 로 켜고 끈다. 화면 코드에서 장치 종류(`Kind`)로 분기하지 않는다.
 - egui 는 0.37: `App::ui(ui, frame)` / `App::logic(ctx, frame)`, 패널은 `egui::Panel::top("id").show(ui, ..)`. 예전 `update()` · `TopBottomPanel` 예제를 따르지 않는다.
-- 색과 글꼴은 `crates/app/src/theme.rs` 에서만 정한다. 값은 baram-term retro-ui `theme.py` 와 맞춘다.
+- 색과 글꼴은 `crates/app/src/theme.rs` 에서만 정한다. 테마는 Dark · Light 두 가지. 화면 코드는 색 값을 쓰지 않고 `theme::Tone`(Ok · Info · Warn · Err · Dim · Head)으로 받는다.
+- `ui.strong()` 을 쓰지 않는다. egui 는 버튼 누름(active) 글자색을 strong 글자색으로도 쓴다. 제목 · 표 머리는 `theme::head`.
+- 눈 피로 규칙(`theme.rs` 머리 주석): 완전한 검정 · 순백 금지, 글자 대비 10 : 1 안팎, 영역은 선 대신 바탕 명도로, 큰 밝은 면(흰 반전 막대 등) 금지.
+- 장치 하나 = 채널 하나. 채널 번호(`ChId`)는 실행 중에만 쓰고, 저장할 때는 채널 이름(CAN1 …)이나 장치 경로를 쓴다.
 - 화면 문구는 영문 (한글 글꼴을 넣기 전까지). 주석과 문서는 한국어.
 - 원본 Python: `~/hdd/git/stm32g4-fdcan/software/fdcan-gui/` — 동작이 애매하면 원본을 기준으로 한다.

@@ -15,6 +15,8 @@ pub struct Entry {
     pub seq: u64,
     /// 호스트 시각(ms). 시계는 호출하는 쪽이 준다 (no_std 라서).
     pub t_ms: u64,
+    /// 채널 번호. 어느 장치에서 온(나간) 것인지. 번호와 이름의 대응은 앱이 갖는다.
+    pub ch: u8,
     pub dir: Dir,
     pub frame: Frame,
 }
@@ -33,7 +35,7 @@ impl MsgLog {
         Self { cap: cap.max(1), next_seq: 0, rx_count: 0, tx_count: 0, items: VecDeque::with_capacity(cap.min(4096)) }
     }
 
-    pub fn push(&mut self, t_ms: u64, dir: Dir, frame: Frame) {
+    pub fn push(&mut self, t_ms: u64, ch: u8, dir: Dir, frame: Frame) {
         if self.items.len() == self.cap {
             self.items.pop_front();
         }
@@ -41,7 +43,7 @@ impl MsgLog {
             Dir::Rx => self.rx_count += 1,
             Dir::Tx => self.tx_count += 1,
         }
-        self.items.push_back(Entry { seq: self.next_seq, t_ms, dir, frame });
+        self.items.push_back(Entry { seq: self.next_seq, t_ms, ch, dir, frame });
         self.next_seq += 1;
     }
 
@@ -88,11 +90,13 @@ mod tests {
         let mut l = MsgLog::new(3);
         for i in 0..5 {
             let f = Frame { id: i, ..Default::default() };
-            l.push(i as u64, Dir::Rx, f);
+            l.push(i as u64, (i % 2) as u8, Dir::Rx, f);
         }
         assert_eq!(l.len(), 3);
         assert_eq!(l.get(0).unwrap().frame.id, 2);
         assert_eq!(l.get(0).unwrap().seq, 2);
+        assert_eq!(l.get(0).unwrap().ch, 0);
+        assert_eq!(l.get(1).unwrap().ch, 1);
         assert_eq!(l.rx_count(), 5);
     }
 }

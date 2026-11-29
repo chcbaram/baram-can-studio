@@ -19,8 +19,9 @@
 | 항목 | 상태 | 확인 방법 |
 |---|---|---|
 | `proto`: 패킷 인코딩·파서, 명령 번호, 오류 코드, CAN · 부트 payload, CRC16 | 완료 | 단위 테스트 14개. CRC 테이블은 원본 `util.py` 테이블과 SHA1 일치 |
-| `core`: 메시지 기록(링 버퍼), 표시 포맷, 송신 목록 한 줄 → 프레임 | 완료 | 단위 테스트 4개 |
-| 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 4종 · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (`docs/images/screenshot-mono.png`) |
+| `core`: 메시지 기록(링 버퍼, 줄마다 채널 번호), 표시 포맷, 송신 목록 한 줄(보낼 채널 이름) → 프레임 | 완료 | 단위 테스트 4개 |
+| 여러 장치 동시 연결 (U1): 채널마다 작업 스레드, 채널 목록 · 이름 · 채널별 설정, Trace 의 Ch 열, 송신 줄마다 채널 | 동작 (2026-11-29) | `cargo test -p baram-can-studio -- --ignored`: 가짜 장치 둘로 동시 연결 → LOOPBACK → 각 채널 에코가 제 채널 번호로 오는지. 화면은 실행만 확인 |
+| 앱: 장치 검색 · 연결 · 버전 표시 · CAN 열기/닫기(모드·FD·BRS·비트레이트) · 필터 Set/Get · 수신 표 · 송신 목록(Send · Repeat) · 로그 · 상태 줄 · 테마 Dark/Light · 설정 저장 | 동작 | Linux + Xvfb + `tools/fake_fdcan.py` 로 연결 → 버전 → LOOPBACK 열기 → 송신 → 에코 수신까지 확인 (`docs/images/screenshot-mono.png`) |
 | 백엔드 구조 (`Device` trait, `Caps`) | 완료 | fdcan 만 구현, slcan · socketcan 은 자리만 |
 | RS485 | 빼기로 함 (2026-11-29) | CAN 전용 분석기로 간다. 보드가 보내는 UART 패킷은 버린다 |
 | 펌웨어 업데이트 탭 | 안 함 | `proto::boot` 에 payload 는 준비됨 |
@@ -41,9 +42,10 @@ cargo run -p baram-can-studio            # 앱
 cargo test --workspace                    # 테스트
 cargo clippy --workspace --all-targets    # 경고 0 유지
 
-# 보드 없이 시험 (macOS · Linux)
+# 보드 없이 시험 (macOS · Linux). 여러 개를 띄우면 여러 채널로 시험할 수 있다
 python3 tools/fake_fdcan.py               # 찍힌 경로를 복사. 예) /dev/ttys012
-BARAM_CAN_PORT=/dev/ttys012 cargo run -p baram-can-studio
+BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run -p baram-can-studio   # 쉼표로 여러 개
+cargo test -p baram-can-studio -- --ignored   # 가짜 장치 둘로 백엔드 시험 (python3 필요)
 ```
 
 VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장치 포트를 물어본 뒤 디버거로 실행한다 (CodeLLDB 확장 필요).
@@ -62,9 +64,14 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 
 ### S2. 화면 재구성 → `docs/40-ui-design.md` (2026-11-29 계획)
 여러 장치 동시 연결 + 시중 CAN 분석 도구식 화면. 예전 S2(수신 표 보강) 항목은 U2 · U3 · U5 에 들어갔다.
-- [x] 구역 제목을 반전 막대로 (`theme::section`) (2026-11-29)
+- [x] 구역 제목 강조 (`theme::section`) (2026-11-29). 처음엔 흰 반전 막대였다가 눈 피로 때문에 은은한 막대로 바꿨다
 - [x] 풀다운 메뉴 (File · Device · View · Help), 패널 여백 (2026-11-29)
-- [ ] U1. 여러 장치 구조 + 채널 목록 패널 + Ch 열
+- [x] 테마를 Dark · Light 두 가지로 줄임 (2026-11-29)
+- [x] 눈 피로 완화: 검정 → 짙은 회색, 글자 대비 12.6 → 10.4 : 1, 흰 반전 제목 막대 → 은은한 막대 + 왼쪽 강조선, 선택은 청회색, 영역은 바탕 명도로, 선은 흐리게 (2026-11-29)
+- [x] OS 다크/라이트 설정과 무관하게 같은 화면 (`ctx.set_theme` 고정 + 두 스타일 모두에 적용) (2026-11-29)
+- [x] 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려지던 것: 왼쪽 패널을 스크롤 영역으로, 패널 최소 크기 (2026-11-29)
+- [x] U1. 여러 장치 구조 + 채널 목록 패널 + Ch 열 (2026-11-29)
+- [x] 상태 색(ok 초록 · info 청록 · warn 노랑 · error 빨강), 채널 ●/○ 표시, 상태 줄 `│` 구분 · 단축키 안내, 로그 색, 흐린 대문자 항목 이름, 버튼 누름 반전, 단축키 F5 scan · Cmd/Ctrl+Enter send (2026-11-29)
 - [ ] U2. 수신 표: Trace/By ID, Δt · Count · Cycle, 바뀐 바이트 강조, Pause, 화면 필터, 보드 timestamp 열(기본 숨김)
 - [ ] U3. 송신 표: 줄별 주기 · 채널 · 횟수, 작업 스레드 타이머, 목록 저장/불러오기
 - [ ] U4. 상태 줄: 채널별 상태 · fps · 부하 추정 (오류 카운터는 펌웨어 `CMD_CAN_ERR_INFO` 구현 후)
@@ -119,6 +126,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - 연결: 버전 응답이 세 번 다 없으면 연결하지 않는다 (원본은 로그만 찍고 닫았다).
 - DLC: 송신 시 데이터가 DLC 길이보다 짧으면 0 으로 채운다 (원본과 같음). Classic 에서 DLC 9 이상은 거부.
 - macOS 에서는 `/dev/tty.*` 를 숨기고 `/dev/cu.*` 만 보여 준다.
+- macOS 에서 포트 열기가 실패하면 baud 0 으로 한 번 더 연다. serialport 가 baud 를 IOSSIOSPEED ioctl 로 넣는데 pty(가짜 장치)는 ENOTTY 로 실패하기 때문이다.
+- 채널 이름(CAN1 …)은 장치 경로로 저장해 두고, 같은 장치를 다시 붙이면 되살린다. 송신 목록은 채널 번호가 아니라 이름으로 채널을 가리킨다.
 
 ## 7. 알아 둘 것
 

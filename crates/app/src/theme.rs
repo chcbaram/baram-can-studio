@@ -1,29 +1,51 @@
-//! 레트로 테마. 색 값은 baram-term retro-ui 의 `theme.py` 와 같다.
+//! 레트로 테마: 어두운 것(Dark)과 밝은 것(Light) 두 가지.
 //!
-//! 이 파일만 고치면 모양이 바뀌게 유지한다. 나중에 baram-ecat 과 공용 크레이트로 뺄 후보.
+//! 오래 봐도 눈이 덜 피곤하게 정한 규칙 (2026-11-29):
+//! - 완전한 검정 · 순백을 쓰지 않는다. 글자 대비는 10 : 1 안팎 (너무 높으면 글자가 번져 보인다).
+//! - 영역은 선이 아니라 바탕 명도로 나눈다 (가장자리 패널은 조금 어둡게, 가운데는 조금 밝게). 선은 흐리게.
+//! - 큰 밝은 면을 만들지 않는다. 구역 제목은 바탕보다 조금 밝은 막대 + 왼쪽 강조선(`section`),
+//!   선택 · 메뉴 가리키기는 흰 반전 대신 짙은 청회색.
+//! - 상태 색 네 가지: ok(초록) · info(청록) · warn(노랑) · error(빨강). 채도를 조금 낮췄다.
+//! - 모양은 레트로 그대로: 고정폭 글꼴, 각진 모서리, 1px 테두리, 항목 이름은 흐린 대문자(`field`).
+//!
+//! 이 파일만 고치면 모양이 바뀌게 유지한다. 화면 코드는 색 값을 직접 쓰지 않고 `tone` 으로 받는다.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, Visuals};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Style, TextStyle, Visuals};
 
-// dim · ok 는 그래프·상태 표시에서 쓸 예정.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    /// 설정에 저장하는 이름.
     pub name: &'static str,
+    /// 메뉴에 보이는 이름.
+    pub label: &'static str,
+    /// egui 기본값(Visuals::dark / light)을 고를 때 쓴다.
+    pub dark: bool,
+    /// 가운데(기록 표) 바탕.
     pub bg: Color32,
+    /// 가장자리 패널(메뉴 · 왼쪽 · 아래 · 상태 줄) 바탕. 팝업 · 메뉴도.
+    pub panel_bg: Color32,
+    /// 표 줄무늬.
+    pub stripe: Color32,
+    pub input_bg: Color32,
+    pub hover_bg: Color32,
     pub fg: Color32,
     pub dim: Color32,
-    pub accent: Color32,
+    /// 제목 · 표 머리 글자.
+    pub head: Color32,
+    /// 구역 제목 막대 바탕.
+    pub head_bg: Color32,
+    /// 구분선 · 패널 경계 (가장 흐린 선).
+    pub line: Color32,
+    /// 버튼 · 입력 칸 테두리.
     pub border: Color32,
-    pub border_focus: Color32,
+    /// 가리킨 위젯 테두리.
+    pub border_hover: Color32,
     pub sel_bg: Color32,
     pub sel_fg: Color32,
-    pub hover_bg: Color32,
-    pub button_bg: Color32,
-    pub button_fg: Color32,
-    pub input_bg: Color32,
     pub ok: Color32,
+    pub info: Color32,
     pub warn: Color32,
     pub error: Color32,
 }
@@ -32,93 +54,112 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub const MONO: Palette = Palette {
-    name: "mono",
-    bg: c(0, 0, 0),
-    fg: c(200, 200, 200),
-    dim: c(120, 120, 120),
-    accent: c(255, 255, 255),
-    border: c(150, 150, 150),
-    border_focus: c(255, 255, 255),
-    sel_bg: c(220, 220, 220),
-    sel_fg: c(0, 0, 0),
-    hover_bg: c(48, 48, 48),
-    button_bg: c(0, 0, 0),
-    button_fg: c(200, 200, 200),
-    input_bg: c(24, 24, 24),
-    ok: c(255, 255, 255),
-    warn: c(230, 230, 230),
-    error: c(255, 85, 85),
+/// 짙은 회색 바탕. 본문 글자 대비 약 10.4 : 1 (예전 검정 바탕은 12.6 : 1), 흐린 글자 4.5 : 1.
+pub const DARK: Palette = Palette {
+    name: "dark",
+    label: "Dark",
+    dark: true,
+    bg: c(30, 30, 30),
+    panel_bg: c(24, 24, 24),
+    stripe: c(36, 36, 37),
+    input_bg: c(20, 20, 20),
+    hover_bg: c(44, 46, 48),
+    fg: c(204, 204, 204),
+    dim: c(128, 128, 128),
+    head: c(224, 224, 224),
+    head_bg: c(44, 44, 46),
+    line: c(52, 52, 52),
+    border: c(80, 80, 82),
+    border_hover: c(140, 140, 140),
+    sel_bg: c(38, 79, 120),
+    sel_fg: c(235, 235, 235),
+    ok: c(80, 200, 140),
+    info: c(100, 180, 230),
+    warn: c(220, 190, 100),
+    error: c(240, 110, 110),
 };
 
-pub const DOS_BLUE: Palette = Palette {
-    name: "dos_blue",
-    bg: c(0, 0, 170),
-    fg: c(170, 170, 170),
-    dim: c(85, 85, 255),
-    accent: c(255, 255, 85),
-    border: c(255, 255, 255),
-    border_focus: c(85, 255, 255),
-    sel_bg: c(0, 170, 170),
-    sel_fg: c(0, 0, 0),
-    hover_bg: c(0, 0, 220),
-    button_bg: c(0, 170, 0),
-    button_fg: c(0, 0, 0),
-    input_bg: c(0, 0, 110),
-    ok: c(85, 255, 85),
-    warn: c(255, 255, 85),
-    error: c(255, 85, 85),
+/// 종이색 바탕. 순백을 피하고 선은 흐리게. 본문 글자 대비 약 10.7 : 1, 흐린 글자 4.8 : 1.
+pub const LIGHT: Palette = Palette {
+    name: "light",
+    label: "Light",
+    dark: false,
+    bg: c(248, 248, 246),
+    panel_bg: c(238, 238, 234),
+    stripe: c(240, 240, 237),
+    input_bg: c(253, 253, 251),
+    hover_bg: c(226, 228, 230),
+    fg: c(58, 58, 58),
+    dim: c(104, 104, 100),
+    head: c(28, 28, 28),
+    head_bg: c(224, 224, 220),
+    line: c(212, 212, 207),
+    border: c(170, 170, 165),
+    border_hover: c(100, 100, 96),
+    sel_bg: c(200, 220, 240),
+    sel_fg: c(20, 20, 20),
+    ok: c(0, 125, 70),
+    info: c(0, 100, 160),
+    warn: c(150, 95, 0),
+    error: c(190, 30, 30),
 };
 
-pub const AMBER: Palette = Palette {
-    name: "amber",
-    bg: c(20, 12, 0),
-    fg: c(255, 176, 0),
-    dim: c(150, 100, 0),
-    accent: c(255, 210, 90),
-    border: c(200, 135, 0),
-    border_focus: c(255, 210, 90),
-    sel_bg: c(255, 176, 0),
-    sel_fg: c(20, 12, 0),
-    hover_bg: c(60, 38, 0),
-    button_bg: c(90, 58, 0),
-    button_fg: c(255, 200, 60),
-    input_bg: c(40, 25, 0),
-    ok: c(255, 210, 90),
-    warn: c(255, 140, 0),
-    error: c(255, 90, 40),
-};
+pub const ALL: [Palette; 2] = [DARK, LIGHT];
 
-pub const GREEN_PHOSPHOR: Palette = Palette {
-    name: "green_phosphor",
-    bg: c(0, 16, 0),
-    fg: c(51, 255, 51),
-    dim: c(20, 130, 20),
-    accent: c(170, 255, 170),
-    border: c(40, 200, 40),
-    border_focus: c(170, 255, 170),
-    sel_bg: c(51, 255, 51),
-    sel_fg: c(0, 16, 0),
-    hover_bg: c(0, 50, 0),
-    button_bg: c(0, 80, 0),
-    button_fg: c(170, 255, 170),
-    input_bg: c(0, 34, 0),
-    ok: c(170, 255, 170),
-    warn: c(220, 255, 80),
-    error: c(255, 120, 80),
-};
+/// 이름으로 찾는다. 모르는 이름(예전 설정의 mono · amber 등)은 `DARK`.
+pub fn by_name(name: &str) -> Palette {
+    ALL.iter().find(|p| p.name == name).copied().unwrap_or(DARK)
+}
 
-pub const ALL: [Palette; 4] = [MONO, DOS_BLUE, AMBER, GREEN_PHOSPHOR];
+fn pal_id() -> egui::Id {
+    egui::Id::unique("baram-can-studio/palette")
+}
 
-/// 검정 배경 · 고정폭 글꼴 · 1px 테두리 · 둥근 모서리 없음 · 반전 선택.
+/// 지금 쓰는 팔레트. `apply` 가 egui 메모리에 넣어 둔다.
+pub fn pal(ui: &egui::Ui) -> Palette {
+    ui.ctx().data(|d| d.get_temp::<Palette>(pal_id())).unwrap_or(DARK)
+}
+
+/// 글자 색의 뜻. 화면 코드는 색 값 대신 이것을 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Normal,
+    Dim,
+    /// 제목 · 표 머리. 보통 글자보다 밝게(Light 에서는 진하게).
+    Head,
+    Ok,
+    Info,
+    Warn,
+    Err,
+}
+
+pub fn tone(ui: &egui::Ui, t: Tone) -> Color32 {
+    let p = pal(ui);
+    match t {
+        Tone::Normal => p.fg,
+        Tone::Dim => p.dim,
+        Tone::Head => p.head,
+        Tone::Ok => p.ok,
+        Tone::Info => p.info,
+        Tone::Warn => p.warn,
+        Tone::Err => p.error,
+    }
+}
+
+/// 색을 입힌 글자.
+pub fn text(ui: &egui::Ui, s: impl Into<String>, t: Tone) -> RichText {
+    RichText::new(s).color(tone(ui, t))
+}
+
 pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
-    let mut v = Visuals::dark();
-    // override_text_color 는 쓰지 않는다. 쓰면 선택 항목 글자도 같은 색이 돼서 반전이 안 보인다.
-    v.panel_fill = p.bg;
-    v.window_fill = p.bg;
+    let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
+    // override_text_color 는 쓰지 않는다. 쓰면 선택 항목 글자도 같은 색이 돼서 선택이 안 보인다.
+    v.panel_fill = p.panel_bg;
+    v.window_fill = p.panel_bg;
     v.extreme_bg_color = p.input_bg;
-    v.faint_bg_color = p.hover_bg;
+    v.faint_bg_color = p.stripe;
     v.code_bg_color = p.input_bg;
+    v.weak_text_color = Some(p.dim);
     v.window_stroke = Stroke::new(1.0, p.border);
     v.window_corner_radius = CornerRadius::ZERO;
     v.menu_corner_radius = CornerRadius::ZERO;
@@ -126,32 +167,36 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.selection.bg_fill = p.sel_bg;
     v.selection.stroke = Stroke::new(1.0, p.sel_fg);
-    v.hyperlink_color = p.accent;
+    v.hyperlink_color = p.info;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.error;
 
-    for (w, bg, stroke) in [
-        (&mut v.widgets.noninteractive, p.bg, p.border),
-        (&mut v.widgets.inactive, p.button_bg, p.border),
-        (&mut v.widgets.hovered, p.hover_bg, p.border_focus),
-        (&mut v.widgets.active, p.hover_bg, p.border_focus),
-        (&mut v.widgets.open, p.hover_bg, p.border_focus),
+    // (상태, 바탕(체크 상자 안 등), 버튼 바탕, 테두리, 글자)
+    // 버튼은 평소 바탕 없이 테두리만, 가리키면 조금 밝게, 누르는 동안 선택색.
+    // egui 는 active 글자색을 `strong` 글자색으로도 쓴다. 화면 코드는 `ui.strong()` 대신 `Tone::Head`.
+    let w = &mut v.widgets;
+    for (w, bg, weak_bg, stroke, fg) in [
+        (&mut w.noninteractive, p.panel_bg, p.panel_bg, p.line, p.fg),
+        (&mut w.inactive, p.input_bg, Color32::TRANSPARENT, p.border, p.fg),
+        (&mut w.hovered, p.hover_bg, p.hover_bg, p.border_hover, p.head),
+        (&mut w.active, p.sel_bg, p.sel_bg, p.sel_bg, p.sel_fg),
+        (&mut w.open, p.hover_bg, p.hover_bg, p.border_hover, p.head),
     ] {
         w.bg_fill = bg;
-        w.weak_bg_fill = bg;
+        w.weak_bg_fill = weak_bg;
         w.bg_stroke = Stroke::new(1.0, stroke);
+        w.fg_stroke = Stroke::new(1.0, fg);
         w.corner_radius = CornerRadius::ZERO;
         w.expansion = 0.0;
     }
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.fg);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.button_fg);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.accent);
-    // egui 는 active 의 글자색을 strong 글자색으로도 쓴다. 그래서 반전하지 않고 accent 로 둔다.
-    v.widgets.active.fg_stroke = Stroke::new(1.0, p.accent);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, p.accent);
 
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
+    // egui 는 OS 의 다크/라이트 설정마다 스타일을 따로 두고, 기본(ThemePreference::System)은 OS 를 따른다.
+    // 현재 쪽에만 넣으면 실행 중에 OS 외관을 바꿨을 때 egui 기본 색으로 돌아간다.
+    // 그래서 OS 를 따르지 않게 고정하고, 두 쪽 모두에 같은 스타일을 넣는다 — 어느 OS · 설정에서도 같은 화면.
+    ctx.set_theme(if p.dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+    ctx.data_mut(|d| d.insert_temp(pal_id(), *p));
+    ctx.all_styles_mut(|s| {
+        s.visuals = v.clone();
         for (ts, scale) in [
             (TextStyle::Small, 0.85),
             (TextStyle::Body, 1.0),
@@ -163,6 +208,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         }
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(8.0, 3.0);
+        s.spacing.menu_margin = egui::Margin::same(4);
         s.spacing.interact_size.y = 22.0;
     });
 }
@@ -170,9 +216,14 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
 /// 패널 안쪽 여백. egui 기본(가로 8 · 세로 2)은 레트로 테두리와 붙어 답답해 보인다.
 const PANEL_MARGIN: egui::Margin = egui::Margin::symmetric(12, 8);
 
-/// 모든 패널이 쓰는 틀. 배경은 `apply` 에서 정한 `panel_fill`.
-pub fn panel_frame(style: &egui::Style) -> egui::Frame {
-    egui::Frame::new().inner_margin(PANEL_MARGIN).fill(style.visuals.panel_fill)
+/// 가장자리 패널(메뉴 · 장치 줄 · 왼쪽 · 송신 · 로그 · 상태 줄)의 틀.
+pub fn panel_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new().inner_margin(PANEL_MARGIN).fill(pal(ui).panel_bg)
+}
+
+/// 가운데(기록 표)의 틀. 가장자리보다 조금 밝아서 선 없이도 영역이 나뉜다.
+pub fn central_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new().inner_margin(PANEL_MARGIN).fill(pal(ui).bg)
 }
 
 /// 고를 수 있는 글자 크기. 메뉴 View > Font size.
@@ -193,7 +244,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-/// 메뉴 막대의 항목(File, Device ...). 평소에는 글자만, 가리키거나 열리면 반전.
+/// 메뉴 막대의 항목(File, Channel ...). 평소에는 글자만, 가리키거나 열리면 반전.
 pub fn menu_bar_style(s: &mut Style) {
     egui::menu::menu_style(s);
     invert_hover(s);
@@ -208,8 +259,7 @@ pub fn menu_style(s: &mut Style) {
     s.spacing.item_spacing.y = 2.0;
 }
 
-/// baram-term 처럼 가리킨 항목을 선택색(밝은 바탕 · 어두운 글자)으로 뒤집는다.
-/// 메뉴 안에서만 쓴다: active 글자색이 strong 글자색도 되므로 화면 전체에 쓰면 제목이 안 보인다.
+/// 가리킨 메뉴 항목을 선택색으로 칠한다.
 fn invert_hover(s: &mut Style) {
     let bg = s.visuals.selection.bg_fill;
     let fg = s.visuals.selection.stroke.color;
@@ -222,15 +272,45 @@ fn invert_hover(s: &mut Style) {
     }
 }
 
-/// 구역 제목. 선택색으로 뒤집은 가로 막대에 대문자로 쓴다 (DOS 화면의 창 제목 줄처럼).
+/// 구역 제목. 바탕보다 조금 밝은 막대에 대문자로 쓰고, 왼쪽에 강조선을 긋는다.
 /// 일반 글자와 굵기 차이가 없는 고정폭 글꼴이라 `heading()` 만으로는 구역이 잘 안 보인다.
+/// 예전엔 흰 반전 막대였는데, 어두운 화면에 큰 밝은 면이 생겨 눈이 피곤했다.
 pub fn section(ui: &mut egui::Ui, title: &str) {
-    let bg = ui.visuals().selection.bg_fill;
-    let fg = ui.visuals().selection.stroke.color;
+    let p = pal(ui);
     let font = TextStyle::Body.resolve(ui.style());
     let h = ui.text_style_height(&TextStyle::Body) + 6.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
-    let pos = rect.left_center() + egui::vec2(6.0, 0.0);
-    ui.painter().text(pos, egui::Align2::LEFT_CENTER, title.to_uppercase(), font, fg);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, p.head_bg);
+    let mark = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+    painter.rect_filled(mark, CornerRadius::ZERO, p.info);
+    let pos = rect.left_center() + egui::vec2(10.0, 0.0);
+    painter.text(pos, egui::Align2::LEFT_CENTER, title.to_uppercase(), font, p.head);
+}
+
+/// 항목 이름 칸의 폭 (글자 수).
+const FIELD_CHARS: f32 = 8.0;
+
+/// 항목 이름. 흐린 대문자를 같은 폭으로 왼쪽 정렬해서, 값 칸들이 한 줄로 맞는다.
+pub fn field(ui: &mut egui::Ui, name: &str) {
+    let font = TextStyle::Body.resolve(ui.style());
+    let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
+    let w = cw * FIELD_CHARS + 8.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ui.spacing().interact_size.y), egui::Sense::hover());
+    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, name.to_uppercase(), font, tone(ui, Tone::Dim));
+}
+
+/// 표 머리 · 소제목 글자.
+pub fn head(ui: &mut egui::Ui, s: &str) {
+    ui.label(text(ui, s, Tone::Head));
+}
+
+/// 상태 줄 구분선 `│`.
+pub fn sep(ui: &mut egui::Ui) {
+    ui.label(text(ui, "│", Tone::Dim));
+}
+
+/// 상태 점. 살아 있으면 ●, 아니면 ○.
+pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
+    ui.label(text(ui, if on { "●" } else { "○" }, t));
 }

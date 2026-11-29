@@ -3,6 +3,7 @@
 
     python3 tools/fake_fdcan.py            # pty 경로를 찍는다. 예) /dev/ttys012
     BARAM_CAN_PORT=/dev/ttys012 cargo run  # 장치 목록 맨 아래에 나온다
+    BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run  # 여러 개 띄워 여러 채널로 시험
 
 응답하는 명령: BOOT_VERSION, BOOT_LED, CAN_OPEN/CLOSE, CAN_SET/GET_FILTER.
 CAN 이 열려 있으면 0.5 초마다 RX 프레임(ID 0x100, 카운터)을 보내고,
