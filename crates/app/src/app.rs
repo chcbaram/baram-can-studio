@@ -291,6 +291,21 @@ impl App {
         }
     }
 
+    /// 크기를 바꿀 수 있는 패널: 최소 · 최대. 개발용 캡처 `_PANELS=min|max` 면 그 끝으로 고정해서
+    /// 끝까지 끌었을 때의 모습을 본다.
+    fn sized(&self, p: egui::Panel, min: f32, max: f32) -> egui::Panel {
+        // 최소는 내용이 실제로 필요한 크기라 줄이지 않는다: 줄이면 패널이 내용에 맞춰 다시 커지며
+        // 다른 패널을 밀어낸다 (800×500 에서 상태 줄이 창 밖으로 나갔다). 아주 작은 창에서는 대신
+        // 가운데 트레이스가 줄어든다 (트레이스는 스크롤되므로 겹치는 것보다 낫다).
+        let max = max.max(min);
+        let p = p.resizable(true).min_size(min).max_size(max);
+        match self.shot.as_ref().and_then(|s| s.panels.as_deref()) {
+            Some("min") => p.exact_size(min),
+            Some("max") => p.exact_size(max),
+            _ => p,
+        }
+    }
+
     /// 채널 이름표 (화면 · 기록 파일 둘 다).
     fn set_name(&mut self, id: ChId, name: String) {
         self.rec.lock().names.insert(id, name.clone());
@@ -1530,7 +1545,8 @@ impl App {
         let open: Vec<String> = self.channels.iter().filter(|c| c.can_open).map(|c| c.cfg.alias.clone()).collect();
         let aliases: Vec<String> = self.channels.iter().map(|c| c.cfg.alias.clone()).collect();
         let mut act = None;
-        egui::ScrollArea::vertical().id_salt("txs").auto_shrink(false).show(ui, |ui| {
+        // 가로로도 스크롤: 열이 많아 좁은 창에서 오른쪽 칸(주기 · 켬 · 개수 · ▶)에 닿을 수 있게
+        egui::ScrollArea::both().id_salt("txs").auto_shrink(false).min_scrolled_height(24.0).show(ui, |ui| {
             egui::Grid::new("txgrid").striped(true).num_columns(13).show(ui, |ui| {
                 let heads = [
                     t.h_sel,
@@ -1609,15 +1625,20 @@ impl App {
                 theme::sep(ui);
                 ui.label(theme::text(ui, format!("PERIODIC {periodic}"), Tone::Info));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ctx = ui.ctx().clone();
-                let hint = (t.key_hints)(
-                    &ctx.format_shortcut(&KEY_PAUSE),
-                    &ctx.format_shortcut(&KEY_SEND),
-                    &ctx.format_shortcut(&KEY_SCAN),
-                );
-                ui.label(theme::text(ui, hint, Tone::Dim));
-            });
+            // 단축키 안내는 자리가 남을 때만 (좁은 창에서 왼쪽 상태 글자와 겹쳤다)
+            let ctx = ui.ctx().clone();
+            let hint = (t.key_hints)(
+                &ctx.format_shortcut(&KEY_PAUSE),
+                &ctx.format_shortcut(&KEY_SEND),
+                &ctx.format_shortcut(&KEY_SCAN),
+            );
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let need = ui.painter().layout_no_wrap(hint.clone(), font, egui::Color32::WHITE).size().x;
+            if ui.available_width() > need + 24.0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(theme::text(ui, hint, Tone::Dim));
+                });
+            }
         });
     }
 
@@ -1629,13 +1650,19 @@ impl App {
                 self.log.clear();
             }
         });
-        egui::ScrollArea::vertical().id_salt("logs").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-            theme::inset(ui, |ui| {
-                for (lvl, l) in &self.log {
-                    ui.label(theme::text(ui, l, lvl_tone(*lvl)));
-                }
+        egui::ScrollArea::vertical()
+            .id_salt("logs")
+            .stick_to_bottom(true)
+            .auto_shrink(false)
+            // 기본 최소 높이(64)를 고집하면 작은 로그 패널이 넘쳐 제목이 가려진다
+            .min_scrolled_height(20.0)
+            .show(ui, |ui| {
+                theme::inset(ui, |ui| {
+                    for (lvl, l) in &self.log {
+                        ui.label(theme::text(ui, l, lvl_tone(*lvl)));
+                    }
+                });
             });
-        });
     }
 
     fn about(&mut self, ctx: &egui::Context) {
@@ -1794,58 +1821,54 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame = theme::panel_frame(ui);
-        // 아래쪽 패널(로그 · 송신)이 커져도 가운데 기록 표가 눌려 사라지지 않게, 창 높이의 일정 비율까지만.
-        let h = ui.available_height();
         let bar = theme::bar_frame(ui);
         egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("top").frame(frame).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").frame(frame).show(ui, |ui| self.status_bar(ui));
-        if self.s.show_log {
-            egui::Panel::bottom("log")
-                .frame(frame)
-                .resizable(true)
-                .default_size(140.0)
-                .min_size(90.0)
-                .max_size((h * if self.s.show_graph { 0.15 } else { 0.25 }).max(90.0))
+
+        // 크기 예산: 가운데 트레이스에 최소 자리를 먼저 떼어 두고, 남는 것을 열린 패널끼리 비율로 나눠
+        // 각자의 최대로 삼는다. 모든 패널을 끝까지 끌어도 합이 창을 넘지 않는다 (예전엔 서로 겹치거나
+        // 트레이스가 사라졌다). 패널의 최소 크기는 지킨다 (`sized`).
+        const CENTER_MIN_W: f32 = 320.0;
+        const CENTER_MIN_H: f32 = 160.0;
+        let budget_h = (ui.available_height() - CENTER_MIN_H).max(0.0);
+        let budget_w = (ui.available_width() - CENTER_MIN_W).max(0.0);
+        let (log, g) = (self.s.show_log, self.s.show_graph);
+        // 아래 패널 몫: 로그 1, 송신 2, 그래프 3
+        let hsum = (log as u8 + 2 + if g { 3 } else { 0 }) as f32;
+        let h_of = |weight: f32| budget_h * weight / hsum;
+        // 옆 패널 몫: 왼쪽 4, 신호 창 3, ID 목록 2
+        let wsum = (4 + if self.s.show_signals { 3 } else { 0 } + if self.show_ids { 2 } else { 0 }) as f32;
+        let w_of = |weight: f32| budget_w * weight / wsum;
+
+        if log {
+            // 최소 = 제목 + Clear + 한 줄 (이보다 작으면 넘친 내용이 위로 밀려 제목이 가려진다)
+            self.sized(egui::Panel::bottom("log").frame(frame).default_size(120.0), 96.0, h_of(1.0))
                 .show(ui, |ui| self.log_panel(ui));
         }
         // 내용이 패널보다 길면 스크롤한다. 스크롤이 없으면 패널을 줄였을 때 내용이 아래 패널 위로 넘쳐 그려진다.
-        egui::Panel::left("left").frame(frame).resizable(true).default_size(300.0).min_size(240.0).show(ui, |ui| {
+        self.sized(egui::Panel::left("left").frame(frame).default_size(300.0), 220.0, w_of(4.0)).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("left_scroll").auto_shrink(false).show(ui, |ui| self.left_panel(ui));
         });
-        // 그래프를 켜면 송신 표를 줄여 트레이스 · 그래프에 자리를 준다 (트레이스가 25 % 밑으로 안 내려가게).
-        let g = self.s.show_graph;
-        egui::Panel::bottom("tx")
-            .frame(frame)
-            .resizable(true)
-            .default_size(if g { 160.0 } else { 250.0 })
-            .min_size(110.0)
-            .max_size((h * if g { 0.22 } else { 0.35 }).max(110.0))
-            .show(ui, |ui| self.tx_list(ui));
+        // 최소 = 제목 + 도구 줄 + 머리 줄 + 한 줄
+        self.sized(
+            egui::Panel::bottom("tx").frame(frame).default_size(if g { 170.0 } else { 230.0 }),
+            140.0,
+            h_of(2.0),
+        )
+        .show(ui, |ui| self.tx_list(ui));
         // 그래프는 송신 표 위, 트레이스 바로 아래
         if g {
-            egui::Panel::bottom("graph")
-                .frame(frame)
-                .resizable(true)
-                .default_size(320.0)
-                .min_size(120.0)
-                .max_size((h * 0.4).max(120.0))
+            // 작으면 한 줄 요약으로 줄어드므로 최소는 낮게
+            self.sized(egui::Panel::bottom("graph").frame(frame).default_size(300.0), 80.0, h_of(3.0))
                 .show(ui, |ui| self.graph_panel(ui));
         }
         if self.s.show_signals {
-            egui::Panel::right("signals")
-                .frame(frame)
-                .resizable(true)
-                .default_size(300.0)
-                .min_size(200.0)
+            self.sized(egui::Panel::right("signals").frame(frame).default_size(280.0), 180.0, w_of(3.0))
                 .show(ui, |ui| self.signal_panel(ui));
         }
         if self.show_ids {
-            egui::Panel::right("ids")
-                .frame(frame)
-                .resizable(true)
-                .default_size(180.0)
-                .min_size(140.0)
+            self.sized(egui::Panel::right("ids").frame(frame).default_size(170.0), 130.0, w_of(2.0))
                 .show(ui, |ui| self.id_panel(ui));
         }
         let central = theme::central_frame(ui);

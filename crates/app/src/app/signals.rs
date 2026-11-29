@@ -171,7 +171,8 @@ impl App {
         };
         let mut edit = None;
         let mut pin = None;
-        egui::ScrollArea::vertical().id_salt("signals").auto_shrink(false).show(ui, |ui| {
+        // 가로로도 스크롤: 긴 줄이 패널 폭을 밀어 창 밖으로 나가지 않게
+        egui::ScrollArea::both().id_salt("signals").auto_shrink(false).show(ui, |ui| {
             if latest.is_empty() {
                 theme::inset(ui, |ui| ui.weak(t.no_frames));
             }

@@ -61,7 +61,8 @@ impl Default for Settings {
             signals: Db::default(),
             show_signals: false,
             graph_keys: Vec::new(),
-            show_graph: true,
+            // 그래프는 신호를 처음 올릴 때 켜진다 (처음 화면은 단순하게)
+            show_graph: false,
             graph_window: 10.0,
         }
     }

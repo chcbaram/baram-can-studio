@@ -17,6 +17,7 @@
 //! | `BARAM_CAN_SCREENSHOT_DEMO` | `1` 이면 가짜 기록(채널 둘, ID 여럿)을 넣고 찍는다. 숫자면 그 줄 수만큼 (예: 1000000) |
 //! | `BARAM_CAN_SCREENSHOT_VIRTUAL` | `1` 이면 가상 장치 둘을 붙여 열고 실제로 받은 것을 찍는다 (`_DEMO` 대신) |
 //! | `BARAM_CAN_SCREENSHOT_SIGNALS` | `1` 이면 예제 DBC 를 불러오고 신호 창을 켜고 By ID 줄을 모두 펼친다 |
+//! | `BARAM_CAN_SCREENSHOT_PANELS` | `min` · `max`: 크기를 바꿀 수 있는 패널을 모두 최소 · 최대로 고정 (끝까지 끈 모습) |
 //! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc) |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
@@ -49,6 +50,7 @@ pub struct Shot {
     pub virt: bool,
     pub open: Option<String>,
     pub signals: bool,
+    pub panels: Option<String>,
     /// 프레임마다 CPU 시간 (s).
     cpu: Vec<f32>,
     pub view: Option<String>,
@@ -75,6 +77,7 @@ impl Shot {
             virt: var("BARAM_CAN_SCREENSHOT_VIRTUAL").is_some_and(|v| v != "0"),
             open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),
+            panels: var("BARAM_CAN_SCREENSHOT_PANELS"),
             cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),
             size: Self::size_from_env(),

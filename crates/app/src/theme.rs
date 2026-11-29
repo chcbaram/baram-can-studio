@@ -207,6 +207,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette, font_px: f32) {
         s.spacing.button_padding = egui::vec2(8.0, 3.0);
         s.spacing.menu_margin = egui::Margin::same(MENU_MARGIN);
         s.spacing.interact_size.y = 22.0;
+        // 스크롤바는 늘 보이게 (기본은 마우스를 올려야 나타나는 얇은 막대라 데이터가 더 있는지 알 수 없었다)
+        s.spacing.scroll = egui::style::ScrollStyle::solid();
     });
 }
 

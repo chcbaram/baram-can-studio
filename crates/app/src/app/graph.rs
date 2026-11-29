@@ -153,7 +153,25 @@ impl Graph {
         let avail = ui.available_size();
         // 남은 높이를 띠들이 나눠 갖는다 (띠 사이 간격 · 맨 아래 시간 눈금 줄 몫을 빼고). 띠가 많으면 얇아진다.
         let gap = ui.spacing().item_spacing.y;
-        let strip_h = ((avail.y - label_h - gap * n as f32) / n.max(1) as f32).max(36.0);
+        let strip_h = (avail.y - label_h - gap * n as f32) / n.max(1) as f32;
+        // 자리가 모자라면(작은 창 · 띠가 많음) 띠 대신 한 줄 요약: ■ 이름 값.
+        // 띠를 억지로 그리면 패널이 내용에 맞춰 커져 아래 패널 · 상태 줄을 밀어낸다.
+        if strip_h < label_h * 2.5 {
+            ui.horizontal(|ui| {
+                for (i, s) in self.series.iter().enumerate() {
+                    let sig = db.find(s.key.ext, s.key.id).and_then(|m| m.signals.iter().find(|g| g.name == s.key.sig));
+                    let v = match (sig, s.pts.back()) {
+                        (Some(g), Some(p)) => format!("{} {}", fmt_phys(g, p.1), g.unit),
+                        _ => "-".into(),
+                    };
+                    ui.label(egui::RichText::new(format!("■ {} {v}", s.key.sig)).color(theme::series(ui, i)));
+                }
+            });
+            if !paused {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            return None;
+        }
         let mut remove = None;
         let now = Instant::now();
         let mut hover_t = None;
@@ -166,9 +184,11 @@ impl Graph {
             let h_here = if last_strip { strip_h + label_h } else { strip_h };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail.x, h_here), Sense::click_and_drag());
             let bottom_pad = if last_strip { label_h } else { 4.0 };
+            let top = rect.top() + label_h;
+            // 띠가 아주 낮으면(작은 창) 그림 영역이 뒤집히지 않게 최소 1 픽셀
             let plot = Rect::from_min_max(
-                Pos2::new(rect.left() + gutter, rect.top() + label_h),
-                Pos2::new(rect.right() - 4.0, rect.bottom() - bottom_pad),
+                Pos2::new(rect.left() + gutter, top),
+                Pos2::new(rect.right() - 4.0, (rect.bottom() - bottom_pad).max(top + 1.0)),
             );
             let s = &mut self.series[i];
             // 범례 줄: ■ 메시지.신호 (채널)  지금 값
