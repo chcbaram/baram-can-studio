@@ -1723,6 +1723,9 @@ impl App {
             "",
         ];
         let mut text_cursor = None;
+        let grid_mark = self.tx_edit.grid_mark();
+        let grid_moved = grid_mark.is_some() && grid_mark != self.tx_edit.moved;
+        self.tx_edit.moved = grid_mark;
         egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             let mut tb = TableBuilder::new(ui)
                 .id_salt("txtable")
@@ -1746,8 +1749,14 @@ impl App {
                 for (i, (l, rt)) in self.s.tx_lines.iter_mut().zip(self.tx_rt.iter_mut()).enumerate() {
                     let ch_open = open.contains(&l.ch);
                     body.row(row_h, |mut row| {
-                        let st =
-                            RowState { aliases: &aliases, ch_open, editing: cur == Some(i), cursor: &mut text_cursor };
+                        let st = RowState {
+                            aliases: &aliases,
+                            ch_open,
+                            editing: cur == Some(i),
+                            cursor: &mut text_cursor,
+                            mark: grid_mark.filter(|(l, _)| *l == i).map(|(_, k)| k),
+                            mark_moved: grid_moved,
+                        };
                         if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
                             act = Some((a, i));
                         }
@@ -1921,6 +1930,10 @@ struct RowState<'a> {
     editing: bool,
     /// 데이터 글자 칸의 커서가 가리키는 바이트 (줄, 번호). 글자 칸에 있을 때만 채운다.
     cursor: &'a mut Option<(usize, usize)>,
+    /// 오른쪽 바이트 칸에서 고치는(가리키는) 바이트. 데이터 글자 칸에 그 자리를 표시한다.
+    mark: Option<usize>,
+    /// `mark` 가 새로 바뀌었다: 글자 칸을 그 자리로 스크롤한다.
+    mark_moved: bool,
 }
 
 fn tx_row(
@@ -1931,7 +1944,7 @@ fn tx_row(
     rt: &mut TxRt,
     st: RowState<'_>,
 ) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing, cursor } = st;
+    let RowState { aliases, ch_open, editing, cursor, mark, mark_moved } = st;
     let mut act = None;
     row.col(|ui| {
         if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
@@ -1989,12 +2002,39 @@ fn tx_row(
     });
     let ok = l.to_frame().is_ok();
     row.col(|ui| {
+        let te_id = egui::Id::unique(("tx_data", i));
+        // 바이트 칸에서 다른 바이트로 옮겼으면 글자 칸 커서를 그 자리에 둬서 그 부분이 보이게 스크롤
+        let digit_at =
+            |n: usize| l.data_hex.chars().enumerate().filter(|(_, c)| c.is_ascii_hexdigit()).nth(n).map(|(ci, _)| ci);
+        let mark_ci = mark.and_then(|k| digit_at(2 * k));
         let mut te = egui::TextEdit::singleline(&mut l.data_hex);
         if !ok {
             te = te.text_color(ui.visuals().error_fg_color);
         }
-        let out = te.desired_width(ui.available_width() - 8.0).show(ui);
+        // 글자 칸에서 치는 중이면 커서를 건드리지 않는다
+        let typing = ui.memory(|m| m.has_focus(te_id));
+        if let (true, false, Some(ci)) = (mark_moved, typing, mark_ci) {
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+            let cc = egui::text::CCursor::new(ci);
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cc)));
+            state.store(ui.ctx(), te_id);
+        }
+        let out = te.id(te_id).desired_width(ui.available_width() - 8.0).show(ui);
         let r = out.response;
+        // 바이트 칸에서 고치는 바이트의 두 글자를 강조색 테두리로 (글자 칸 밖으로 스크롤돼 있으면 안 그린다)
+        if let (false, Some(ci)) = (r.has_focus(), mark_ci) {
+            let a = out.galley.pos_from_cursor(egui::text::CCursor::new(ci));
+            let b = out.galley.pos_from_cursor(egui::text::CCursor::new(ci + 2));
+            let rect =
+                egui::Rect::from_min_max(a.min, egui::pos2(b.min.x, a.max.y)).translate(out.galley_pos.to_vec2());
+            let c = theme::tone(ui, Tone::Warn);
+            ui.painter().with_clip_rect(out.text_clip_rect).rect_stroke(
+                rect.expand(1.0),
+                0.0,
+                egui::Stroke::new(1.5, c),
+                egui::StrokeKind::Outside,
+            );
+        }
         // 커서가 몇 번째 바이트에 있나: 커서 앞 16진 글자 수 / 2 (공백 있든 없든)
         if r.has_focus() {
             if let Some(c) = out.cursor_range {

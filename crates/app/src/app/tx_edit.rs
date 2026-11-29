@@ -19,6 +19,17 @@ pub(super) struct TxEdit {
     hover: Option<(usize, usize)>,
     /// 목록의 데이터 글자 칸에서 커서가 있는 바이트 (줄, 번호). 바이트 칸에서도 그 칸을 강조한다.
     pub text: Option<(usize, usize)>,
+    /// 바이트 칸을 그 위치로 스크롤한 마지막 `text` (같은 곳이면 다시 스크롤하지 않는다: 손으로 스크롤할 수 있게).
+    scrolled: Option<(usize, usize)>,
+    /// 목록 데이터 글자 칸에 표시를 옮긴 마지막 바이트 칸 (같은 이유).
+    pub moved: Option<(usize, usize)>,
+}
+
+impl TxEdit {
+    /// 바이트 칸에서 고치는(없으면 마우스를 올린) 바이트 (줄, 번호). 목록의 데이터 글자 칸이 그 자리를 표시한다.
+    pub fn grid_mark(&self) -> Option<(usize, usize)> {
+        self.cell.as_ref().map(|(l, k, _)| (*l, *k)).or(self.hover)
+    }
 }
 
 fn cell_id(line: usize, k: usize) -> egui::Id {
@@ -109,6 +120,11 @@ fn byte_grid(ui: &mut egui::Ui, st: &mut TxEdit, line: usize, bytes: &mut [u8]) 
                 if st.text == Some((line, k)) {
                     let c = theme::tone(ui, Tone::Warn);
                     ui.painter().rect_stroke(resp.rect, 0.0, egui::Stroke::new(2.0, c), egui::StrokeKind::Outside);
+                    // 커서가 다른 바이트로 옮겨 갔을 때만 그 칸이 보이게 스크롤
+                    if st.scrolled != st.text {
+                        st.scrolled = st.text;
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
                 }
                 if resp.gained_focus() {
                     st.cell = Some((line, k, String::new()));
