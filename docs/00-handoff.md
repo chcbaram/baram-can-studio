@@ -38,7 +38,7 @@
 - [ ] Windows 에서 실행
 - [ ] `ctl` 을 실제로 띄운 창에 붙여 끝까지 (`ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`)
 - [ ] 별도 그래프 창의 모습 · 조작 (캡처는 메인 창만 찍는다), 마우스로만 생기는 동작(가리키기 · 끌기 · 오른쪽 클릭)은 사용자 확인으로
-- [ ] README 화면(`docs/images/screenshot.png`)이 신호 · 그래프 · 리플레이 전 모습 — 새로 찍기
+- [x] README 화면을 신호 · 그래프가 보이게 새로 찍음 (2026-11-30): `BARAM_CAN_SCREENSHOT=docs/images/screenshot.png BARAM_CAN_SCREENSHOT_THEME=dark BARAM_CAN_SCREENSHOT_SIZE=1440x900 BARAM_CAN_SCREENSHOT_VIRTUAL=1 BARAM_CAN_SCREENSHOT_SIGNALS=1 BARAM_CAN_SCREENSHOT_VIEW=byid BARAM_CAN_SCREENSHOT_LOG=0 BARAM_CAN_SCREENSHOT_WAIT=11 cargo run --release -p baram-can-studio`
 - [x] `thumbv7em-none-eabihf` 로 `proto` · `core` 빌드 (2026-11-29, macOS 로컬)
 
 ## 3. 실행

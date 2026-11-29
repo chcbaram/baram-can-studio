@@ -359,12 +359,18 @@ impl Graph {
             // 띠가 낮으면 눈금 글자가 겹치지 않게 줄인다 (눈금 사이 최소 18, 적어도 둘: 숫자는 그림 영역 안으로 당겨 겹치지 않는다)
             let max_y_ticks = ((plot.height() / 18.0) as usize).max(2);
             let step = nice_step(hi - lo, max_y_ticks);
+            // 앞 숫자와 글자 높이보다 가까우면 숫자는 빼고 선만 (작은 띠에서 숫자가 겹쳤다)
+            let mut last_label: Option<f32> = None;
             for v in nice_ticks(lo, hi, max_y_ticks) {
                 let y = to_y(v);
                 painter.hline(plot.x_range(), y, Stroke::new(1.0, grid));
                 // 숫자가 그림 영역 위 · 아래로 넘지 않게 (넘으면 제목 줄 · 시간 눈금에 붙었다)
                 let half = small.size * 0.6;
                 let ty = y.clamp(plot.top() + half, (plot.bottom() - half).max(plot.top() + half));
+                if last_label.is_some_and(|l| (l - ty).abs() < small.size) {
+                    continue;
+                }
+                last_label = Some(ty);
                 painter.text(
                     Pos2::new(plot.left() - 6.0, ty),
                     egui::Align2::RIGHT_CENTER,

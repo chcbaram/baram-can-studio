@@ -270,6 +270,9 @@ impl App {
         }
         self.show_about = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("about"));
         self.editor.open = shot.menu.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("editor"));
+        if let Some(l) = shot.log {
+            self.s.show_log = l;
+        }
         let tx_shot = shot.tx.is_some();
         let graph_win = shot.graph_win;
         if shot.signals {
@@ -277,6 +280,19 @@ impl App {
             self.merge_dbc(signals::EXAMPLE_DBC, "example");
             // 그래프: 모터 속도 · 위치 · 엔진 회전수 (CAN1). 송신 편집 캡처면 편집 칸이 보이게 끈다
             self.s.show_graph = !tx_shot;
+            self.s.graph_window = 10.0;
+            // README 화면용 송신 예시 (설정에 저장된 줄 대신): OBD 차속 요청, MOTOR
+            if !tx_shot {
+                self.s.tx_lines = vec![
+                    TxLine { id_hex: "7DF".into(), data_hex: "02 01 0D 00 00 00 00 00".into(), ..Default::default() },
+                    TxLine {
+                        id_hex: "210".into(),
+                        data_hex: "4C 1D 10 27 00 00 2D 0D".into(),
+                        cycle_ms: 100,
+                        ..Default::default()
+                    },
+                ];
+            }
             self.s.graph_detached = graph_win;
             let key = |id, sig: &str| graph::SigKey { ch: "CAN1".into(), ext: false, id, sig: sig.into() };
             self.s.graph_keys = vec![key(0x210, "speed"), key(0x210, "position"), key(0x100, "rpm")];
@@ -2419,7 +2435,7 @@ impl eframe::App for App {
         // 처음 크기: 창 높이의 비율 (처음 화면은 트레이스가 넓게)
         let first = |frac: f32| (avail_h * frac).max(title_h);
         let shown: [(&str, bool, f32); 3] =
-            [("log", log, first(0.16)), ("tx", tx, first(if g { 0.24 } else { 0.3 })), ("graph", g, first(0.26))];
+            [("log", log, first(0.16)), ("tx", tx, first(if g { 0.2 } else { 0.3 })), ("graph", g, first(0.34))];
         let now_h = |name: &str, d: f32| self.panel_h.get(name).copied().unwrap_or(d);
         let room = (avail_h - title_h).max(0.0);
         // 창 높이가 바뀌었으면 아래 패널들도 같은 비율로 (트레이스도 같이 줄어든다).

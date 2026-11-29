@@ -23,6 +23,8 @@
 //! | `BARAM_CAN_SCREENSHOT_TX` | 송신 목록을 예제 줄(MOTOR · FD 64 바이트)로 채우고 그 번호(1 부터) 줄의 편집 칸을 연다 |
 //! | `BARAM_CAN_SCREENSHOT_HOVER` | 마우스로 가리킨 것처럼 그래프 띠 강조: `채널:ID(16진):신호` (신호를 빼면 메시지 전체) |
 //! | `BARAM_CAN_SCREENSHOT_GRAPHWIN` | `1` 이면 그래프를 별도 창으로 뗀 상태 (캡처는 메인 창만) |
+//! | `BARAM_CAN_SCREENSHOT_WAIT` | 찍기 전에 기다리는 초 (기본 1.5). 그래프에 데이터가 쌓이게 할 때 |
+//! | `BARAM_CAN_SCREENSHOT_LOG` | `0` 이면 로그 창을 끈 모습 (README 화면처럼 그래프 자리를 넓게) |
 //! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
@@ -60,6 +62,10 @@ pub struct Shot {
     pub tx: Option<usize>,
     pub hover: Option<String>,
     pub graph_win: bool,
+    /// 로그 창 (None 이면 설정 그대로).
+    pub log: Option<bool>,
+    /// 찍기 전에 기다리는 시간.
+    wait: Duration,
     pub font: Option<f32>,
     /// 프레임마다 CPU 시간 (s).
     cpu: Vec<f32>,
@@ -92,6 +98,10 @@ impl Shot {
             tx: var("BARAM_CAN_SCREENSHOT_TX").and_then(|v| v.parse().ok()),
             hover: var("BARAM_CAN_SCREENSHOT_HOVER"),
             graph_win: var("BARAM_CAN_SCREENSHOT_GRAPHWIN").is_some_and(|v| v != "0"),
+            log: var("BARAM_CAN_SCREENSHOT_LOG").map(|v| v != "0"),
+            wait: var("BARAM_CAN_SCREENSHOT_WAIT")
+                .and_then(|v| v.parse::<f64>().ok())
+                .map_or(SETTLE, |s| Duration::from_secs_f64(s.clamp(0.5, 60.0))),
             font: var("BARAM_CAN_SCREENSHOT_FONT").and_then(|v| v.parse().ok()),
             cpu: Vec::new(),
             view: var("BARAM_CAN_SCREENSHOT_VIEW"),
@@ -115,7 +125,7 @@ impl Shot {
         if let Some(c) = cpu.filter(|_| self.start.elapsed() > Duration::from_millis(500) && !self.requested) {
             self.cpu.push(c);
         }
-        if self.done.load(Ordering::SeqCst) || self.start.elapsed() > GIVE_UP {
+        if self.done.load(Ordering::SeqCst) || self.start.elapsed() > self.wait + GIVE_UP {
             if self.cpu.len() > 1 {
                 let avg = self.cpu.iter().sum::<f32>() / self.cpu.len() as f32;
                 let max = self.cpu.iter().cloned().fold(0.0, f32::max);
@@ -129,7 +139,7 @@ impl Shot {
         if let Some([w, h]) = self.size.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         }
-        if !self.requested && self.start.elapsed() >= SETTLE {
+        if !self.requested && self.start.elapsed() >= self.wait {
             self.requested = true;
             let (path, done, c2) = (self.path.clone(), self.done.clone(), ctx.clone());
             ctx.request_screenshot(move |img| {
