@@ -222,6 +222,8 @@ impl App {
             };
             self.s.tx_lines = vec![motor, fd];
             self.tx_cur = Some(n.saturating_sub(1));
+            // 바이트 칸에서 마지막 바이트를 가리키는 모습 (목록 글자 칸이 그 자리로 밀려 보이는지)
+            self.tx_edit.pin = Some((n.saturating_sub(1), 63));
         }
         if let Some(l) = &shot.lang {
             self.s.lang = l.clone();
@@ -1724,13 +1726,6 @@ impl App {
         ];
         let mut text_cursor = None;
         let grid_mark = self.tx_edit.grid_mark();
-        let grid_moved = grid_mark.is_some() && grid_mark != self.tx_edit.moved;
-        // 뒤쪽 바이트로 옮겼나 (글자 칸 커서를 바이트 뒤에 둘지 앞에 둘지)
-        let grid_forward = match (grid_mark, self.tx_edit.moved) {
-            (Some((l, k)), Some((pl, pk))) if l == pl => k > pk,
-            _ => true,
-        };
-        self.tx_edit.moved = grid_mark;
         egui::ScrollArea::horizontal().id_salt("txs").auto_shrink(false).show(ui, |ui| {
             let mut tb = TableBuilder::new(ui)
                 .id_salt("txtable")
@@ -1760,8 +1755,6 @@ impl App {
                             editing: cur == Some(i),
                             cursor: &mut text_cursor,
                             mark: grid_mark.filter(|(l, _)| *l == i).map(|(_, k)| k),
-                            mark_moved: grid_moved,
-                            mark_forward: grid_forward,
                         };
                         if let Some(a) = tx_row(&mut row, t, i, l, rt, st) {
                             act = Some((a, i));
@@ -1938,10 +1931,6 @@ struct RowState<'a> {
     cursor: &'a mut Option<(usize, usize)>,
     /// 오른쪽 바이트 칸에서 고치는(가리키는) 바이트. 데이터 글자 칸에 그 자리를 표시한다.
     mark: Option<usize>,
-    /// `mark` 가 새로 바뀌었다: 글자 칸을 그 자리로 스크롤한다.
-    mark_moved: bool,
-    /// 뒤쪽 바이트로 옮겼다.
-    mark_forward: bool,
 }
 
 fn tx_row(
@@ -1952,7 +1941,7 @@ fn tx_row(
     rt: &mut TxRt,
     st: RowState<'_>,
 ) -> Option<TxAct> {
-    let RowState { aliases, ch_open, editing, cursor, mark, mark_moved, mark_forward } = st;
+    let RowState { aliases, ch_open, editing, cursor, mark } = st;
     let mut act = None;
     row.col(|ui| {
         if ui.selectable_label(editing, format!("{}", i + 1)).on_hover_text(t.edit_line_tip).clicked() {
@@ -2011,40 +2000,52 @@ fn tx_row(
     let ok = l.to_frame().is_ok();
     row.col(|ui| {
         let te_id = egui::Id::unique(("tx_data", i));
-        // 바이트 칸에서 다른 바이트로 옮겼으면 글자 칸 커서를 그 자리에 둬서 그 부분이 보이게 스크롤
         let digit_at =
             |n: usize| l.data_hex.chars().enumerate().filter(|(_, c)| c.is_ascii_hexdigit()).nth(n).map(|(ci, _)| ci);
         let mark_ci = mark.and_then(|k| digit_at(2 * k));
+        let w = ui.available_width() - 8.0;
+        // 오른쪽 바이트 칸에서 바이트를 가리키는 동안(이 칸에서 치는 중이 아닐 때)은 같은 모양의 읽기 전용
+        // 그림으로 그린다. egui 의 한 줄 입력칸은 포커스가 없으면 늘 맨 앞부터 보여서, 뒤쪽 바이트(예: 63)를
+        // 보이게 밀 수 없기 때문. 누르면 입력칸으로 돌아간다.
+        if let (false, Some(ci)) = (ui.memory(|m| m.has_focus(te_id)), mark_ci) {
+            let h = ui.spacing().interact_size.y;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+            let v = ui.visuals();
+            let p = ui.painter();
+            p.rect_filled(rect, 0.0, v.extreme_bg_color);
+            p.rect_stroke(rect, 0.0, v.widgets.inactive.bg_stroke, egui::StrokeKind::Inside);
+            let inner = rect.shrink2(egui::vec2(4.0, 2.0));
+            let col = if ok { v.text_color() } else { v.error_fg_color };
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let galley = p.layout_no_wrap(l.data_hex.clone(), font, col);
+            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(ci)).min.x;
+            let x1 = galley.pos_from_cursor(egui::text::CCursor::new(ci + 2)).min.x;
+            // 그 바이트가 칸 오른쪽에 걸리게 밀되, 글자 끝을 넘지는 않게
+            let off = (x1 + 8.0 - inner.width()).max(0.0).min((galley.size().x - inner.width()).max(0.0));
+            let top = egui::pos2(inner.min.x - off, inner.center().y - galley.size().y / 2.0);
+            let clip = p.with_clip_rect(inner.expand(2.0));
+            clip.galley(top, galley.clone(), col);
+            let mark = egui::Rect::from_min_max(
+                egui::pos2(top.x + x0, top.y),
+                egui::pos2(top.x + x1, top.y + galley.size().y),
+            );
+            clip.rect_stroke(
+                mark.expand(1.0),
+                0.0,
+                egui::Stroke::new(1.5, theme::tone(ui, Tone::Warn)),
+                egui::StrokeKind::Outside,
+            );
+            if resp.clicked() {
+                ui.memory_mut(|m| m.request_focus(te_id));
+            }
+            return;
+        }
         let mut te = egui::TextEdit::singleline(&mut l.data_hex);
         if !ok {
             te = te.text_color(ui.visuals().error_fg_color);
         }
-        // 글자 칸에서 치는 중이면 커서를 건드리지 않는다
-        let typing = ui.memory(|m| m.has_focus(te_id));
-        if let (true, false, Some(ci)) = (mark_moved, typing, mark_ci) {
-            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
-            // 한 줄 글자 칸은 커서가 보이는 만큼만 스크롤한다. 뒤로 갈 때는 바이트 뒤에, 앞으로 갈 때는
-            // 앞에 커서를 둬야 두 글자가 다 보인다 (앞에 두면 마지막 바이트가 칸 밖으로 잘렸다)
-            let cc = egui::text::CCursor::new(if mark_forward { ci + 2 } else { ci });
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cc)));
-            state.store(ui.ctx(), te_id);
-        }
-        let out = te.id(te_id).desired_width(ui.available_width() - 8.0).show(ui);
+        let out = te.id(te_id).desired_width(w).show(ui);
         let r = out.response;
-        // 바이트 칸에서 고치는 바이트의 두 글자를 강조색 테두리로 (글자 칸 밖으로 스크롤돼 있으면 안 그린다)
-        if let (false, Some(ci)) = (r.has_focus(), mark_ci) {
-            let a = out.galley.pos_from_cursor(egui::text::CCursor::new(ci));
-            let b = out.galley.pos_from_cursor(egui::text::CCursor::new(ci + 2));
-            let rect =
-                egui::Rect::from_min_max(a.min, egui::pos2(b.min.x, a.max.y)).translate(out.galley_pos.to_vec2());
-            let c = theme::tone(ui, Tone::Warn);
-            ui.painter().with_clip_rect(out.text_clip_rect).rect_stroke(
-                rect.expand(1.0),
-                0.0,
-                egui::Stroke::new(1.5, c),
-                egui::StrokeKind::Outside,
-            );
-        }
         // 커서가 몇 번째 바이트에 있나: 커서 앞 16진 글자 수 / 2 (공백 있든 없든)
         if r.has_focus() {
             if let Some(c) = out.cursor_range {

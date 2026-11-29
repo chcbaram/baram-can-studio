@@ -21,14 +21,14 @@ pub(super) struct TxEdit {
     pub text: Option<(usize, usize)>,
     /// 바이트 칸을 그 위치로 스크롤한 마지막 `text` (같은 곳이면 다시 스크롤하지 않는다: 손으로 스크롤할 수 있게).
     scrolled: Option<(usize, usize)>,
-    /// 목록 데이터 글자 칸에 표시를 옮긴 마지막 바이트 칸 (같은 이유).
-    pub moved: Option<(usize, usize)>,
+    /// 개발용 캡처: 바이트 칸에서 이 바이트를 가리키는 것처럼 (마우스 · 포커스를 흉내 낼 수 없어서).
+    pub pin: Option<(usize, usize)>,
 }
 
 impl TxEdit {
     /// 바이트 칸에서 고치는(없으면 마우스를 올린) 바이트 (줄, 번호). 목록의 데이터 글자 칸이 그 자리를 표시한다.
     pub fn grid_mark(&self) -> Option<(usize, usize)> {
-        self.cell.as_ref().map(|(l, k, _)| (*l, *k)).or(self.hover)
+        self.cell.as_ref().map(|(l, k, _)| (*l, *k)).or(self.hover).or(self.pin)
     }
 }
 
