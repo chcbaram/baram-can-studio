@@ -104,6 +104,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] 그래프 별도 창 (2026-11-30): GRAPH 제목 막대 오른쪽 끝 아이콘(겹친 창 / 붙이기)으로 OS 창 하나로 떼고 되돌린다 — 창을 닫아도 붙는다 (설정 `graph_detached`). 떼면 메인 화면의 그래프 자리를 트레이스가 쓴다. 별도 주기로 그린다(`show_viewport_deferred`): 그래프 상태를 `graph_view::SharedGraph`(Arc<Mutex>)로 옮기고, 메인 화면은 매 화면 고른 신호 · 신호 정의 · 구간 · 일시정지 · 커서 · 강조를 넘기고 그래프가 한 일(`GraphOut`: 빼기 · 제목 줄 누르기 · 떼기/붙이기 · 구간 · 모두 빼기)을 가져간다. 그래프 창은 받는 중이면 30 번/초로 스스로 다시 그린다. (처음엔 immediate 창이라 메인 창이 그래프 창의 화면 동기까지 기다려 갱신이 절반으로 줄었다: 캡처 같은 시간 121 → 61 장, deferred 로 218 장 · 0.76 ms) 캡처 `_GRAPHWIN=1`
   - By time 가리키기 강조는 표가 흘러가는 중(자동 스크롤로 받는 중 · 리플레이 재생 중)에는 쉰다 — 마우스 아래 줄이 바뀌어 그래프 강조가 깜빡였다
 - [x] 신호 편집기 (2026-11-30): Signals 메뉴의 "Signal editor..." 는 여는 동작(체크 항목이 아니다). 창 오른쪽 위 테두리에 제목 표시와 같은 모양의 × 칸으로 닫기 (`theme::window`, Esc 도)
+  - 송신 창은 떼지 않는다 (2026-11-30 결정): 입력 창이라 떼어도 메인 화면 옆에서 같이 쓰고, 숨기기(View > Transmit panel) · 제목만까지 줄이기로 충분하다. 떼려면 메인 화면 속도를 지키려고 송신 경로를 공유 구조로 옮겨야 해서 비용 · 위험에 비해 얻는 것이 적다. 실제로 필요해지면 그때 deferred 창으로
   - [ ] LED 지원을 펌웨어가 알려 주게 (지금은 stm32g4-fdcan 이면 켜 둠): `50-firmware.md`
 - [ ] U6 나중: 단축키 더
 - [x] 외부 제어 `ctl` (2026-11-30): baram-term 과 같은 방식 — 창마다 로컬 소켓(유닉스 0600 / Windows 127.0.0.1+토큰), JSON 한 줄 요청 · 응답. 같은 실행 파일의 `baram-can-studio ctl` 하위 명령(cansend 표기 송신, `--reply` 로 응답 기다리기, read · wait · ids · signals · devices · add · open · dbc · save · record · replay). 요청 처리는 화면 스레드, 기다리기만 연결 스레드. View > External control, 상태 줄 `CTL`. Claude Code 플러그인(`.claude-plugin`, `skills/baram-can-studio`, `bin/baram-can-ctl`). `docs/60-external-control.md`
