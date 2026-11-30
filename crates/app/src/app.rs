@@ -1369,6 +1369,24 @@ impl App {
         let finder = Finder::new(&self.find);
         let paused = self.paused();
         let replay = self.replay.is_some();
+        // 줄 수: (보이는 수, 전체, 가득 참). 거르는 중이면 By time 은 필터 캐시(지난 화면), By ID 는 ID 를 센다
+        let (shown, total, full) = {
+            let f = finder.clone().unwrap_or_default();
+            let filtering = !f.is_empty() || !self.hidden.is_empty();
+            let r = self.rec.lock();
+            if self.s.by_id {
+                let total = r.stats.len();
+                let shown = if filtering {
+                    r.stats.iter().filter(|(_, st)| Self::visible(&self.hidden, &f, &st.frame)).count()
+                } else {
+                    total
+                };
+                (filtering.then_some(shown), total, false)
+            } else {
+                let total = r.msgs.len();
+                (filtering.then_some(self.rows.seqs.len()), total, total >= r.msgs.capacity())
+            }
+        };
         ui.horizontal_wrapped(|ui| {
             // 리플레이 중에는 아래 리플레이 막대가 재생을 맡는다
             if !replay {
@@ -1402,6 +1420,19 @@ impl App {
             if paused && !replay {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
+            // 오른쪽 끝: 남은 줄 수 (거르면 보이는 줄 / 전체). 최대 줄 수에 닿으면 강조색
+            let n = |v: usize| fmt::count(v as u64);
+            let text = match (self.s.by_id, shown) {
+                (false, None) => (t.rows_n)(&n(total)),
+                (false, Some(s)) => (t.rows_of)(&n(s), &n(total)),
+                (true, None) => (t.ids_n)(&n(total)),
+                (true, Some(s)) => (t.ids_of)(&n(s), &n(total)),
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let tone = if full { Tone::Warn } else { Tone::Dim };
+                let tip = if full { (t.rows_full_tip)(&n(total)) } else { t.rows_tip.to_string() };
+                ui.label(theme::text(ui, text, tone)).on_hover_text(tip);
+            });
         });
         let finder = finder.unwrap_or_default();
         if self.s.by_id {

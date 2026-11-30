@@ -61,6 +61,19 @@ pub fn time_us(t_us: u64) -> String {
     time_ms(t_us / 1000)
 }
 
+/// 개수를 천 단위 쉼표로 "1,234,567" (트레이스 줄 수).
+pub fn count(n: u64) -> String {
+    let digits = alloc::format!("{n}");
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// 간격(µs)을 밀리초로 "12.3" (Δt · Cycle 열). PC 가 받은 시각이라 USB 묶음 때문에 0.1 ms 밑은 의미가 없다.
 pub fn dt_ms(us: u64) -> String {
     let mut s = String::new();
@@ -135,6 +148,15 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts() {
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1000), "1,000");
+        assert_eq!(count(12_345), "12,345");
+        assert_eq!(count(1_000_000), "1,000,000");
+    }
 
     #[test]
     fn formats() {
