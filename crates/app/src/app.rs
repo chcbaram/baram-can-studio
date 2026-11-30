@@ -1243,13 +1243,13 @@ impl App {
                                 let pos = egui::pos2(brect.left(), brect.center().y - g.size().y / 2.0);
                                 ui.painter().galley(pos, g, theme::tone(ui, Tone::Normal));
                             }
-                            // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다). 붙인 장치는 못 고름
+                            // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다)
                             let (rect, r) =
                                 ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
                             let r = r.on_hover_text(format!("{} [{}]\n{}", tg.name, tg.kind.label(), tg.desc));
                             let v = ui.visuals();
                             let hovered = ui.rect_contains_pointer(row);
-                            let sel = self.sel_target == i && !used[i];
+                            let sel = self.sel_target == i;
                             if hovered || sel {
                                 let bg = if hovered { v.widgets.hovered.weak_bg_fill } else { v.selection.bg_fill };
                                 ui.painter().set(bg_slot, egui::epaint::RectShape::filled(row, 2.0, bg));
@@ -1264,8 +1264,12 @@ impl App {
                             let g = ui.painter().layout_job(job);
                             let pos = egui::pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
                             ui.painter().galley(pos, g, theme::tone(ui, tone));
-                            if (r.clicked() || rb.clicked()) && !used[i] {
+                            // 누르면 고른다. 붙인 장치면 왼쪽 채널 목록에서도 그 채널을 고른다 (설정이 바로 보이게)
+                            if r.clicked() || rb.clicked() {
                                 self.sel_target = i;
+                                if let Some(c) = self.channels.iter().find(|c| c.cfg.port == tg.name) {
+                                    self.sel_ch = Some(c.id);
+                                }
                                 ui.close();
                             }
                         });
