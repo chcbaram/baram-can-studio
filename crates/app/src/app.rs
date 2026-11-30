@@ -1184,20 +1184,15 @@ impl App {
             let font = egui::TextStyle::Button.resolve(ui.style());
             let name_w = |s: String| ui.fonts_mut(|f| f.layout_no_wrap(s, font.clone(), egui::Color32::WHITE).size().x);
             let longest = self.targets.iter().map(|tg| name_w(text(tg))).fold(0.0, f32::max);
-            // 붙인 장치의 채널: "● CAN1 OPEN" 을 단추 왼쪽 같은 열에 (왼쪽 채널 목록과 같은 모양 · 색).
-            // 열 폭은 가장 긴 채널 이름 + 가장 긴 상태 글자로 늘 잡아 둔다 (줄마다 같은 자리, 처음 붙여도 폭이 안 바뀜)
-            let badges: Vec<Option<(bool, String, &'static str, Tone)>> = self
+            // 붙인 장치의 채널 이름(CAN1)을 단추 왼쪽 같은 열에. 버스 상태는 아래 채널 목록 · 상태 줄에 있으니 여기엔 없다.
+            // 열 폭은 가장 긴 채널 이름 (최소 CANn 자리) — 줄마다 같은 자리, 처음 붙여도 폭이 거의 안 바뀜
+            let badges: Vec<Option<String>> = self
                 .targets
                 .iter()
-                .map(|tg| {
-                    self.channels.iter().find(|c| c.cfg.port == tg.name).map(|c| {
-                        let (on, st, tone) = c.status();
-                        (on, c.cfg.alias.clone(), st, tone)
-                    })
-                })
+                .map(|tg| self.channels.iter().find(|c| c.cfg.port == tg.name).map(|c| c.cfg.alias.clone()))
                 .collect();
             let alias_n = self.channels.iter().map(|c| c.cfg.alias.chars().count()).max().unwrap_or(0).max(4);
-            let badge_w = name_w(format!("● {} CONNECTING", "W".repeat(alias_n)));
+            let badge_w = name_w("W".repeat(alias_n));
             let btn_w = name_w(t.add.to_string()).max(name_w(t.remove.to_string()));
             let sp = ui.spacing();
             let need = longest
@@ -1226,22 +1221,27 @@ impl App {
                             // 줄 바탕(가리킴 · 고름)은 단추까지 줄 전체에. 단추보다 먼저 그려지게 자리만 잡아 두고 끝에 채운다
                             let row = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(w, row_h));
                             let bg_slot = ui.painter().add(egui::Shape::Noop);
-                            let b = if used[i] { t.remove } else { t.add };
-                            if theme::fixed_button(ui, b, &[t.add, t.remove]).clicked() {
+                            // Remove 는 가리키면 빨간 글자 (지우는 동작)
+                            let clicked = if used[i] {
+                                theme::remove_button(ui, i, t.remove, &[t.add, t.remove]).clicked()
+                            } else {
+                                theme::fixed_button(ui, t.add, &[t.add, t.remove]).clicked()
+                            };
+                            if clicked {
                                 act = Some((i, used[i]));
                             }
                             // 채널 열 (붙인 장치만 글자, 아니면 빈 자리)
                             let (brect, rb) = ui.allocate_exact_size(egui::vec2(badge_w, row_h), egui::Sense::click());
-                            if let Some((on, alias, st, tone)) = &badges[i] {
+                            if let Some(alias) = &badges[i] {
                                 let font = egui::TextStyle::Button.resolve(ui.style());
-                                let fmt = |c: Tone| egui::TextFormat::simple(font.clone(), theme::tone(ui, c));
-                                let mut job = egui::text::LayoutJob::default();
-                                job.append(if *on { "● " } else { "○ " }, 0.0, fmt(*tone));
-                                job.append(&format!("{alias:<alias_n$} "), 0.0, fmt(Tone::Normal));
-                                job.append(st, 0.0, fmt(*tone));
-                                let g = ui.painter().layout_job(job);
-                                let pos = egui::pos2(brect.left(), brect.center().y - g.size().y / 2.0);
-                                ui.painter().galley(pos, g, theme::tone(ui, Tone::Normal));
+                                let col = theme::tone(ui, Tone::Normal);
+                                ui.painter().text(
+                                    egui::pos2(brect.left(), brect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    alias,
+                                    font,
+                                    col,
+                                );
                             }
                             // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다)
                             let (rect, r) =

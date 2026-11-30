@@ -696,6 +696,36 @@ pub fn fixed_button(ui: &mut egui::Ui, text: &str, all: &[&str]) -> egui::Respon
     ui.add(egui::Button::new(text).min_size(egui::vec2(w + pad, 0.0)))
 }
 
+/// 지우는 단추 (Remove 등): `fixed_button` 과 같되 가리키면 글자가 Err 색. 평소에는 조용하고, 누르기 직전에만
+/// 지우는 동작이라는 걸 알린다. 가리킴은 지난 화면 값을 쓴다 (그리기 전에는 단추 자리를 모르니까).
+pub fn remove_button(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    text_s: &str,
+    all: &[&str],
+) -> egui::Response {
+    let id = ui.scope_id().with(("remove_button", salt));
+    let hot = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let w = all
+        .iter()
+        .chain(std::iter::once(&text_s))
+        .map(|s| {
+            egui::WidgetText::from(*s)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let pad = ui.spacing().button_padding.x * 2.0;
+    let label = if hot { text(ui, text_s, Tone::Err) } else { RichText::new(text_s) };
+    let r = ui.add(egui::Button::new(label).min_size(egui::vec2(w + pad, 0.0)));
+    if r.hovered() != hot {
+        ui.data_mut(|d| d.insert_temp(id, r.hovered()));
+        ui.ctx().request_repaint();
+    }
+    r
+}
+
 /// 글자 크기 배율 (기본 14 px = 1). 고정 폭(표 열 · 패널 최소)을 글자 크기에 맞출 때.
 pub fn zoom(ui: &egui::Ui) -> f32 {
     egui::TextStyle::Body.resolve(ui.style()).size / 14.0
