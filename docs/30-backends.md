@@ -25,6 +25,8 @@ slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는
 
 - 대상: CANable · CANtact 등 Lawicel ASCII 펌웨어. USB 시리얼.
 - 목록: VID/PID 로 거른다 (예: CANable `1D50:606F`). 모르면 Channel > Device list > All serial ports 로 바꾸고 시리얼 포트를 고르게 한다 — 그러려면 `Target` 에 kind 를 고르는 UI 가 필요하다.
+- 시리얼 baud: USB 가상 시리얼(CANable 등)은 보통 무시하지만, 진짜 UART 장치(Lawicel CAN232 출고값 57600, USB-시리얼 + 아두이노 · ESP32 등)는
+  장치와 맞아야 한다. 기본 115200 + 장치마다 고칠 수 있게 (8절).
 - 열기: `C\r` → `S0`~`S8\r` (10K~1M) → `O\r`. FD 지원 펌웨어는 데이터 비트레이트 명령이 따로 있다 (펌웨어마다 다르니 문서 확인).
 - 송신: `t<III><L><DD..>\r` (STD), `T<IIIIIIII><L><DD..>\r` (EXT). FD 는 `d`/`D`, BRS 는 `b`/`B` 를 쓰는 펌웨어가 많다.
 - 수신: 같은 형식을 `\r` 단위로 파싱. 응답 `\r`(OK) / `\a`(오류).
@@ -59,8 +61,58 @@ S5(slcan) 다음 후보.
 `backend/<name>.rs` 에 소켓(UDP · TCP)으로 `Device` 를 구현하면 된다. 할 일:
 
 - **찾기**: USB 처럼 열거되지 않는다. UDP 브로드캐스트로 찾거나, 사용자가 주소(IP:포트)를 넣는 칸이 필요하다
-  (`Target.name` 에 주소를 둔다). 장치 목록 옆에 "주소로 추가" 입력이 하나 생긴다.
+  (`Target.name` 에 주소를 둔다). 주소 넣는 곳은 Devices 팝업 (8절).
 - **수신**: 소켓을 읽는 수신 스레드에서 프레임을 묶음으로 `Emitter::rx` — 지금 백엔드와 같다.
 - **시각**: 네트워크 지연이 들쭉날쭉해서 PC 시각은 더 부정확하다. 장치가 보내는 시각을 쓰는 게 좋다.
 - 후보 프로토콜: socketcand(TCP, Linux SocketCAN 을 네트워크로), cannelloni(UDP), 제조사 게이트웨이 프로토콜.
 
+## 8. 장치 연결 값과 Devices 팝업 (설계, 2026-12-01)
+
+### 장치마다 다른 연결 값
+
+| 장치 | 연결 | PC 가 정하는 값 |
+|---|---|---|
+| stm32g4-fdcan | USB 가상 시리얼 | baud **600 고정**. 펌웨어가 baud 로 USB 쓰임새를 고른다 (RS485 모드면 600 일 때만 패킷, CLI 모드면 115200 이 CLI). 화면에 보이지 않는다 |
+| slcan, USB 가상 시리얼 (CANable · USBtin) | USB 가상 시리얼 | baud 는 보통 무시. 관례 115200 |
+| slcan, 진짜 UART (CAN232 · USB-시리얼 + MCU) | RS232 · UART | baud 가 장치와 맞아야 한다 (CAN232 출고 57600, 그 밖은 115200 · 460800 · 1M 등 제각각) |
+| slcan over TCP (ESP32 WiFi · ser2net) | 네트워크 | 주소 · 포트 |
+| socketcand · cannelloni · 게이트웨이 | 네트워크 | 주소 · 포트 (+ 원격 인터페이스 이름) |
+| SocketCAN (can0) · gs_usb | 시리얼 아님 | 인터페이스 이름 |
+
+python-can 의 slcan 도 기본 115200 에 사용자가 바꿀 수 있게 둔다 (`tty_baudrate` 또는 채널 이름 뒤 `@115200`).
+
+### 화면: 빠른 목록은 그대로, Devices 팝업은 "더 할 때"
+
+```
+DEVICE [ Virtual 2 [virtual]               ▼]  2/3  [Scan]
+        │ /dev/cu.usbmodem…  [stm32g4-fdcan]        [Add] │
+        │ Virtual 1 [virtual]               CAN2 [Remove] │
+        │ ───────────────────────────────────────────── │
+        │ Devices...                                      │  ← 팝업
+
+┌─┤ Devices ├─────────────────────────────────────────────────┐
+│ Interface   Address              Params        Channel       │
+│ USB serial  /dev/cu.usbmodem…    (자동)         CAN1 [Remove] │
+│ slcan UART  /dev/cu.usbserial…   baud 57600     -    [Add]    │
+│ slcan TCP   192.168.0.50:23                     -    [Add]    │
+│ SocketCAN   can0                                -    [Add]    │
+│ [+ Add device ▼]  (인터페이스 고르기 → 그 인터페이스의 칸)          │
+│                          [ Close ]                           │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- 빠른 목록(DEVICE 칸): Scan 으로 찾은 것 + 팝업에 저장한 것. 평소엔 여기서 바로 붙이고 뗀다 (꽂고 Add 가 가장 흔한 경우라 팝업을 거치지 않는다).
+- Devices 팝업(`theme::dialog`): 찾지 못하는 장치(네트워크 · 진짜 UART slcan)를 직접 넣기, 장치마다 연결 값 고치기, 저장한 장치 지우기.
+- **연결 값과 버스 설정을 나눈다**: 팝업은 "장치에 어떻게 닿나"(baud · 주소 · 포트 · 인터페이스 이름, 장치에 딸림).
+  CAN 비트레이트 · FD · 모드는 "버스를 어떻게 여나"(채널에 딸림)라 지금처럼 왼쪽 BUS 칸.
+- **화면은 장치 종류를 모른다**: 백엔드가 받는 값 목록을 내준다 — 예: `fn params() -> &[Param]`,
+  `Param { key, label, kind: Int | Text | Choice(&[..]), default }`. 팝업은 그 목록대로 칸을 그린다
+  (`Kind` 로 분기하지 않는다, CLAUDE.md 규칙). 새 인터페이스를 넣어도 화면 코드는 그대로.
+- 값이 없는 장치(stm32g4-fdcan 의 baud 600)는 목록에 넣지 않는다 — 고칠 수 없는 값은 보이지 않는다.
+- 저장: 장치마다 `{interface, address, params, alias}`. 지금 채널 이름을 장치 경로로 저장하는 것(`settings`)을 넓힌다.
+- 나중: 시리얼 baud 자동 찾기 (몇 가지 baud 로 `V\r` 를 보내 답이 오는 값으로).
+
+### 언제
+
+slcan 백엔드(S5)와 같이 한다. 그때 baud 라는 실제 값이 생기고, slcan TCP 는 같은 slcan 코드에 전송 방식만 더하면 된다.
+그 전에 만들면 칸 하나짜리 팝업이 된다.

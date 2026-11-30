@@ -146,6 +146,11 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [ ] 구현하고 실제 보드로 확인. 실패 시 어느 단계에서 멈췄는지 로그에 남긴다.
 
 ### S5. slcan 백엔드 → `docs/30-backends.md`
+- [ ] slcan 백엔드 (USB 시리얼 · 진짜 UART). 시리얼 baud 는 기본 115200 + 장치마다 고칠 수 있게 (`30-backends.md` 8절 표)
+- [ ] 장치 연결 값 구조: 백엔드가 받는 값 목록(`params()`)을 내주고 화면은 그대로 그린다 (`Kind` 분기 없이). stm32g4-fdcan 은 baud 600 고정이라 값 없음
+- [ ] Devices 팝업 (빠른 목록 맨 아래 "Devices..."): 찾지 못하는 장치 직접 넣기(네트워크 · 진짜 UART), 장치마다 연결 값 · 저장 · 지우기. 빠른 목록에는 저장한 장치도 같이. 연결 값(팝업)과 버스 설정(BUS 칸)은 나눈다
+- [ ] slcan over TCP (ESP32 WiFi · ser2net): 같은 slcan 코드에 전송 방식만 더해서
+- [ ] 나중: 시리얼 baud 자동 찾기 (`V\r` 응답으로)
 ### S6. SocketCAN 백엔드 → `docs/30-backends.md`
 
 ### S7. 배포
