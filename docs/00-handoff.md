@@ -123,7 +123,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-01) 패널 켜고 끄기를 보기(View) 메뉴 한곳에 (ID 목록 · 신호 창 · 그래프 · 송신 창 · 로그 창, 전에는 트레이스 · 신호 메뉴에 나뉘어 있었음). 각 패널 제목 오른쪽 끝 × 로 바로 숨긴다 (`theme::section_closable`, 그래프는 떼기 아이콘 옆에 × — `section_with_icons`)
 - [x] (2026-12-01) 메뉴: 체크 · 라디오 항목은 눌러도 메뉴가 닫히지 않는다 (보기 메뉴에서 패널 여럿을 이어서 켜고 끔). 동작 항목은 누르면 닫힘. `theme::menu_top` 이 바깥 클릭에만 닫히게 두고 안에서 누른 것을 가려 직접 닫는다
 - [x] (2026-12-01) 로그 시각을 PC 시각(HH:MM:SS.mmm, `chrono::Local`)으로. 전에는 앱 시작부터의 시간이었다. 트레이스 Time 은 그대로 기록 시작부터
-- [x] (2026-12-01) DEVICE 줄: 장치 고르는 칸 옆에 붙일 수 있는(아직 채널이 아닌) 장치 수. 있으면 Info 색, 0 이면 흐리게, 가리키면 찾은 수 · 붙인 수
+- [x] (2026-12-01) DEVICE 줄: 장치 고르는 칸 옆에 붙인 수 / 찾은 수 (예: 1/3). 더 붙일 수 있으면 Info 색, 아니면 흐리게, 가리키면 찾은 수 · 붙인 수
 - [x] (2026-12-01) 장치 목록: 줄마다 오른쪽 끝에 Add(아직 채널이 아니면) · Remove(붙였으면). 단추를 눌러도 목록은 열려 있어 여럿을 이어서 붙인다. 이름을 누르면 고르고 닫힘. DEVICE 줄의 Add 단추는 뺌(채널 메뉴의 "고른 장치 추가" 는 남김). 이름에 "(added)" 를 붙이지 않고 단추 왼쪽 같은 열에 그 채널을 `● CAN1 OPEN` (채널 목록과 같은 모양 · 색, 열 폭은 늘 잡아 둠), 칸 폭은 가장 긴 이름 + 단추로 (붙이고 떼도 그대로, 창이 좁으면 … 로 줄임). 캡처 `_MENU=Device`
 - [ ] U6 나중: 단축키 더
 - [x] 외부 제어 `ctl` (2026-11-30): baram-term 과 같은 방식 — 창마다 로컬 소켓(유닉스 0600 / Windows 127.0.0.1+토큰), JSON 한 줄 요청 · 응답. 같은 실행 파일의 `baram-can-studio ctl` 하위 명령(cansend 표기 송신, `--reply` 로 응답 기다리기, read · wait · ids · signals · devices · add · open · dbc · save · record · replay). 요청 처리는 화면 스레드, 기다리기만 연결 스레드. View > External control, 상태 줄 `CTL`. Claude Code 플러그인(`.claude-plugin`, `skills/baram-can-studio`, `bin/baram-can-ctl`). `docs/60-external-control.md`

@@ -1283,10 +1283,11 @@ impl App {
                     self.add_channel(self.targets[i].clone());
                 }
             }
-            // 붙일 수 있는(아직 채널이 아닌) 장치 수. 있으면 Info, 없으면 흐리게
+            // 붙인 수 / 찾은 수 (예: 1/3). 더 붙일 수 있으면 Info, 모두 붙였거나 없으면 흐리게
             let free = used.iter().filter(|u| !**u).count();
             let tone = if free > 0 { Tone::Info } else { Tone::Dim };
-            ui.label(theme::text(ui, free.to_string(), tone)).on_hover_text((t.devices_tip)(free, used.len()));
+            let n = format!("{}/{}", used.len() - free, used.len());
+            ui.label(theme::text(ui, n, tone)).on_hover_text((t.devices_tip)(free, used.len()));
             if ui.button(t.scan).clicked() {
                 self.scan();
             }
