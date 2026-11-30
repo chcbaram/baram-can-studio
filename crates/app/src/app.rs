@@ -1185,13 +1185,68 @@ impl App {
                 .get(self.sel_target)
                 .map(|t| text(t, used[self.sel_target]))
                 .unwrap_or_else(|| t.no_device.into());
-            egui::ComboBox::from_id_salt("dev").width(360.0).selected_text(label).show_ui(ui, |ui| {
-                for (i, t) in self.targets.iter().enumerate() {
-                    ui.add_enabled_ui(!used[i], |ui| {
-                        ui.selectable_value(&mut self.sel_target, i, text(t, used[i])).on_hover_text(&t.desc);
-                    });
+            // 줄마다 오른쪽 끝에 Add (아직 채널이 아니면) · Remove (붙였으면): 고르고 Add 를 따로 누르지 않게.
+            // 단추를 눌러도 목록은 열려 있다 (여럿을 이어서 붙이게). 이름을 누르면 고르고 닫힌다.
+            let mut act: Option<(usize, bool)> = None;
+            let force_open =
+                self.shot.as_ref().and_then(|s| s.menu.as_deref()).is_some_and(|m| m.eq_ignore_ascii_case("device"));
+            let combo = egui::ComboBox::from_id_salt("dev")
+                .width(360.0)
+                .selected_text(label)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    let row_h = ui.spacing().interact_size.y + 4.0;
+                    for (i, tg) in self.targets.iter().enumerate() {
+                        let w = ui.available_width();
+                        let lay = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.allocate_ui_with_layout(egui::vec2(w, row_h), lay, |ui| {
+                            let b = if used[i] { t.remove } else { t.add };
+                            if theme::fixed_button(ui, b, &[t.add, t.remove]).clicked() {
+                                act = Some((i, used[i]));
+                            }
+                            // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다). 붙인 장치는 흐리게 · 못 고름
+                            let (rect, r) =
+                                ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+                            let r = r.on_hover_text(&tg.desc);
+                            let v = ui.visuals();
+                            let sel = self.sel_target == i;
+                            if !used[i] && (r.hovered() || sel) {
+                                let bg = if r.hovered() { v.widgets.hovered.weak_bg_fill } else { v.selection.bg_fill };
+                                ui.painter().rect_filled(rect, 2.0, bg);
+                            }
+                            let tone = if used[i] { Tone::Dim } else { Tone::Head };
+                            let font = egui::TextStyle::Button.resolve(ui.style());
+                            let pos = egui::pos2(rect.left() + ui.spacing().button_padding.x, rect.center().y);
+                            ui.painter().text(
+                                pos,
+                                egui::Align2::LEFT_CENTER,
+                                text(tg, used[i]),
+                                font,
+                                theme::tone(ui, tone),
+                            );
+                            if r.clicked() && !used[i] {
+                                self.sel_target = i;
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            // 개발용 캡처: `_MENU=Device` 면 목록을 펼친다
+            if force_open && combo.inner.is_none() {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&combo.response));
+                ui.ctx().request_repaint();
+            }
+            if let Some((i, added)) = act {
+                if added {
+                    let port = self.targets[i].name.clone();
+                    if let Some(id) = self.channels.iter().find(|c| c.cfg.port == port).map(|c| c.id) {
+                        self.remove_channel(id);
+                    }
+                } else {
+                    self.sel_target = i;
+                    self.add_channel(self.targets[i].clone());
                 }
-            });
+            }
             // 붙일 수 있는(아직 채널이 아닌) 장치 수. 있으면 Info, 없으면 흐리게
             let free = used.iter().filter(|u| !**u).count();
             let tone = if free > 0 { Tone::Info } else { Tone::Dim };

@@ -10,7 +10,7 @@
 //! | 변수 | 뜻 |
 //! |---|---|
 //! | `BARAM_CAN_SCREENSHOT` | 저장할 PNG 경로. 이것이 있어야 캡처 모드 |
-//! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 (File · Channel · Trace · View · Help), `About` 이면 정보 창 |
+//! | `BARAM_CAN_SCREENSHOT_MENU` | 펼쳐 둘 메뉴 (File · Channel · Trace · View · Help), `About` 이면 정보 창, `Device` 면 장치 목록 |
 //! | `BARAM_CAN_SCREENSHOT_LANG` | 화면 언어 (en · ko). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_THEME` | 테마 (dark · light). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_SIZE` | 창 크기 `가로x세로` (기본 1200x760) |
