@@ -57,6 +57,9 @@ pub struct Replay {
     clock: Option<(Instant, u64)>,
     /// 진행바가 보이는 구간 [a, b] (µs). `None` 이면 파일 전체.
     pub view: Option<(u64, u64)>,
+    /// 마지막으로 구간을 맞춘 커서 시각. 커서가 움직였을 때만 구간이 따라간다
+    /// (휠 · 띠로 구간을 옮겨 커서가 밖에 있어도 되돌리지 않게).
+    followed: u64,
     /// 진행바를 끄는 중 (그래프가 커서를 따라가게).
     pub scrubbing: bool,
 }
@@ -97,6 +100,7 @@ impl Replay {
             looping: false,
             clock: None,
             view: None,
+            followed: 0,
             scrubbing: false,
         };
         r.seek(rec, end);
@@ -146,7 +150,12 @@ impl Replay {
     }
 
     /// 재생 · 이동으로 커서가 보이는 구간 밖으로 나가면 커서가 보이게 구간을 넘긴다.
+    /// 커서가 지난번 뒤로 움직이지 않았으면 그대로 둔다.
     pub fn follow_cursor(&mut self) {
+        if self.cur_us == self.followed {
+            return;
+        }
+        self.followed = self.cur_us;
         let Some((a, b)) = self.view else { return };
         let span = b - a;
         if self.cur_us > b {
@@ -388,6 +397,10 @@ mod tests {
         rp.seek(&mut r, 3_000);
         rp.follow_cursor();
         assert_eq!(rp.view_range(), (0, 10_000));
+        // 구간만 옮기면(커서는 그대로) 커서 쪽으로 되돌아가지 않는다
+        rp.pan(50_000);
+        rp.follow_cursor();
+        assert_eq!(rp.view_range(), (50_000, 60_000));
     }
 }
 

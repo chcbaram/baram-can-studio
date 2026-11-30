@@ -73,6 +73,7 @@ pub struct Tr {
     pub close_replay: &'static str,
     pub replay_tip: &'static str,
     pub replay_bar_tip: &'static str,
+    pub replay_band_tip: &'static str,
     // View
     pub theme_dark: &'static str,
     pub theme_light: &'static str,
@@ -247,6 +248,7 @@ pub const EN: Tr = Tr {
     close_replay: "Close replay",
     replay_tip: "Space play / pause · ←/→ one frame · Shift+←/→ one second · Home/End",
     replay_bar_tip: "Click or drag to move · every view shows that moment\nWheel: zoom · Shift+wheel: move",
+    replay_band_tip: "Zoomed range in the whole file · drag to move, click to jump",
     theme_dark: "Dark",
     theme_light: "Light",
     font_size: "Font size",
@@ -417,6 +419,7 @@ pub const KO: Tr = Tr {
     close_replay: "리플레이 닫기",
     replay_tip: "Space 재생 / 멈춤 · ←/→ 한 프레임 · Shift+←/→ 1 초 · Home/End",
     replay_bar_tip: "누르거나 끌어서 옮긴다 · 모든 창이 그 시각의 모습\n휠: 확대 · 축소, Shift+휠: 옮기기",
+    replay_band_tip: "파일 전체 중 확대한 구간 · 끌어서 옮기고, 누르면 그 자리로",
     theme_dark: "어둡게",
     theme_light: "밝게",
     font_size: "글자 크기",

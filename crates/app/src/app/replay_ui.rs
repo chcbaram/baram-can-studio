@@ -83,7 +83,7 @@ impl super::App {
                     rp.set_speed(speed);
                 }
                 let w = ui.available_width();
-                timeline(ui, rp, &rec, w, t.replay_bar_tip);
+                timeline(ui, rp, &rec, w, (t.replay_bar_tip, t.replay_band_tip));
             });
         });
         if close {
@@ -92,13 +92,45 @@ impl super::App {
     }
 }
 
+/// 확대했을 때 위쪽 띠(파일 전체 중 보이는 구간)의 두께와, 잡을 수 있는 높이.
+const BAND: f32 = 4.0;
+const BAND_HIT: f32 = 8.0;
+
 /// 진행바. 누르거나 끄는 동안 매 화면 커서를 옮긴다. 휠: 확대 · 축소 (마우스 자리 그대로), 가로 휠 · Shift+휠: 옮기기.
-fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w: f32, tip: &str) {
+/// 확대했으면 위쪽 띠가 스크롤 막대: 파란 구간을 끌면 보이는 구간이 옮겨지고, 띠의 다른 곳을 누르면 그 자리로.
+fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w: f32, tips: (&str, &str)) {
+    let (tip, band_tip) = tips;
     let h = ui.spacing().interact_size.y + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w.max(60.0), h), Sense::click_and_drag());
+    let file_end = rp.end_us().max(1) as f64;
+
+    // 위쪽 띠: 진행바보다 나중에 등록해서 위에 놓인다 (여기를 누르면 커서는 움직이지 않는다)
+    let mut band_active = false;
+    if let Some((a, b)) = rp.view {
+        let hit = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + BAND_HIT));
+        let br = ui.interact(hit, ui.scope_id().with("replay_band"), Sense::click_and_drag());
+        let fx = |t: u64| rect.left() + (t as f64 / file_end) as f32 * rect.width();
+        let on_seg = |x: f32| (fx(a) - 3.0..=fx(b) + 3.0).contains(&x);
+        if br.dragged() {
+            rp.pan((br.drag_delta().x as f64 / rect.width() as f64 * file_end) as i64);
+        } else if br.clicked() {
+            if let Some(p) = br.interact_pointer_pos().filter(|p| !on_seg(p.x)) {
+                // 누른 자리가 가운데 오게
+                let at = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * file_end;
+                rp.pan((at - (a + b) as f64 / 2.0) as i64);
+            }
+        }
+        band_active = br.hovered() || br.dragged();
+        if br.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if br.hover_pos().is_some_and(|p| on_seg(p.x)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        br.on_hover_text(band_tip);
+    }
 
     // 휠: 다른 곳이 스크롤되지 않게 가져간다
-    if resp.hovered() {
+    if resp.contains_pointer() {
         let (d, zoom) = ui.input_mut(|i| {
             let d = std::mem::take(&mut i.smooth_scroll_delta);
             (d, i.zoom_delta())
@@ -110,7 +142,7 @@ fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w
         }
         let factor = (-d.y as f64 * 0.004).exp() / zoom as f64;
         if factor != 1.0 {
-            if let Some(hp) = resp.hover_pos() {
+            if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
                 let at = a + (((hp.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * span) as u64;
                 rp.zoom(at, factor);
             }
@@ -151,16 +183,15 @@ fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w
     let v = ui.visuals();
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 2.0, v.extreme_bg_color);
-    // 확대했으면 위쪽 가는 띠에 파일 전체 중 보이는 구간
-    let band = 3.0;
+    // 확대했으면 위쪽 띠에 파일 전체 중 보이는 구간 (가리키거나 끄는 중이면 굵게)
+    let band = if band_active { BAND_HIT - 2.0 } else { BAND };
     let zoomed = rp.view.is_some();
     if zoomed {
-        let end = rp.end_us().max(1) as f32;
-        let fx = |t: u64| rect.left() + t as f32 / end * rect.width();
+        let fx = |t: u64| rect.left() + (t as f64 / file_end) as f32 * rect.width();
         let top = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + band));
         p.rect_filled(top, 0.0, theme::tone(ui, Tone::Dim).gamma_multiply(0.35));
         let seg = Rect::from_min_max(pos2(fx(a), top.top()), pos2(fx(b).max(fx(a) + 2.0), top.bottom()));
-        p.rect_filled(seg, 0.0, theme::tone(ui, Tone::Info));
+        p.rect_filled(seg, 1.0, theme::tone(ui, Tone::Info));
         // 파일 전체 중 커서 자리 (보이는 구간 밖이어도)
         let cx = fx(rp.cur_us).clamp(rect.left() + 1.0, rect.right() - 1.0);
         p.line_segment(
