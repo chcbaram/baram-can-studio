@@ -31,7 +31,7 @@
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
 //! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
-//! | `BARAM_CAN_SCREENSHOT_VIEW` | 수신 표 보기 `trace` · `byid`, 뒤에 `+ids` 를 붙이면 ID 목록도 |
+//! | `BARAM_CAN_SCREENSHOT_VIEW` | 수신 표 보기 `trace` · `byid`, 뒤에 `+ids` 를 붙이면 ID 목록도, `+seq` 면 순번 열도 |
 //!
 //! 캡처 모드에서는 설정을 저장하지 않는다.
 

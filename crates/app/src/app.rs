@@ -162,6 +162,8 @@ pub struct App {
     pushed: Vec<&'static str>,
     /// 이번 화면에 TRACE · 신호 창에서 마우스로 가리킨 것 (다음 화면 그래프가 강조한다).
     hover_plot: Option<graph::Highlight>,
+    /// 트레이스 표에서 가리킨 줄의 번호 (보이는 목록 안 1 부터, By ID 는 메시지 번호). 다음 화면 도구 줄이 보인다.
+    trace_hover: Option<usize>,
     /// 그래프 제목 줄을 눌러 TRACE · 신호 창에서 강조 중인 신호.
     focus_plot: Option<graph::SigKey>,
     /// 다음 화면에 By ID 를 그 줄로 스크롤한다 (누른 직후 한 번).
@@ -223,6 +225,7 @@ impl App {
             drag_panel: None,
             pushed: Vec::new(),
             hover_plot: None,
+            trace_hover: None,
             focus_plot: None,
             focus_scroll: false,
         };
@@ -298,6 +301,7 @@ impl App {
         let Some(shot) = &self.shot else { return };
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
+        self.s.show_seq = view.contains("+seq");
         if let Some(p) = shot.open.clone() {
             let (seek, zoom) = (shot.seek, shot.zoom);
             self.open_log_path(std::path::Path::new(&p));
@@ -1058,6 +1062,7 @@ impl App {
                 theme::menu_sep(ui);
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
                 m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
+                m.check(ui, &mut self.s.show_seq, t.seq_column).on_hover_text(t.seq_column_tip);
                 let before = self.s.trace_rows;
                 m.sub(ui, t.max_rows, true, |ui, m| {
                     for (n, label) in TRACE_ROWS {
@@ -1523,11 +1528,14 @@ impl App {
             }
             // 오른쪽 끝: 남은 줄 수 (거르면 보이는 줄 / 전체). 최대 줄 수에 닿으면 강조색
             let n = |v: usize| fmt::count(v as u64);
-            let text = match (self.s.by_id, shown) {
-                (false, None) => (t.rows_n)(&n(total)),
-                (false, Some(s)) => (t.rows_of)(&n(s), &n(total)),
-                (true, None) => (t.ids_n)(&n(total)),
-                (true, Some(s)) => (t.ids_of)(&n(s), &n(total)),
+            // 줄을 가리키는 동안은 그 줄의 번호: "#1,234 / 12,390 rows" (거르면 분모는 보이는 줄 수)
+            let text = match (self.s.by_id, shown, self.trace_hover) {
+                (false, s, Some(i)) => (t.rows_at)(&n(i), &n(s.unwrap_or(total))),
+                (true, s, Some(i)) => (t.ids_at)(&n(i), &n(s.unwrap_or(total))),
+                (false, None, None) => (t.rows_n)(&n(total)),
+                (false, Some(s), None) => (t.rows_of)(&n(s), &n(total)),
+                (true, None, None) => (t.ids_n)(&n(total)),
+                (true, Some(s), None) => (t.ids_of)(&n(s), &n(total)),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tone = if full { Tone::Warn } else { Tone::Dim };
@@ -1536,6 +1544,8 @@ impl App {
             });
         });
         let finder = finder.unwrap_or_default();
+        // 표가 이번 화면에 가리킨 줄을 다시 정한다
+        self.trace_hover = None;
         if self.s.by_id {
             self.by_id_table(ui, &finder);
         } else {
@@ -1576,11 +1586,17 @@ impl App {
         let rx_col = theme::tone(ui, Tone::Normal);
         let tx_col = theme::tone(ui, Tone::Info);
         let hw = self.s.show_hw_ts;
+        let show_seq = self.s.show_seq;
         let names = &self.names;
+        let mut hover_idx: Option<usize> = None;
 
         let db = &self.s.signals;
         let has_db = !db.is_empty();
         let mut heads = vec![t.h_time, "Δt ms", t.h_ch, t.h_dir, "ID"];
+        // 기록 순번 열 (켜면 맨 앞). ctl 의 mark · `read --since` 와 같은 번호
+        if show_seq {
+            heads.insert(0, "Seq");
+        }
         if has_db {
             heads.push(t.h_msg_name);
         }
@@ -1606,7 +1622,11 @@ impl App {
                 .sense(egui::Sense::click())
                 .stick_to_bottom(self.s.auto_scroll)
                 // 칸 안을 가로로 쌓는다. 그래야 첫 열의 들여쓰기(add_space)가 가로로 들어간다.
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+            if show_seq {
+                tb = tb.column(Column::exact(80.0 * z));
+            }
+            tb = tb
                 .column(Column::exact(100.0 * z))
                 .column(Column::exact(70.0 * z))
                 .column(Column::exact(60.0 * z))
@@ -1644,13 +1664,17 @@ impl App {
                         row.set_selected(true);
                     }
                     let col = if e.dir == Dir::Tx { tx_col } else { rx_col };
-                    let mut cells = vec![
+                    let mut cells = vec![];
+                    if show_seq {
+                        cells.push(seq.to_string());
+                    }
+                    cells.extend([
                         fmt::time_us(e.t_us),
                         e.dt_us.map(fmt::dt_ms).unwrap_or_default(),
                         names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
                         if e.dir == Dir::Tx { "TX".into() } else { "RX".into() },
                         fmt::id(&e.frame),
-                    ];
+                    ]);
                     let msg = db.for_frame(&e.frame);
                     if has_db {
                         cells.push(msg.map(|m| m.name.clone()).unwrap_or_default());
@@ -1660,7 +1684,7 @@ impl App {
                         cells.push(e.frame.timestamp.to_string());
                     }
                     cells.push(fmt::data_hex(&e.frame));
-                    let ch = cells[2].clone();
+                    let ch = cells[if show_seq { 3 } else { 2 }].clone();
                     let frame = e.frame;
                     for (i, c) in cells.into_iter().enumerate() {
                         row.col(|ui| {
@@ -1671,6 +1695,9 @@ impl App {
                         });
                     }
                     let resp = row.response();
+                    if resp.hovered() {
+                        hover_idx = Some(row.index() + 1);
+                    }
                     // 가리키면 그래프에서 이 메시지의 신호 띠를 강조. 표가 흘러가는 중(자동 스크롤로 받는 중 ·
                     // 리플레이 재생 중)에는 하지 않는다: 마우스 아래 줄이 계속 바뀌어 강조가 깜빡였다
                     if resp.hovered() && msg.is_some() && !moving {
@@ -1703,6 +1730,7 @@ impl App {
         if hover.is_some() {
             self.hover_plot = hover;
         }
+        self.trace_hover = hover_idx;
         if let Some((ch, f)) = add {
             self.add_tx_from(ch, f);
         }
@@ -1718,14 +1746,21 @@ impl App {
         // 줄 목록: 메시지 줄, 그리고 펼친 메시지 아래에 신호 줄 (신호 값 글자)
         // 신호 줄은 (신호 이름, 값). 이름은 Name 칸, 값은 데이터 칸 (좁은 화면에서도 값이 보이게)
         let mut lines: Vec<ByIdLine> = Vec::new();
+        // 줄마다 메시지 번호 (1 부터, 신호 줄은 그 메시지의 번호): 가리킨 줄을 도구 줄에 "#3 / 6 IDs" 로
+        let mut msg_no: Vec<usize> = Vec::new();
+        let mut hover_idx: Option<usize> = None;
+        let mut mno = 0usize;
         // 개발용 캡처(_SIGNALS)는 모두 펼친다
         let expand_all = self.shot.as_ref().is_some_and(|s| s.signals);
         for (k, st) in r.stats.iter().filter(|(_, s)| Self::visible(&self.hidden, finder, &s.frame)) {
             lines.push((k, st, None));
+            mno += 1;
+            msg_no.push(mno);
             if expand_all || self.expanded.contains(k) {
                 if let Some(m) = db.for_frame(&st.frame) {
                     for v in m.decode(st.frame.payload()) {
                         lines.push((k, st, Some((v.signal.name.clone(), signals::value_only(&v)))));
+                        msg_no.push(mno);
                     }
                 }
             }
@@ -1804,6 +1839,7 @@ impl App {
             .body(|body| {
                 body.rows(row_h, lines.len(), |mut row| {
                     let (k, st, sig) = &lines[row.index()];
+                    let this_no = msg_no[row.index()];
                     if focus_line(k, sig.as_ref().map(|(n, _)| n.as_str())) {
                         row.set_selected(true);
                     }
@@ -1834,6 +1870,7 @@ impl App {
                         });
                         // 가리키면 그래프에서 이 신호 띠를 강조
                         if row.response().hovered() {
+                            hover_idx = Some(this_no);
                             hover = Some(graph::Highlight {
                                 ch: names.get(&k.ch).cloned().unwrap_or_default(),
                                 ext: k.ext,
@@ -1886,6 +1923,9 @@ impl App {
                         ui.label(job);
                     });
                     let resp = row.response();
+                    if resp.hovered() {
+                        hover_idx = Some(this_no);
+                    }
                     if resp.hovered() && msg.is_some() {
                         hover = Some(graph::Highlight {
                             ch: names.get(&k.ch).cloned().unwrap_or_default(),
@@ -1913,6 +1953,7 @@ impl App {
         });
         drop(lines);
         drop(r);
+        self.trace_hover = hover_idx;
         self.focus_scroll = false;
         if hover.is_some() {
             self.hover_plot = hover;

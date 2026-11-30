@@ -30,6 +30,8 @@ pub struct Settings {
     pub by_id: bool,
     /// 보드 timestamp 열 (Frame.timestamp, 지금 펌웨어는 ms 아래 16비트).
     pub show_hw_ts: bool,
+    /// 트레이스 기록 순번(Seq) 열 (기본 숨김).
+    pub show_seq: bool,
     pub show_log: bool,
     /// 송신 패널 보이기.
     pub show_tx: bool,
@@ -62,6 +64,7 @@ impl Default for Settings {
             auto_scroll: true,
             by_id: false,
             show_hw_ts: false,
+            show_seq: false,
             show_log: true,
             show_tx: true,
             tx_lines: vec![TxLine::default()],

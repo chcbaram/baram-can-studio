@@ -130,6 +130,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-01) 로그 시각을 PC 시각(HH:MM:SS.mmm, `chrono::Local`)으로. 전에는 앱 시작부터의 시간이었다. 트레이스 Time 은 그대로 기록 시작부터
 - [x] (2026-12-01) DEVICE 줄: 장치 고르는 칸 옆에 붙인 수 / 찾은 수 (예: 1/3). 더 붙일 수 있으면 Info 색, 아니면 흐리게, 가리키면 찾은 수 · 붙인 수
 - [x] (2026-12-01) 장치 목록: 줄마다 오른쪽 끝에 Add(아직 채널이 아니면) · Remove(붙였으면). 단추를 눌러도 목록은 열려 있어 여럿을 이어서 붙인다. 줄을 누르면 고르고 닫힘 (붙인 장치면 채널 목록에서도 그 채널을 고름). 가리킴 · 고름 바탕은 단추까지 줄 전체. DEVICE 줄의 Add 단추는 뺌(채널 메뉴의 "고른 장치 추가" 는 남김). 이름에 "(added)" 를 붙이지 않고 단추 왼쪽 같은 열에 그 채널 이름만 `CAN1` (버스 상태는 채널 목록 · 상태 줄에, 열 폭은 가장 긴 채널 이름), Remove 는 가리키면 빨간 글자(`theme::remove_button`), 칸 폭은 가장 긴 이름 + 단추로 (붙이고 떼도 그대로, 창이 좁으면 … 로 줄임). 캡처 `_MENU=Device`
+- [x] (2026-12-01) 트레이스: 줄을 가리키는 동안 도구 줄 오른쪽 줄 수 자리에 그 줄의 번호 (`#204 / 210 rows`, 보이는 목록 안 1 부터, 거르면 분모는 보이는 줄 수, By ID 는 `#3 / 6 IDs`). Trace 메뉴 "Seq column": 기록 순번 열 (기본 꺼짐, 0 부터, ctl mark 와 같은 번호). 캡처 `_VIEW=trace+seq`
 - [ ] U6 나중: 단축키 더
 - [x] 외부 제어 `ctl` (2026-11-30): baram-term 과 같은 방식 — 창마다 로컬 소켓(유닉스 0600 / Windows 127.0.0.1+토큰), JSON 한 줄 요청 · 응답. 같은 실행 파일의 `baram-can-studio ctl` 하위 명령(cansend 표기 송신, `--reply` 로 응답 기다리기, read · wait · ids · signals · devices · add · open · dbc · save · record · replay). 요청 처리는 화면 스레드, 기다리기만 연결 스레드. View > External control, 상태 줄 `CTL`. Claude Code 플러그인(`.claude-plugin`, `skills/baram-can-studio`, `bin/baram-can-ctl`). `docs/60-external-control.md`
   - [ ] 실제 창으로 끝까지 시험 (지금은 소켓 왕복 · 기다리기를 가짜 화면 스레드로 시험: `ctl::tests`). 실행 중 창에 `ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`
