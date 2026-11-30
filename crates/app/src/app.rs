@@ -2390,6 +2390,13 @@ fn tx_row(
 }
 
 impl eframe::App for App {
+    /// 캡처 모드: 마우스를 정해진 자리에 둔 것처럼 (`_POINTER`).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some((x, y)) = self.shot.as_ref().and_then(|s| s.pointer) {
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let want = (self.s.theme.clone(), self.s.font_px);
         if want != self.theme_applied {

@@ -20,6 +20,7 @@
 //! | `BARAM_CAN_SCREENSHOT_PANELS` | `min` · `max`: 크기를 바꿀 수 있는 패널을 모두 최소 · 최대로 고정 (끝까지 끈 모습) |
 //! | `BARAM_CAN_SCREENSHOT_OPEN` | 시작할 때 열 기록 파일 (csv · log · asc). 리플레이로 열린다 |
 //! | `BARAM_CAN_SCREENSHOT_SEEK` | 리플레이 커서를 둘 시각 (초) |
+//! | `BARAM_CAN_SCREENSHOT_POINTER` | 마우스를 둔 자리 `x,y` (화면 좌표, 점). 가리킬 때만 보이는 것을 찍을 때 |
 //! | `BARAM_CAN_SCREENSHOT_ZOOM` | 리플레이 진행바를 확대한 구간 `시작:끝` (초) |
 //! | `BARAM_CAN_SCREENSHOT_TX` | 송신 목록을 예제 줄(MOTOR · FD 64 바이트)로 채우고 그 번호(1 부터) 줄의 편집 칸을 연다 |
 //! | `BARAM_CAN_SCREENSHOT_HOVER` | 마우스로 가리킨 것처럼 그래프 띠 강조: `채널:ID(16진):신호` (신호를 빼면 메시지 전체) |
@@ -61,6 +62,7 @@ pub struct Shot {
     pub panels: Option<String>,
     pub seek: Option<f64>,
     pub zoom: Option<(f64, f64)>,
+    pub pointer: Option<(f32, f32)>,
     pub tx: Option<usize>,
     pub hover: Option<String>,
     pub graph_win: bool,
@@ -97,6 +99,10 @@ impl Shot {
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),
             panels: var("BARAM_CAN_SCREENSHOT_PANELS"),
             seek: var("BARAM_CAN_SCREENSHOT_SEEK").and_then(|v| v.parse().ok()),
+            pointer: var("BARAM_CAN_SCREENSHOT_POINTER").and_then(|v| {
+                let (x, y) = v.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            }),
             zoom: var("BARAM_CAN_SCREENSHOT_ZOOM").and_then(|v| {
                 let (a, b) = v.split_once(':')?;
                 Some((a.parse().ok()?, b.parse().ok()?))

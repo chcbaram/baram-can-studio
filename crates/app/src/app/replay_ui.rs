@@ -217,20 +217,34 @@ fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w
         p.line_segment([pos2(x, rect.bottom() - 2.0), pos2(x, rect.bottom() - 2.0 - bh)], Stroke::new(1.0, col));
     }
     p.rect_stroke(rect, 2.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
-    // 마우스 위치: 가는 선과 그 시각
-    if let Some(hp) = resp.hover_pos() {
-        p.line_segment(
-            [pos2(hp.x, rect.top()), pos2(hp.x, rect.bottom())],
-            Stroke::new(1.0, theme::tone(ui, Tone::Dim)),
-        );
-        let range = if zoomed { format!("\n{} – {}", fmt::time_us(a), fmt::time_us(b)) } else { String::new() };
-        resp.on_hover_text_at_pointer(format!("{}{range}\n{tip}", fmt::time_us(t_of(hp.x))));
-    }
     // 커서 (보이는 구간 안일 때)
     if (a..=b).contains(&rp.cur_us) {
         let cc = theme::tone(ui, Tone::Warn);
         p.line_segment([pos2(cur_x, rect.top()), pos2(cur_x, rect.bottom())], Stroke::new(2.0, cc));
         let y = rect.top() + if zoomed { band } else { 0.0 } + 2.0;
         p.rect_filled(Rect::from_center_size(pos2(cur_x, y), vec2(8.0, 4.0)), 1.0, cc);
+    }
+    // 마우스 위치: 가는 선과 그 자리의 시각을 선 옆에 바로 (풍선 글은 늦게 뜬다). 커서 위에 그린다.
+    if let Some(hp) = resp.hover_pos() {
+        p.line_segment(
+            [pos2(hp.x, rect.top()), pos2(hp.x, rect.bottom())],
+            Stroke::new(1.0, theme::tone(ui, Tone::Dim)),
+        );
+        let ht = t_of(hp.x);
+        // 2 초보다 좁게 확대하면 µs 까지 (한 픽셀이 1 ms 보다 작다)
+        let s = if span < 2e6 { format!("{}{:03}", fmt::time_us(ht), ht % 1000) } else { fmt::time_us(ht) };
+        let g = p.layout_no_wrap(s, egui::TextStyle::Small.resolve(ui.style()), theme::tone(ui, Tone::Head));
+        let pad = vec2(4.0, 1.0);
+        let size = g.size() + pad * 2.0;
+        // 선 오른쪽에, 자리가 모자라면 왼쪽에
+        let x = if hp.x + 6.0 + size.x <= rect.right() - 2.0 { hp.x + 6.0 } else { hp.x - 6.0 - size.x };
+        let top = if zoomed { BAND } else { 0.0 };
+        let y = rect.top() + top + (rect.height() - top - size.y) / 2.0;
+        let lr = Rect::from_min_size(pos2(x, y), size);
+        p.rect_filled(lr, 2.0, v.window_fill);
+        p.rect_stroke(lr, 2.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        p.galley(lr.min + pad, g, theme::tone(ui, Tone::Head));
+        let range = if zoomed { format!("{} – {}\n", fmt::time_us(a), fmt::time_us(b)) } else { String::new() };
+        resp.on_hover_text_at_pointer(format!("{range}{tip}"));
     }
 }
