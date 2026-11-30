@@ -121,6 +121,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
   - 송신 창은 떼지 않는다 (2026-11-30 결정): 입력 창이라 떼어도 메인 화면 옆에서 같이 쓰고, 숨기기(View > Transmit panel) · 제목만까지 줄이기로 충분하다. 떼려면 메인 화면 속도를 지키려고 송신 경로를 공유 구조로 옮겨야 해서 비용 · 위험에 비해 얻는 것이 적다. 실제로 필요해지면 그때 deferred 창으로
   - [ ] LED 지원을 펌웨어가 알려 주게 (지금은 stm32g4-fdcan 이면 켜 둠): `50-firmware.md`
 - [x] (2026-12-01) 패널 켜고 끄기를 보기(View) 메뉴 한곳에 (ID 목록 · 신호 창 · 그래프 · 송신 창 · 로그 창, 전에는 트레이스 · 신호 메뉴에 나뉘어 있었음). 각 패널 제목 오른쪽 끝 × 로 바로 숨긴다 (`theme::section_closable`, 그래프는 떼기 아이콘 옆에 × — `section_with_icons`)
+- [x] (2026-12-01) 메뉴: 체크 · 라디오 항목은 눌러도 메뉴가 닫히지 않는다 (보기 메뉴에서 패널 여럿을 이어서 켜고 끔). 동작 항목은 누르면 닫힘. `theme::menu_top` 이 바깥 클릭에만 닫히게 두고 안에서 누른 것을 가려 직접 닫는다
+- [x] (2026-12-01) 로그 시각을 PC 시각(HH:MM:SS.mmm, `chrono::Local`)으로. 전에는 앱 시작부터의 시간이었다. 트레이스 Time 은 그대로 기록 시작부터
 - [ ] U6 나중: 단축키 더
 - [x] 외부 제어 `ctl` (2026-11-30): baram-term 과 같은 방식 — 창마다 로컬 소켓(유닉스 0600 / Windows 127.0.0.1+토큰), JSON 한 줄 요청 · 응답. 같은 실행 파일의 `baram-can-studio ctl` 하위 명령(cansend 표기 송신, `--reply` 로 응답 기다리기, read · wait · ids · signals · devices · add · open · dbc · save · record · replay). 요청 처리는 화면 스레드, 기다리기만 연결 스레드. View > External control, 상태 줄 `CTL`. Claude Code 플러그인(`.claude-plugin`, `skills/baram-can-studio`, `bin/baram-can-ctl`). `docs/60-external-control.md`
   - [ ] 실제 창으로 끝까지 시험 (지금은 소켓 왕복 · 기다리기를 가짜 화면 스레드로 시험: `ctl::tests`). 실행 중 창에 `ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`

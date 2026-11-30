@@ -20,3 +20,4 @@ serde = { version = "1", features = ["derive"] }
 # 외부 제어 (ctl): JSON 한 줄 요청 · 응답
 serde_json = "1"
 rfd = "0.17.2"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }

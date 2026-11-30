@@ -135,7 +135,6 @@ pub struct App {
     replay: Option<crate::replay::Replay>,
     /// By ID 에서 펼친 줄 (신호 값을 보임).
     expanded: BTreeSet<Key>,
-    t0: Instant,
     /// 송신 목록 줄마다의 실행 상태 (`s.tx_lines` 와 같은 순서 · 같은 길이). 저장하지 않는다.
     tx_rt: Vec<TxRt>,
     /// 오른쪽 편집 칸에서 고치는 송신 줄.
@@ -208,7 +207,6 @@ impl App {
             names: HashMap::new(),
             alias_edit: (0, String::new()),
             log: Vec::new(),
-            t0: Instant::now(),
             tx_rt: Vec::new(),
             tx_cur: None,
             tx_edit: Default::default(),
@@ -571,10 +569,6 @@ impl App {
         i18n::tr(&self.s.lang)
     }
 
-    fn now_ms(&self) -> u64 {
-        self.t0.elapsed().as_millis() as u64
-    }
-
     fn clear_trace(&mut self) {
         if self.replay.is_some() {
             self.close_replay();
@@ -623,7 +617,8 @@ impl App {
     }
 
     fn logln(&mut self, lvl: Lvl, s: impl Into<String>) {
-        let t = fmt::time_ms(self.now_ms());
+        // 로그는 PC 의 지금 시각 (언제 연결 · 끊김 · 오류가 났는지). 트레이스 Time 은 기록 시작부터의 시간이다.
+        let t = chrono::Local::now().format("%H:%M:%S%.3f");
         self.log.push((lvl, format!("[{t}] {}", s.into())));
         if self.log.len() > 2000 {
             self.log.drain(..500);

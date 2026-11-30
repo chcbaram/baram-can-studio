@@ -312,11 +312,12 @@ impl Menu {
         format!("{} {label}", if on { "√" } else { " " })
     }
 
-    /// 켜고 끄는 항목. 켜져 있으면 `√`.
+    /// 켜고 끄는 항목. 켜져 있으면 `√`. 눌러도 메뉴는 닫히지 않는다 (여러 개를 이어서 바꾸게).
     pub fn check(&self, ui: &mut egui::Ui, v: &mut bool, label: &str) -> egui::Response {
         let r = ui.button(self.marked(*v, label));
         if r.clicked() {
             *v = !*v;
+            keep_menu_open(ui);
         }
         r
     }
@@ -326,20 +327,48 @@ impl Menu {
         let r = ui.button(self.marked(*cur == val, label));
         if r.clicked() {
             *cur = val;
+            keep_menu_open(ui);
         }
         r
     }
 
     /// 하위 메뉴 (Font size ▶ 등). 이름은 이 메뉴의 규칙을, 펼친 쪽은 `inner_gutter` 를 따른다.
     pub fn sub(&self, ui: &mut egui::Ui, title: &str, inner_gutter: bool, add: impl FnOnce(&mut egui::Ui, Menu)) {
-        ui.menu_button(self.item(title), |ui| add(ui, Menu { gutter: inner_gutter }));
+        let r = ui.menu_button(self.item(title), |ui| add(ui, Menu { gutter: inner_gutter }));
+        if r.response.clicked() {
+            keep_menu_open(ui);
+        }
     }
+}
+
+fn keep_id() -> egui::Id {
+    egui::Id::unique("menu_keep_open")
+}
+
+/// 이번 누름은 메뉴를 닫지 않는다 (체크 · 라디오 · 하위 메뉴 이름).
+fn keep_menu_open(ui: &egui::Ui) {
+    ui.data_mut(|d| d.insert_temp(keep_id(), true));
 }
 
 /// 메뉴 막대의 메뉴 하나. 열려 있는 동안 이름을 선택색으로 칠해서 어느 메뉴가 열렸는지 보이게 한다
 /// (egui 는 열린 메뉴 이름을 따로 표시하지 않는다). `force_open` 은 개발용 캡처에서 메뉴를 펼쳐 둘 때.
+///
+/// 닫기: egui 기본은 메뉴 안 어디를 눌러도 닫힌다. 여기서는 바깥을 누를 때만 닫히게 두고, 안에서 누른 것이
+/// 체크 · 라디오 · 하위 메뉴 이름이 아니면(= 동작 항목) 직접 닫는다. 그래서 보기 메뉴에서 패널 여럿을 이어서 켜고 끈다.
 pub fn menu_top(ui: &mut egui::Ui, title: &str, gutter: bool, force_open: bool, add: impl FnOnce(&mut egui::Ui, Menu)) {
-    let r = ui.menu_button(title, |ui| add(ui, Menu { gutter }));
+    let config =
+        egui::containers::menu::MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (response, inner) = egui::containers::menu::MenuButton::new(title).config(config).ui(ui, |ui| {
+        add(ui, Menu { gutter });
+        let keep = ui.data_mut(|d| d.remove_temp::<bool>(keep_id())).unwrap_or(false);
+        let rect = ui.min_rect();
+        let clicked_in =
+            ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
+        if clicked_in && !keep {
+            ui.close();
+        }
+    });
+    let r = egui::InnerResponse::new(inner.map(|i| i.inner), response);
     if force_open && r.inner.is_none() {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r.response));
         ui.ctx().request_repaint();
