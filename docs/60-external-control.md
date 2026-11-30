@@ -31,7 +31,7 @@ baram-can-studio ctl replay open FILE | seek SEC | play | stop | speed X | close
 
 - 공통 옵션: `--json` (응답 그대로), `--pid N`, `--match 글자` (채널 이름 · 포트 · 리플레이 파일에서 찾는다).
 - 송신은 cansend 표기: `123#1122`, 확장 ID 는 4 자리 이상(`18DAF110#…`), FD 는 `123##<플래그><데이터>` (플래그 1 = BRS).
-- **mark**: 기록 순번 (다음에 들어올 프레임의 `seq`). `read --since mark` 로 그 뒤에 온 것만 이어 읽는다.
+- **mark**: 기록 순번 (다음에 들어올 프레임의 `seq`). 순번은 1 부터, 앱이 켜져 있는 동안 늘 커진다 (Clear 해도 이어진다). 트레이스의 Seq 열과 같은 번호. `read --since mark` 로 그 뒤에 온 것만 이어 읽는다.
   기록은 Max rows(기본 100 만)까지 두므로 더 오래된 mark 를 주면 남은 것만 주고 `truncated`.
 - 상대 경로는 명령을 실행한 폴더 기준으로 바꿔 보낸다 (창은 다른 폴더에서 떠 있을 수 있다).
 

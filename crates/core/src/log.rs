@@ -33,8 +33,9 @@ pub struct MsgLog {
 }
 
 impl MsgLog {
+    /// 순번은 1 부터 (첫 줄이 1). 그래서 거르지 않고 버려진 줄이 없으면 순번 = 트레이스 줄 번호.
     pub fn new(cap: usize) -> Self {
-        Self { cap: cap.max(1), next_seq: 0, rx_count: 0, tx_count: 0, items: VecDeque::with_capacity(cap.min(4096)) }
+        Self { cap: cap.max(1), next_seq: 1, rx_count: 0, tx_count: 0, items: VecDeque::with_capacity(cap.min(4096)) }
     }
 
     pub fn push(&mut self, t_us: u64, ch: u8, dir: Dir, frame: Frame, dt_us: Option<u64>) {
@@ -156,16 +157,16 @@ mod tests {
         l.count_only(Dir::Rx);
         assert_eq!(l.len(), 3);
         assert_eq!(l.get(0).unwrap().frame.id, 2);
-        assert_eq!(l.get(0).unwrap().seq, 2);
+        assert_eq!(l.get(0).unwrap().seq, 3); // 순번은 1 부터
         assert_eq!(l.get(0).unwrap().ch, 0);
         assert_eq!(l.get(1).unwrap().ch, 1);
         assert_eq!(l.rx_count(), 6);
         assert_eq!(l.len(), 3);
-        assert_eq!(l.first_seq(), 2);
-        assert_eq!(l.get_seq(4).unwrap().frame.id, 4);
-        assert!(l.get_seq(1).is_none());
-        l.set_capacity(2);
         assert_eq!(l.first_seq(), 3);
+        assert_eq!(l.get_seq(5).unwrap().frame.id, 4);
+        assert!(l.get_seq(2).is_none());
+        l.set_capacity(2);
+        assert_eq!(l.first_seq(), 4);
     }
 
     #[test]
@@ -175,13 +176,14 @@ mod tests {
             let dir = if i % 2 == 0 { Dir::Rx } else { Dir::Tx };
             l.push(i, 0, dir, Frame::default(), None);
         }
-        l.rewind(3);
-        assert_eq!((l.len(), l.next_seq(), l.rx_count(), l.tx_count()), (3, 3, 2, 1));
+        // 순번 1 … 5. 4 부터 버리면 1 · 2 · 3 이 남는다
+        l.rewind(4);
+        assert_eq!((l.len(), l.next_seq(), l.rx_count(), l.tx_count()), (3, 4, 2, 1));
         l.push(9, 0, Dir::Rx, Frame::default(), None);
-        assert_eq!(l.get_seq(3).unwrap().t_us, 9);
-        l.rewind(0);
+        assert_eq!(l.get_seq(4).unwrap().t_us, 9);
+        l.rewind(1);
         assert!(l.is_empty());
-        assert_eq!(l.next_seq(), 0);
+        assert_eq!(l.next_seq(), 1);
         l.reset(7, 4, 3);
         assert_eq!((l.first_seq(), l.rx_count(), l.tx_count()), (7, 4, 3));
     }
