@@ -97,35 +97,29 @@ const BAND: f32 = 4.0;
 const BAND_HIT: f32 = 8.0;
 
 /// 진행바. 누르거나 끄는 동안 매 화면 커서를 옮긴다. 휠: 확대 · 축소 (마우스 자리 그대로), 가로 휠 · Shift+휠: 옮기기.
-/// 확대했으면 위쪽 띠가 스크롤 막대: 파란 구간을 끌면 보이는 구간이 옮겨지고, 띠의 다른 곳을 누르면 그 자리로.
+/// 확대했으면 위쪽 띠가 스크롤 막대: 파란 구간을 잡아 끌면 보이는 구간이 옮겨진다.
+/// 잡히는 곳은 파란 구간뿐이다 (띠의 나머지는 진행바와 같이 누르면 그 시각으로).
 fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w: f32, tips: (&str, &str)) {
     let (tip, band_tip) = tips;
     let h = ui.spacing().interact_size.y + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w.max(60.0), h), Sense::click_and_drag());
     let file_end = rp.end_us().max(1) as f64;
 
-    // 위쪽 띠: 진행바보다 나중에 등록해서 위에 놓인다 (여기를 누르면 커서는 움직이지 않는다)
+    // 파란 구간: 진행바보다 나중에 등록해서 위에 놓인다 (잡고 끄는 동안 커서는 움직이지 않는다)
     let mut band_active = false;
     if let Some((a, b)) = rp.view {
-        let hit = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + BAND_HIT));
-        let br = ui.interact(hit, ui.scope_id().with("replay_band"), Sense::click_and_drag());
         let fx = |t: u64| rect.left() + (t as f64 / file_end) as f32 * rect.width();
-        let on_seg = |x: f32| (fx(a) - 3.0..=fx(b) + 3.0).contains(&x);
+        let (x0, x1) = (fx(a), fx(b).max(fx(a) + 2.0));
+        // 좁은 구간도 잡을 수 있게 양옆 3 px 더
+        let hit = Rect::from_min_max(pos2(x0 - 3.0, rect.top()), pos2(x1 + 3.0, rect.top() + BAND_HIT));
+        let br = ui.interact(hit, ui.scope_id().with("replay_band"), Sense::drag());
         if br.dragged() {
             rp.pan((br.drag_delta().x as f64 / rect.width() as f64 * file_end) as i64);
-        } else if br.clicked() {
-            if let Some(p) = br.interact_pointer_pos().filter(|p| !on_seg(p.x)) {
-                // 누른 자리가 가운데 오게
-                let at = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * file_end;
-                rp.pan((at - (a + b) as f64 / 2.0) as i64);
-            }
-        }
-        band_active = br.hovered() || br.dragged();
-        if br.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if br.hover_pos().is_some_and(|p| on_seg(p.x)) {
+        } else if br.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
+        band_active = br.hovered() || br.dragged();
         br.on_hover_text(band_tip);
     }
 
