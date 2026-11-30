@@ -20,6 +20,8 @@ pub const PID: u16 = 0x5740;
 /// PC 쪽 파서 버퍼 (원본 CmdPacket.data 4096).
 const RX_BUF: usize = 4096;
 const TIMEOUT: Duration = Duration::from_millis(500);
+/// 패킷(명령) 통신용 baud. 펌웨어는 이 값을 보고 USB 를 패킷으로 쓴다 (115200 은 CLI 모드에서 CLI 터미널).
+const PACKET_BAUD: u32 = 600;
 
 /// `all_ports` 면 VID/PID 가 달라도 USB 시리얼 전부를 fdcan 후보로 보여 준다 (원본의 "모든 포트" 동작).
 pub fn scan(all_ports: bool) -> Vec<Target> {
@@ -66,11 +68,13 @@ pub struct Fdcan {
 
 impl Fdcan {
     pub fn open(name: &str, em: Emitter) -> Result<Self, String> {
-        // USB CDC 라 baud 는 의미 없다. 원본은 600 을 넣었다.
+        // USB CDC 지만 baud 가 뜻이 있다: 펌웨어가 PC 가 정한 baud 로 USB 를 어떻게 쓸지 고른다
+        // (`stm32g4-fdcan-fw/src/ap/thread/manage/mode.cpp`). 보드 모드가 RS485 면 600 일 때만 패킷이고
+        // 아니면 RS485 로 그대로 넘기며, CLI 모드면 115200 이 CLI 터미널이다. 그래서 원본처럼 늘 600 으로 연다.
         let open = |baud| serialport::new(name, baud).timeout(Duration::from_millis(20)).open();
         // macOS 의 serialport 는 baud 를 IOSSIOSPEED ioctl 로 넣는데, pty(가짜 장치)에서는 ENOTTY 로 실패한다.
         // baud 0 이면 그 ioctl 을 건너뛴다.
-        let port = match open(115_200) {
+        let port = match open(PACKET_BAUD) {
             Err(_) if cfg!(target_os = "macos") => open(0),
             r => r,
         }
@@ -85,6 +89,8 @@ impl Fdcan {
             .spawn(move || rx_loop(reader, resp_tx, em, stop2))
             .map_err(|e| e.to_string())?;
         let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None };
+        // 원본: 열고 0.1 초 기다린 뒤 묻는다 (펌웨어가 baud 를 보고 USB 쓰임새를 바꾸는 시간)
+        thread::sleep(Duration::from_millis(100));
 
         // 원본: 100 ms 타임아웃으로 버전 읽기를 세 번까지 시도. 실패하면 연결하지 않는다.
         for _ in 0..3 {

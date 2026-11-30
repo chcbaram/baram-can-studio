@@ -188,7 +188,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - **egui 0.37 API** 가 예전 예제와 다르다. `App::ui(&mut self, ui, frame)` 와 `App::logic(ctx, frame)` 으로 나뉘었고, 패널은 `egui::Panel::top("id").show(ui, ..)` 처럼 `ui` 를 받는다. 인터넷 예제의 `TopBottomPanel` · `SidePanel` · `update()` 는 그대로 쓰면 안 된다.
 - 테마에서 `override_text_color` 를 쓰지 않는다. 쓰면 선택 항목 글자가 반전되지 않는다. 또 egui 는 `widgets.active` 글자색을 strong 글자색으로도 쓰므로 반전색(검정)을 넣으면 제목이 안 보인다.
 - 화면 스레드에서 블로킹 I/O 금지. 응답이 필요한 명령은 `Job` 으로 작업 스레드에 보낸다.
-- 시리얼: Linux 는 `libudev-dev` 가 있어야 빌드된다 (`serialport` 의 USB 정보). USB CDC 라 baud 값은 의미 없다.
+- 시리얼: Linux 는 `libudev-dev` 가 있어야 빌드된다 (`serialport` 의 USB 정보).
+- **보드는 늘 baud 600 으로 연다.** USB CDC 지만 펌웨어가 PC 가 정한 baud 로 USB 쓰임새를 고른다 (`stm32g4-fdcan-fw/src/ap/thread/manage/mode.cpp`): 보드 모드가 RS485 면 600 일 때만 패킷이고 아니면 RS485 로 그대로, CLI 모드면 115200 이 CLI 터미널. 예전에 115200 으로 열어서 보드 모드에 따라 버전 응답이 없어 연결이 안 됐다 (2026-12-01 고침). 열고 0.1 초 기다린 뒤 묻는다 (원본과 같음)
 - `Event::Connected` 의 `version` 은 `Box` 다 (clippy `large_enum_variant`).
 
 ## 8. 정해야 할 것
