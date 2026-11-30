@@ -1184,9 +1184,29 @@ impl App {
             let font = egui::TextStyle::Button.resolve(ui.style());
             let name_w = |s: String| ui.fonts_mut(|f| f.layout_no_wrap(s, font.clone(), egui::Color32::WHITE).size().x);
             let longest = self.targets.iter().map(|tg| name_w(text(tg))).fold(0.0, f32::max);
+            // 붙인 장치의 채널: "● CAN1 OPEN" 을 단추 왼쪽 같은 열에 (왼쪽 채널 목록과 같은 모양 · 색).
+            // 열 폭은 가장 긴 채널 이름 + 가장 긴 상태 글자로 늘 잡아 둔다 (줄마다 같은 자리, 처음 붙여도 폭이 안 바뀜)
+            let badges: Vec<Option<(bool, String, &'static str, Tone)>> = self
+                .targets
+                .iter()
+                .map(|tg| {
+                    self.channels.iter().find(|c| c.cfg.port == tg.name).map(|c| {
+                        let (on, st, tone) = c.status();
+                        (on, c.cfg.alias.clone(), st, tone)
+                    })
+                })
+                .collect();
+            let alias_n = self.channels.iter().map(|c| c.cfg.alias.chars().count()).max().unwrap_or(0).max(4);
+            let badge_w = name_w(format!("● {} CONNECTING", "W".repeat(alias_n)));
             let btn_w = name_w(t.add.to_string()).max(name_w(t.remove.to_string()));
             let sp = ui.spacing();
-            let need = longest + btn_w + sp.button_padding.x * 4.0 + sp.item_spacing.x + sp.menu_margin.sum().x + 16.0;
+            let need = longest
+                + badge_w
+                + btn_w
+                + sp.button_padding.x * 4.0
+                + sp.item_spacing.x * 2.0
+                + sp.menu_margin.sum().x
+                + 16.0;
             let combo_w = need.max(360.0).min((ui.available_width() - 160.0).max(240.0));
             // 줄마다 오른쪽 끝에 Add (아직 채널이 아니면) · Remove (붙였으면): 고르고 Add 를 따로 누르지 않게.
             // 단추를 눌러도 목록은 열려 있다 (여럿을 이어서 붙이게). 이름을 누르면 고르고 닫힌다.
@@ -1207,7 +1227,20 @@ impl App {
                             if theme::fixed_button(ui, b, &[t.add, t.remove]).clicked() {
                                 act = Some((i, used[i]));
                             }
-                            // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다). 붙인 장치는 흐리게 · 못 고름
+                            // 채널 열 (붙인 장치만 글자, 아니면 빈 자리)
+                            let (brect, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h), egui::Sense::hover());
+                            if let Some((on, alias, st, tone)) = &badges[i] {
+                                let font = egui::TextStyle::Button.resolve(ui.style());
+                                let fmt = |c: Tone| egui::TextFormat::simple(font.clone(), theme::tone(ui, c));
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(if *on { "● " } else { "○ " }, 0.0, fmt(*tone));
+                                job.append(&format!("{alias:<alias_n$} "), 0.0, fmt(Tone::Normal));
+                                job.append(st, 0.0, fmt(*tone));
+                                let g = ui.painter().layout_job(job);
+                                let pos = egui::pos2(brect.left(), brect.center().y - g.size().y / 2.0);
+                                ui.painter().galley(pos, g, theme::tone(ui, Tone::Normal));
+                            }
+                            // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다). 붙인 장치는 못 고름
                             let (rect, r) =
                                 ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
                             let r = r.on_hover_text(format!("{} [{}]\n{}", tg.name, tg.kind.label(), tg.desc));
@@ -1217,8 +1250,8 @@ impl App {
                                 let bg = if r.hovered() { v.widgets.hovered.weak_bg_fill } else { v.selection.bg_fill };
                                 ui.painter().rect_filled(rect, 2.0, bg);
                             }
-                            let tone = if used[i] { Tone::Dim } else { Tone::Head };
-                            // 붙였는지는 오른쪽 단추(Remove)가 알려 주므로 "(added)" 는 빼고, 긴 포트 이름은 … 로 줄인다
+                            // 붙였는지는 채널 열 · Remove 단추가 알려 주므로 이름은 같은 색, 긴 포트 이름은 … 로 줄인다
+                            let tone = Tone::Head;
                             let font = egui::TextStyle::Button.resolve(ui.style());
                             let pad = ui.spacing().button_padding.x;
                             let mut job =
