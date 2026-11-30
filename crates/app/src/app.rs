@@ -1177,21 +1177,24 @@ impl App {
         ui.horizontal(|ui| {
             theme::field(ui, t.device);
             let used: Vec<bool> = self.targets.iter().map(|t| self.is_added(&t.name)).collect();
-            let text = |t: &Target, used: bool| {
-                format!("{} [{}]{}", t.name, t.kind.label(), if used { " (added)" } else { "" })
-            };
-            let label = self
-                .targets
-                .get(self.sel_target)
-                .map(|t| text(t, used[self.sel_target]))
-                .unwrap_or_else(|| t.no_device.into());
+            // 붙였는지는 목록의 Remove 단추 · 옆의 수가 알려 주므로 이름에 "(added)" 를 붙이지 않는다
+            let text = |t: &Target| format!("{} [{}]", t.name, t.kind.label());
+            let label = self.targets.get(self.sel_target).map(text).unwrap_or_else(|| t.no_device.into());
+            // 폭: 가장 긴 이름 + 단추가 들어가게 (붙이고 떼도 바뀌지 않는다). 창이 좁으면 이름을 … 로 줄인다
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let name_w = |s: String| ui.fonts_mut(|f| f.layout_no_wrap(s, font.clone(), egui::Color32::WHITE).size().x);
+            let longest = self.targets.iter().map(|tg| name_w(text(tg))).fold(0.0, f32::max);
+            let btn_w = name_w(t.add.to_string()).max(name_w(t.remove.to_string()));
+            let sp = ui.spacing();
+            let need = longest + btn_w + sp.button_padding.x * 4.0 + sp.item_spacing.x + sp.menu_margin.sum().x + 16.0;
+            let combo_w = need.max(360.0).min((ui.available_width() - 160.0).max(240.0));
             // 줄마다 오른쪽 끝에 Add (아직 채널이 아니면) · Remove (붙였으면): 고르고 Add 를 따로 누르지 않게.
             // 단추를 눌러도 목록은 열려 있다 (여럿을 이어서 붙이게). 이름을 누르면 고르고 닫힌다.
             let mut act: Option<(usize, bool)> = None;
             let force_open =
                 self.shot.as_ref().and_then(|s| s.menu.as_deref()).is_some_and(|m| m.eq_ignore_ascii_case("device"));
             let combo = egui::ComboBox::from_id_salt("dev")
-                .width(360.0)
+                .width(combo_w)
                 .selected_text(label)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
@@ -1207,7 +1210,7 @@ impl App {
                             // 남은 자리 전체가 이름 칸 (가리키면 칠하고, 누르면 고르고 닫는다). 붙인 장치는 흐리게 · 못 고름
                             let (rect, r) =
                                 ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-                            let r = r.on_hover_text(&tg.desc);
+                            let r = r.on_hover_text(format!("{} [{}]\n{}", tg.name, tg.kind.label(), tg.desc));
                             let v = ui.visuals();
                             let sel = self.sel_target == i;
                             if !used[i] && (r.hovered() || sel) {
@@ -1215,15 +1218,15 @@ impl App {
                                 ui.painter().rect_filled(rect, 2.0, bg);
                             }
                             let tone = if used[i] { Tone::Dim } else { Tone::Head };
+                            // 붙였는지는 오른쪽 단추(Remove)가 알려 주므로 "(added)" 는 빼고, 긴 포트 이름은 … 로 줄인다
                             let font = egui::TextStyle::Button.resolve(ui.style());
-                            let pos = egui::pos2(rect.left() + ui.spacing().button_padding.x, rect.center().y);
-                            ui.painter().text(
-                                pos,
-                                egui::Align2::LEFT_CENTER,
-                                text(tg, used[i]),
-                                font,
-                                theme::tone(ui, tone),
-                            );
+                            let pad = ui.spacing().button_padding.x;
+                            let mut job =
+                                egui::text::LayoutJob::simple_singleline(text(tg), font, theme::tone(ui, tone));
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - pad * 2.0);
+                            let g = ui.painter().layout_job(job);
+                            let pos = egui::pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
+                            ui.painter().galley(pos, g, theme::tone(ui, tone));
                             if r.clicked() && !used[i] {
                                 self.sel_target = i;
                                 ui.close();
@@ -1253,9 +1256,6 @@ impl App {
             ui.label(theme::text(ui, free.to_string(), tone)).on_hover_text((t.devices_tip)(free, used.len()));
             if ui.button(t.scan).clicked() {
                 self.scan();
-            }
-            if ui.add_enabled(self.target_addable(), egui::Button::new(t.add)).clicked() {
-                self.add_selected();
             }
         });
     }
