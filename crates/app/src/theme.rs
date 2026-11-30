@@ -395,44 +395,63 @@ pub enum BarIcon {
     Detach,
     /// 메인 화면에 붙이기: 큰 창 안으로 들어가는 작은 창.
     Dock,
+    /// 닫기 (패널 숨기기): ×.
+    Close,
 }
 
-/// 구역 제목 + 오른쪽 끝 아이콘 단추 (예: 그래프 떼기 · 붙이기). 눌렸으면 true.
-/// 아이콘은 선으로 그린다 (글꼴에 맞는 기호가 없을 수 있어서).
-pub fn section_with_icon(ui: &mut egui::Ui, title: &str, icon: BarIcon, tip: &str) -> bool {
+/// 구역 제목 + 오른쪽 끝 아이콘 단추들 (예: 그래프 떼기 · 붙이기, 닫기). 오른쪽부터 `icons` 의 순서로 놓는다.
+/// 눌린 아이콘의 번호. 아이콘은 선으로 그린다 (글꼴에 맞는 기호가 없을 수 있어서).
+pub fn section_with_icons(ui: &mut egui::Ui, title: &str, icons: &[(BarIcon, &str)]) -> Option<usize> {
     let bar = section(ui, title);
     let p = pal(ui);
-    // 막대 오른쪽 끝 (막대 높이의 정사각형)
     let h = bar.height();
-    let btn = egui::Rect::from_min_size(egui::pos2(bar.right() - h, bar.top()), egui::vec2(h, h));
-    let resp = ui.interact(btn, ui.scope_id().with(("bar_icon", title)), egui::Sense::click()).on_hover_text(tip);
-    let painter = ui.painter();
-    if resp.hovered() {
-        painter.rect_filled(btn, CornerRadius::ZERO, p.hover_bg);
-    }
-    let col = if resp.hovered() { p.head } else { p.dim };
-    let stroke = Stroke::new(1.2, col);
-    let c = btn.center();
-    let u = h * 0.16;
-    match icon {
-        BarIcon::Detach => {
-            // 뒤 창 (위 오른쪽) 과 앞 창 (아래 왼쪽)
-            let back = egui::Rect::from_min_size(c + egui::vec2(-u, -2.0 * u), egui::vec2(3.0 * u, 2.4 * u));
-            let front = egui::Rect::from_min_size(c + egui::vec2(-2.0 * u, -0.6 * u), egui::vec2(3.0 * u, 2.4 * u));
-            painter.rect_stroke(back, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
-            painter.rect_filled(front, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.head_bg });
-            painter.rect_stroke(front, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+    let mut hit = None;
+    for (k, (icon, tip)) in icons.iter().enumerate() {
+        // 막대 오른쪽 끝부터 (막대 높이의 정사각형)
+        let btn = egui::Rect::from_min_size(egui::pos2(bar.right() - h * (k + 1) as f32, bar.top()), egui::vec2(h, h));
+        let resp =
+            ui.interact(btn, ui.scope_id().with(("bar_icon", title, k)), egui::Sense::click()).on_hover_text(*tip);
+        if resp.clicked() {
+            hit = Some(k);
         }
-        BarIcon::Dock => {
-            // 큰 창과, 그 아래쪽에 붙은 채운 띠 (패널로 들어간 모양)
-            let outer = egui::Rect::from_center_size(c, egui::vec2(4.4 * u, 3.6 * u));
-            painter.rect_stroke(outer, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
-            let band =
-                egui::Rect::from_min_max(egui::pos2(outer.left(), outer.bottom() - 1.4 * u), outer.right_bottom());
-            painter.rect_filled(band, CornerRadius::ZERO, col);
+        let painter = ui.painter();
+        if resp.hovered() {
+            painter.rect_filled(btn, CornerRadius::ZERO, p.hover_bg);
+        }
+        let col = if resp.hovered() { p.head } else { p.dim };
+        let stroke = Stroke::new(1.2, col);
+        let c = btn.center();
+        let u = h * 0.16;
+        match icon {
+            BarIcon::Detach => {
+                // 뒤 창 (위 오른쪽) 과 앞 창 (아래 왼쪽)
+                let back = egui::Rect::from_min_size(c + egui::vec2(-u, -2.0 * u), egui::vec2(3.0 * u, 2.4 * u));
+                let front = egui::Rect::from_min_size(c + egui::vec2(-2.0 * u, -0.6 * u), egui::vec2(3.0 * u, 2.4 * u));
+                painter.rect_stroke(back, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+                painter.rect_filled(front, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.head_bg });
+                painter.rect_stroke(front, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+            }
+            BarIcon::Dock => {
+                // 큰 창과, 그 아래쪽에 붙은 채운 띠 (패널로 들어간 모양)
+                let outer = egui::Rect::from_center_size(c, egui::vec2(4.4 * u, 3.6 * u));
+                painter.rect_stroke(outer, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
+                let band =
+                    egui::Rect::from_min_max(egui::pos2(outer.left(), outer.bottom() - 1.4 * u), outer.right_bottom());
+                painter.rect_filled(band, CornerRadius::ZERO, col);
+            }
+            BarIcon::Close => {
+                let d = 1.6 * u;
+                painter.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
+                painter.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], stroke);
+            }
         }
     }
-    resp.clicked()
+    hit
+}
+
+/// 구역 제목 + 오른쪽 끝 × (패널 숨기기). 눌렸으면 true. 다시 켜는 곳은 보기 메뉴.
+pub fn section_closable(ui: &mut egui::Ui, title: &str, tip: &str) -> bool {
+    section_with_icons(ui, title, &[(BarIcon::Close, tip)]).is_some()
 }
 
 /// 상자 없는 글자(표 · 로그 · 안내 · 항목 이름 · 구역 제목)가 시작하는 위치.

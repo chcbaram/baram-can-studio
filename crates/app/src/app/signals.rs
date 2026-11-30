@@ -157,7 +157,9 @@ impl App {
     /// 신호 창: 정의된 메시지 중 받은 것의 지금 값 (채널 · 방향마다).
     pub(super) fn signal_panel(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        theme::section(ui, t.s_signals);
+        if theme::section_closable(ui, t.s_signals, t.hide_panel_tip) {
+            self.s.show_signals = false;
+        }
         if self.s.signals.is_empty() {
             theme::inset(ui, |ui| ui.weak(t.no_signals));
             ui.horizontal(|ui| {
@@ -279,6 +281,9 @@ impl App {
         }
         if out.toggle_detach {
             self.s.graph_detached = !self.s.graph_detached;
+        }
+        if out.hide {
+            self.s.show_graph = false;
         }
         // 제목 줄을 누르면 TRACE · 신호 창에서 그 신호 줄을 강조 (다시 누르면 해제)
         if let Some(k) = out.clicked {

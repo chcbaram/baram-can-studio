@@ -25,6 +25,8 @@ pub struct GraphOut {
     pub toggle_detach: bool,
     pub window: Option<f64>,
     pub remove_all: bool,
+    /// 제목 막대의 × (그래프 숨기기).
+    pub hide: bool,
 }
 
 impl GraphOut {
@@ -34,6 +36,7 @@ impl GraphOut {
             && !self.toggle_detach
             && self.window.is_none()
             && !self.remove_all
+            && !self.hide
     }
 }
 
@@ -94,8 +97,10 @@ pub fn panel(ui: &mut egui::Ui, v: &mut GraphView) {
     } else {
         (theme::BarIcon::Detach, t.graph_detach_tip)
     };
-    if theme::section_with_icon(ui, t.graph, icon, tip) {
-        v.out.toggle_detach = true;
+    match theme::section_with_icons(ui, t.graph, &[(theme::BarIcon::Close, t.hide_panel_tip), (icon, tip)]) {
+        Some(0) => v.out.hide = true,
+        Some(_) => v.out.toggle_detach = true,
+        None => {}
     }
     ui.horizontal(|ui| {
         ui.label(theme::text(ui, t.graph_window.to_uppercase(), Tone::Dim));

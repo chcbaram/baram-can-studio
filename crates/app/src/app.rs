@@ -1062,7 +1062,6 @@ impl App {
                 m.radio(ui, &mut self.s.by_id, true, t.by_id);
                 theme::menu_sep(ui);
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
-                m.check(ui, &mut self.show_ids, t.id_list);
                 m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
                 let before = self.s.trace_rows;
                 m.sub(ui, t.max_rows, true, |ui, m| {
@@ -1093,8 +1092,6 @@ impl App {
                 if ui.button(m.item(&format!("{}...", t.signal_editor))).clicked() {
                     self.editor.open = true;
                 }
-                m.check(ui, &mut self.s.show_signals, t.signal_panel);
-                m.check(ui, &mut self.s.show_graph, t.graph);
                 theme::menu_sep(ui);
                 if ui.add_enabled(has, egui::Button::new(m.item(t.save_values))).clicked() {
                     self.save_signal_values();
@@ -1110,8 +1107,13 @@ impl App {
                     }
                 });
                 theme::menu_sep(ui);
+                // 패널은 모두 여기서 켜고 끈다 (끄기는 각 패널 제목 오른쪽 끝 × 로도)
+                m.check(ui, &mut self.show_ids, t.id_list);
+                m.check(ui, &mut self.s.show_signals, t.signal_panel);
+                m.check(ui, &mut self.s.show_graph, t.graph);
                 m.check(ui, &mut self.s.show_tx, t.tx_panel);
                 m.check(ui, &mut self.s.show_log, t.log_panel);
+                theme::menu_sep(ui);
                 m.check(ui, &mut self.s.control, t.ext_control).on_hover_text(t.ext_control_tip);
                 // 언어 이름은 그 언어로 쓴다 (지금 언어를 못 읽어도 찾을 수 있게).
                 m.sub(ui, t.language, true, |ui, m| {
@@ -1838,7 +1840,9 @@ impl App {
     /// 받은 ID 목록. 체크를 끄면 그 ID 를 Trace · By ID 에서 숨긴다 (장치 필터와는 별개).
     fn id_panel(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        theme::section(ui, t.s_ids);
+        if theme::section_closable(ui, t.s_ids, t.hide_panel_tip) {
+            self.show_ids = false;
+        }
         ui.horizontal(|ui| {
             if ui.button(t.all).clicked() {
                 self.set_hidden(BTreeSet::new());
@@ -1881,7 +1885,9 @@ impl App {
     fn tx_list(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
         self.sync_tx_rt();
-        theme::section(ui, t.s_transmit);
+        if theme::section_closable(ui, t.s_transmit, t.hide_panel_tip) {
+            self.s.show_tx = false;
+        }
         let can_send = self.any_open();
         ui.horizontal(|ui| {
             let send = egui::Button::new(t.send);
@@ -2090,7 +2096,9 @@ impl App {
 
     fn log_panel(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        theme::section(ui, t.s_log);
+        if theme::section_closable(ui, t.s_log, t.hide_panel_tip) {
+            self.s.show_log = false;
+        }
         ui.horizontal(|ui| {
             if ui.button(t.clear).clicked() {
                 self.log.clear();
