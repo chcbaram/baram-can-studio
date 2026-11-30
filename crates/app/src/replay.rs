@@ -9,6 +9,9 @@
 //!   체크포인트는 `CP` 프레임마다라서 뒤로 가는 비용은 늘 `CP` 개 이하. 기록을 따라 만드는 것들
 //!   (필터 캐시 · 그래프)은 "검사한 순번 > 다음 순번" 을 보고 잘린 만큼 버린다.
 //! - 링 버퍼 앞보다 더 뒤로 가면(파일이 Max rows 보다 길 때) 그 구간을 다시 채운다 (드물다).
+//!
+//! 진행바는 휠로 확대한다 (`view`): 긴 파일에서 짧은 구간을 세밀하게 끈다. 밑그림은 보이는 구간을
+//! 픽셀 열마다 이진 탐색으로 센다 (열 수 × log n, 확대해도 거칠어지지 않는다).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,8 +27,8 @@ use crate::recorder::Recorder;
 
 /// ID 통계 체크포인트 간격 (프레임).
 const CP: usize = 16_384;
-/// 진행바 밑그림(시간대별 프레임 수)의 칸 수.
-const HIST: usize = 1024;
+/// 진행바를 가장 크게 확대했을 때 보이는 구간 (µs).
+pub const MIN_VIEW_US: u64 = 1_000;
 /// 고를 수 있는 재생 속도.
 pub const SPEEDS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 
@@ -52,8 +55,8 @@ pub struct Replay {
     pub looping: bool,
     /// 재생 중 시계: (그 순간, 그때의 커서).
     clock: Option<(Instant, u64)>,
-    /// 시간대별 프레임 수 (진행바 밑그림).
-    pub hist: Vec<u32>,
+    /// 진행바가 보이는 구간 [a, b] (µs). `None` 이면 파일 전체.
+    pub view: Option<(u64, u64)>,
     /// 진행바를 끄는 중 (그래프가 커서를 따라가게).
     pub scrubbing: bool,
 }
@@ -79,11 +82,6 @@ impl Replay {
             cps.push(st);
         }
         let end = items.last().map_or(0, |i| i.t_us);
-        let mut hist = vec![0u32; HIST];
-        for it in &items {
-            let k = if end == 0 { 0 } else { (it.t_us as u128 * (HIST as u128 - 1) / end as u128) as usize };
-            hist[k] = hist[k].saturating_add(1);
-        }
         rec.clear();
         rec.paused = true; // 라이브 수신이 섞이지 않게
         let base = rec.msgs.next_seq();
@@ -98,7 +96,7 @@ impl Replay {
             speed: 1.0,
             looping: false,
             clock: None,
-            hist,
+            view: None,
             scrubbing: false,
         };
         r.seek(rec, end);
@@ -117,6 +115,74 @@ impl Replay {
     /// 커서까지 들어간 프레임 수.
     pub fn pos(&self) -> usize {
         self.pos
+    }
+
+    /// 진행바가 보이는 구간 [a, b] (µs).
+    pub fn view_range(&self) -> (u64, u64) {
+        self.view.unwrap_or((0, self.end_us()))
+    }
+
+    /// `at` 시각을 제자리에 두고 보이는 구간을 `factor` 배로 (1 보다 작으면 확대). 전체보다 넓어지면 전체.
+    pub fn zoom(&mut self, at: u64, factor: f64) {
+        let end = self.end_us();
+        let (a, b) = self.view_range();
+        let span = (b - a).max(1) as f64;
+        let new = (span * factor).max(MIN_VIEW_US as f64);
+        if new >= end as f64 {
+            self.view = None;
+            return;
+        }
+        let at = at.clamp(a, b);
+        let left = (at - a) as f64 / span * new;
+        let na = (at as f64 - left).max(0.0) as u64;
+        self.set_view(na, new as u64);
+    }
+
+    /// 보이는 구간을 `d` µs 만큼 옮긴다 (확대했을 때만).
+    pub fn pan(&mut self, d: i64) {
+        if let Some((a, b)) = self.view {
+            self.set_view(a.saturating_add_signed(d), b - a);
+        }
+    }
+
+    /// 재생 · 이동으로 커서가 보이는 구간 밖으로 나가면 커서가 보이게 구간을 넘긴다.
+    pub fn follow_cursor(&mut self) {
+        let Some((a, b)) = self.view else { return };
+        let span = b - a;
+        if self.cur_us > b {
+            self.set_view(self.cur_us, span);
+        } else if self.cur_us < a {
+            self.set_view(self.cur_us.saturating_sub(span), span);
+        }
+    }
+
+    /// 시작 `a`, 폭 `span` 으로 두되 파일 안에 들게 민다.
+    fn set_view(&mut self, a: u64, span: u64) {
+        let end = self.end_us();
+        let a = a.min(end.saturating_sub(span));
+        self.view = Some((a, a + span));
+    }
+
+    /// [a, b] 를 `cols` 칸으로 나눠 칸마다 프레임 수 (마지막 칸은 b 를 포함).
+    pub fn counts(&self, a: u64, b: u64, cols: usize) -> Vec<u32> {
+        let span = (b.saturating_sub(a)) as u128;
+        let edge = |k: usize| {
+            let t = a + (span * k as u128 / cols.max(1) as u128) as u64;
+            if k == cols {
+                self.items.partition_point(|i| i.t_us <= b)
+            } else {
+                self.items.partition_point(|i| i.t_us < t)
+            }
+        };
+        let mut prev = edge(0);
+        (1..=cols)
+            .map(|k| {
+                let e = edge(k);
+                let n = (e - prev) as u32;
+                prev = e;
+                n
+            })
+            .collect()
     }
 
     /// 커서를 `t_us` 로 옮기고 기록을 맞춘다.
@@ -289,6 +355,39 @@ mod tests {
         assert!(!rp.playing);
         assert_eq!(rp.pos(), 10);
         assert_eq!(r.msgs.len(), 10);
+    }
+
+    /// 휠 확대: 마우스 시각은 제자리, 끝까지 줄이면 전체, 밑그림 칸을 더하면 구간의 프레임 수.
+    #[test]
+    fn zoom_pan_and_counts() {
+        let ids = HashMap::from([("CAN1".to_string(), 1u8)]);
+        let sh = Shared::new(1000);
+        let mut r = sh.lock();
+        let mut rp = Replay::new("x".into(), rows(101), &ids, &mut r); // 0 … 100 ms
+        assert_eq!(rp.view_range(), (0, 100_000));
+        rp.zoom(25_000, 0.5);
+        assert_eq!(rp.view_range(), (12_500, 62_500)); // 25 ms 가 1/4 자리 그대로
+        rp.pan(-1_000_000);
+        assert_eq!(rp.view_range(), (0, 50_000)); // 처음보다 앞으로는 안 간다
+        rp.pan(1_000_000);
+        assert_eq!(rp.view_range(), (50_000, 100_000));
+        rp.zoom(60_000, 0.000_001);
+        assert_eq!(rp.view_range().1 - rp.view_range().0, MIN_VIEW_US);
+        rp.zoom(60_000, 1e9);
+        assert_eq!(rp.view, None);
+
+        let c = rp.counts(0, 100_000, 7);
+        assert_eq!(c.iter().sum::<u32>(), 101);
+        let c = rp.counts(10_000, 19_000, 3); // 10 … 19 ms: 10 개
+        assert_eq!(c, vec![3, 3, 4]);
+
+        rp.zoom(0, 0.1); // 0 … 10 ms
+        rp.seek(&mut r, 55_000);
+        rp.follow_cursor();
+        assert_eq!(rp.view_range(), (55_000, 65_000));
+        rp.seek(&mut r, 3_000);
+        rp.follow_cursor();
+        assert_eq!(rp.view_range(), (0, 10_000));
     }
 }
 

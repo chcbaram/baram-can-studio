@@ -92,36 +92,85 @@ impl super::App {
     }
 }
 
-/// 진행바. 누르거나 끄는 동안 매 화면 커서를 옮긴다.
+/// 진행바. 누르거나 끄는 동안 매 화면 커서를 옮긴다. 휠: 확대 · 축소 (마우스 자리 그대로), 가로 휠 · Shift+휠: 옮기기.
 fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w: f32, tip: &str) {
     let h = ui.spacing().interact_size.y + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w.max(60.0), h), Sense::click_and_drag());
-    let end = rp.end_us().max(1);
-    let x_of = |t: u64| rect.left() + (t as f64 / end as f64) as f32 * rect.width();
-    let t_of = |x: f32| (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * end as f64) as u64;
 
-    // 누르거나 끄는 중: 그 시각으로
+    // 휠: 다른 곳이 스크롤되지 않게 가져간다
+    if resp.hovered() {
+        let (d, zoom) = ui.input_mut(|i| {
+            let d = std::mem::take(&mut i.smooth_scroll_delta);
+            (d, i.zoom_delta())
+        });
+        let (a, b) = rp.view_range();
+        let span = (b - a).max(1) as f64;
+        if d.x != 0.0 {
+            rp.pan((-d.x as f64 / rect.width() as f64 * span) as i64);
+        }
+        let factor = (-d.y as f64 * 0.004).exp() / zoom as f64;
+        if factor != 1.0 {
+            if let Some(hp) = resp.hover_pos() {
+                let at = a + (((hp.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * span) as u64;
+                rp.zoom(at, factor);
+            }
+        }
+    }
+
+    // 누르거나 끄는 중: 그 시각으로. 진행바 밖으로 끌면 보이는 구간을 그쪽으로 민다.
     rp.scrubbing = resp.is_pointer_button_down_on();
     if rp.scrubbing {
         if let Some(p) = resp.interact_pointer_pos() {
-            rp.seek(&mut rec.lock(), t_of(p.x));
+            let out = if p.x > rect.right() {
+                p.x - rect.right()
+            } else if p.x < rect.left() {
+                p.x - rect.left()
+            } else {
+                0.0
+            };
+            if out != 0.0 && rp.view.is_some() {
+                let (a, b) = rp.view_range();
+                let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
+                // 멀리 끌수록 빨리: 100 px 밖이면 1 초에 보이는 폭만큼
+                rp.pan(((b - a) as f64 * out as f64 / 100.0 * dt) as i64);
+                ui.ctx().request_repaint();
+            }
+            let (a, b) = rp.view_range();
+            let f = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+            rp.seek(&mut rec.lock(), a + (f * (b - a) as f64) as u64);
         }
+    } else {
+        rp.follow_cursor(); // 재생 · 화살표로 커서가 구간 밖으로 나가면 따라간다
     }
+
+    let (a, b) = rp.view_range();
+    let span = (b - a).max(1) as f64;
+    let x_of = |t: u64| rect.left() + ((t as f64 - a as f64) / span) as f32 * rect.width();
+    let t_of = |x: f32| a + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * span) as u64;
 
     let v = ui.visuals();
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 2.0, v.extreme_bg_color);
-    // 밑그림: 픽셀 열마다 그 구간의 가장 많은 칸 (제곱근으로 눌러서 적은 곳도 보이게)
+    // 확대했으면 위쪽 가는 띠에 파일 전체 중 보이는 구간
+    let band = 3.0;
+    let zoomed = rp.view.is_some();
+    if zoomed {
+        let end = rp.end_us().max(1) as f32;
+        let fx = |t: u64| rect.left() + t as f32 / end * rect.width();
+        let top = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + band));
+        p.rect_filled(top, 0.0, theme::tone(ui, Tone::Dim).gamma_multiply(0.35));
+        let seg = Rect::from_min_max(pos2(fx(a), top.top()), pos2(fx(b).max(fx(a) + 2.0), top.bottom()));
+        p.rect_filled(seg, 0.0, theme::tone(ui, Tone::Info));
+    }
+    // 밑그림: 픽셀 열마다 프레임 수 (제곱근으로 눌러서 적은 곳도 보이게)
     let cols = rect.width().max(1.0) as usize;
-    let n = rp.hist.len();
-    let maxc = rp.hist.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let counts = rp.counts(a, b, cols);
+    let maxc = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
     let cur_x = x_of(rp.cur_us);
     let played = theme::tone(ui, Tone::Info).gamma_multiply(0.55);
     let ahead = theme::tone(ui, Tone::Dim).gamma_multiply(0.45);
-    let inner_h = rect.height() - 4.0;
-    for c in 0..cols {
-        let (a, b) = (c * n / cols, ((c + 1) * n / cols).max(c * n / cols + 1).min(n));
-        let m = rp.hist[a..b].iter().copied().max().unwrap_or(0);
+    let inner_h = rect.height() - 4.0 - if zoomed { band } else { 0.0 };
+    for (c, &m) in counts.iter().enumerate() {
         if m == 0 {
             continue;
         }
@@ -132,19 +181,19 @@ fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w
     }
     p.rect_stroke(rect, 2.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
     // 마우스 위치: 가는 선과 그 시각
-    let resp = if let Some(hp) = resp.hover_pos() {
+    if let Some(hp) = resp.hover_pos() {
         p.line_segment(
             [pos2(hp.x, rect.top()), pos2(hp.x, rect.bottom())],
             Stroke::new(1.0, theme::tone(ui, Tone::Dim)),
         );
-        let ht = t_of(hp.x);
-        resp.on_hover_text_at_pointer(format!("{}\n{tip}", fmt::time_us(ht)))
-    } else {
-        resp
-    };
-    // 커서
-    let cc = theme::tone(ui, Tone::Warn);
-    p.line_segment([pos2(cur_x, rect.top()), pos2(cur_x, rect.bottom())], Stroke::new(2.0, cc));
-    p.rect_filled(Rect::from_center_size(pos2(cur_x, rect.top() + 2.0), vec2(8.0, 4.0)), 1.0, cc);
-    let _ = resp;
+        let range = if zoomed { format!("\n{} – {}", fmt::time_us(a), fmt::time_us(b)) } else { String::new() };
+        resp.on_hover_text_at_pointer(format!("{}{range}\n{tip}", fmt::time_us(t_of(hp.x))));
+    }
+    // 커서 (보이는 구간 안일 때)
+    if (a..=b).contains(&rp.cur_us) {
+        let cc = theme::tone(ui, Tone::Warn);
+        p.line_segment([pos2(cur_x, rect.top()), pos2(cur_x, rect.bottom())], Stroke::new(2.0, cc));
+        let y = rect.top() + if zoomed { band } else { 0.0 } + 2.0;
+        p.rect_filled(Rect::from_center_size(pos2(cur_x, y), vec2(8.0, 4.0)), 1.0, cc);
+    }
 }

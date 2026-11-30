@@ -301,10 +301,13 @@ impl App {
         self.s.by_id = view.starts_with("byid");
         self.show_ids = view.contains("+ids");
         if let Some(p) = shot.open.clone() {
-            let seek = shot.seek;
+            let (seek, zoom) = (shot.seek, shot.zoom);
             self.open_log_path(std::path::Path::new(&p));
             if let (Some(rp), Some(sec)) = (&mut self.replay, seek) {
                 rp.seek(&mut self.rec.lock(), (sec * 1e6) as u64);
+            }
+            if let (Some(rp), Some((a, b))) = (&mut self.replay, zoom) {
+                rp.view = Some(((a * 1e6) as u64, (b * 1e6) as u64));
             }
             return;
         }
