@@ -161,6 +161,12 @@ fn timeline(ui: &mut egui::Ui, rp: &mut Replay, rec: &crate::recorder::Shared, w
         p.rect_filled(top, 0.0, theme::tone(ui, Tone::Dim).gamma_multiply(0.35));
         let seg = Rect::from_min_max(pos2(fx(a), top.top()), pos2(fx(b).max(fx(a) + 2.0), top.bottom()));
         p.rect_filled(seg, 0.0, theme::tone(ui, Tone::Info));
+        // 파일 전체 중 커서 자리 (보이는 구간 밖이어도)
+        let cx = fx(rp.cur_us).clamp(rect.left() + 1.0, rect.right() - 1.0);
+        p.line_segment(
+            [pos2(cx, top.top()), pos2(cx, top.bottom() + 3.0)],
+            Stroke::new(2.0, theme::tone(ui, Tone::Warn)),
+        );
     }
     // 밑그림: 픽셀 열마다 프레임 수 (제곱근으로 눌러서 적은 곳도 보이게)
     let cols = rect.width().max(1.0) as usize;
