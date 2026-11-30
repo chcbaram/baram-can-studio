@@ -1223,12 +1223,15 @@ impl App {
                         let w = ui.available_width();
                         let lay = egui::Layout::right_to_left(egui::Align::Center);
                         ui.allocate_ui_with_layout(egui::vec2(w, row_h), lay, |ui| {
+                            // 줄 바탕(가리킴 · 고름)은 단추까지 줄 전체에. 단추보다 먼저 그려지게 자리만 잡아 두고 끝에 채운다
+                            let row = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(w, row_h));
+                            let bg_slot = ui.painter().add(egui::Shape::Noop);
                             let b = if used[i] { t.remove } else { t.add };
                             if theme::fixed_button(ui, b, &[t.add, t.remove]).clicked() {
                                 act = Some((i, used[i]));
                             }
                             // 채널 열 (붙인 장치만 글자, 아니면 빈 자리)
-                            let (brect, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h), egui::Sense::hover());
+                            let (brect, rb) = ui.allocate_exact_size(egui::vec2(badge_w, row_h), egui::Sense::click());
                             if let Some((on, alias, st, tone)) = &badges[i] {
                                 let font = egui::TextStyle::Button.resolve(ui.style());
                                 let fmt = |c: Tone| egui::TextFormat::simple(font.clone(), theme::tone(ui, c));
@@ -1245,10 +1248,11 @@ impl App {
                                 ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
                             let r = r.on_hover_text(format!("{} [{}]\n{}", tg.name, tg.kind.label(), tg.desc));
                             let v = ui.visuals();
-                            let sel = self.sel_target == i;
-                            if !used[i] && (r.hovered() || sel) {
-                                let bg = if r.hovered() { v.widgets.hovered.weak_bg_fill } else { v.selection.bg_fill };
-                                ui.painter().rect_filled(rect, 2.0, bg);
+                            let hovered = ui.rect_contains_pointer(row);
+                            let sel = self.sel_target == i && !used[i];
+                            if hovered || sel {
+                                let bg = if hovered { v.widgets.hovered.weak_bg_fill } else { v.selection.bg_fill };
+                                ui.painter().set(bg_slot, egui::epaint::RectShape::filled(row, 2.0, bg));
                             }
                             // 붙였는지는 채널 열 · Remove 단추가 알려 주므로 이름은 같은 색, 긴 포트 이름은 … 로 줄인다
                             let tone = Tone::Head;
@@ -1260,7 +1264,7 @@ impl App {
                             let g = ui.painter().layout_job(job);
                             let pos = egui::pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
                             ui.painter().galley(pos, g, theme::tone(ui, tone));
-                            if r.clicked() && !used[i] {
+                            if (r.clicked() || rb.clicked()) && !used[i] {
                                 self.sel_target = i;
                                 ui.close();
                             }
