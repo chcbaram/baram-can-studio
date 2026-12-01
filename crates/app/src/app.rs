@@ -1503,17 +1503,13 @@ impl App {
             // 늘 고칠 수 있다. 버스가 닫혀 있으면 열 때 보내고, 열려 있으면 "적용" 으로 바로 보낸다
             // (펌웨어는 열려 있을 때만 필터를 받는다).
             let range = c.cfg.filter_range;
-            let ext = c.cfg.filter_ext;
-            // 16진 칸: 앞에 흐린 0x, 폭은 ID 자리수(표준 3 · 확장 8)에 맞춘다
+            // 16진 칸: 앞에 흐린 0x. 폭은 확장 ID 8 자리 + 칸 안쪽 여백 (Ext 를 바꿔도 폭이 그대로)
             let hex_w = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    "W".repeat(if ext { 9 } else { 4 }),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x
-            });
+                f.layout_no_wrap("W".repeat(8), egui::TextStyle::Body.resolve(ui.style()), egui::Color32::WHITE)
+                    .size()
+                    .x
+            }) + ui.spacing().button_padding.x * 2.0
+                + 4.0;
             let hex_field = |ui: &mut egui::Ui, v: &mut String| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
