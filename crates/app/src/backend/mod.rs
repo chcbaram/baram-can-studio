@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use baram_can_proto::boot::VersionResp;
 
 use crate::recorder::Shared;
-use baram_can_proto::can::{Filter, Frame, OpenOpt};
+use baram_can_proto::can::{Filter, FilterType, Frame, IdType, OpenOpt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
@@ -101,11 +101,14 @@ pub fn scan(all_ports: bool) -> Vec<Target> {
 #[derive(Debug)]
 pub enum Job {
     Connect(Target),
+    /// 끊긴 장치에 다시 붙어 본다 (자동 다시 연결, 1 초마다). 실패해도 로그를 남기지 않는다.
+    Reconnect(Target),
     Disconnect,
-    CanOpen(OpenOpt),
+    /// 버스를 연다. 하드웨어 필터가 있으면 연 뒤에 보낸다 (펌웨어는 열려 있을 때만 필터를 받고,
+    /// 보드를 다시 꽂으면 필터를 잊는다).
+    CanOpen(OpenOpt, Option<Filter>),
     CanClose,
     CanSetFilter(Filter),
-    CanGetFilter,
     /// 한 번 보낸다. 응답을 기다리지 않는다. 보낸 순간 기록(TX)에 넣고 `count` 를 올린다.
     CanSend(Frame, Option<Arc<AtomicU64>>),
     /// 주기 송신을 시작하거나 바꾼다 (같은 `key` 면 프레임 · 주기만 바꾸고 순서는 이어 간다).
@@ -315,30 +318,48 @@ fn send_due(dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Perio
     }
 }
 
+/// 장치에 붙는다. `quiet` 면(자동 다시 연결) 실패해도 로그를 남기지 않는다 — 1 초마다 시도하니까.
+fn connect_job(t: Target, quiet: bool, dev: &mut Option<Box<dyn Device>>, em: &Emitter) {
+    if let Some(d) = dev.take() {
+        d.close();
+    }
+    match connect(&t, em.clone()) {
+        Ok(d) => {
+            let (caps, version) = (d.caps(), d.version().map(Box::new));
+            *dev = Some(d);
+            em.send(Event::Connected { target: t, caps, version });
+        }
+        Err(e) => {
+            if !quiet {
+                em.send_quiet(Event::Log(Lvl::Err, format!("connect {} failed: {e}", t.name)));
+            }
+            em.send(Event::Disconnected);
+        }
+    }
+}
+
+/// 하드웨어 필터 하나를 건다. 보드는 표준 · 확장 ID 에 필터를 따로 두므로, 다른 쪽은 모두 받기로 되돌려
+/// 늘 필터 하나만 걸려 있게 한다 (화면의 한 줄 요약과 같게). 걸린 뒤 보드에서 다시 읽어 화면에 알린다.
+fn apply_filter(d: &mut Box<dyn Device>, f: &Filter, em: &Emitter) -> Result<(), String> {
+    let other = if f.id_type == IdType::Ext { IdType::Std } else { IdType::Ext };
+    d.set_filter(&Filter { ftype: FilterType::Mask, id_type: other, id1: 0, id2: 0 })?;
+    d.set_filter(f)?;
+    if let Ok(got) = d.get_filter() {
+        em.send(Event::CanFilter(got));
+    }
+    Ok(())
+}
+
 fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Periodic>, em: &Emitter) {
     // 장치를 닫는 일이면 주기 송신도 모두 멈춘다.
-    if matches!(job, Job::Connect(_) | Job::Disconnect | Job::CanClose) {
+    if matches!(job, Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::CanClose) {
         for k in periodic.drain().map(|(k, _)| k) {
             em.send_quiet(Event::PeriodicStopped(k));
         }
     }
     match job {
-        Job::Connect(t) => {
-            if let Some(d) = dev.take() {
-                d.close();
-            }
-            match connect(&t, em.clone()) {
-                Ok(d) => {
-                    let (caps, version) = (d.caps(), d.version().map(Box::new));
-                    *dev = Some(d);
-                    em.send(Event::Connected { target: t, caps, version });
-                }
-                Err(e) => {
-                    em.send_quiet(Event::Log(Lvl::Err, format!("connect {} failed: {e}", t.name)));
-                    em.send(Event::Disconnected);
-                }
-            }
-        }
+        Job::Connect(t) => connect_job(t, false, dev, em),
+        Job::Reconnect(t) => connect_job(t, true, dev, em),
         Job::Disconnect => {
             if let Some(d) = dev.take() {
                 d.close();
@@ -371,13 +392,14 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
                 return;
             };
             match job {
-                Job::CanOpen(opt) => {
+                Job::CanOpen(opt, filter) => {
                     let r = d.can_open(&opt);
                     em.result("CAN open", &r);
                     em.send(Event::CanOpened(r.is_ok()));
-                    if r.is_ok() && d.caps().hw_filter {
-                        if let Ok(f) = d.get_filter() {
-                            em.send(Event::CanFilter(f));
+                    // 저장된 필터를 연 뒤에 보낸다 (화면에 보이는 필터 = 보드에 걸린 필터)
+                    if let (true, true, Some(f)) = (r.is_ok(), d.caps().hw_filter, filter) {
+                        if let Err(e) = apply_filter(d, &f, em) {
+                            em.log(Lvl::Err, format!("filter: {e}"));
                         }
                     }
                 }
@@ -387,13 +409,9 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
                     em.send(Event::CanOpened(false));
                 }
                 Job::CanSetFilter(f) => {
-                    let r = d.set_filter(&f);
+                    let r = apply_filter(d, &f, em);
                     em.result("set filter", &r);
                 }
-                Job::CanGetFilter => match d.get_filter() {
-                    Ok(f) => em.send(Event::CanFilter(f)),
-                    Err(e) => em.log(Lvl::Err, format!("get filter: {e}")),
-                },
                 Job::CanSend(f, count) => match d.can_send(&f) {
                     Ok(()) => {
                         em.tx(&f);
@@ -408,7 +426,9 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
                     let r = d.led();
                     em.result("LED", &r);
                 }
-                Job::Connect(_) | Job::Disconnect | Job::Periodic { .. } | Job::StopPeriodic(_) => unreachable!(),
+                Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::Periodic { .. } | Job::StopPeriodic(_) => {
+                    unreachable!()
+                }
             }
         }
     }
@@ -493,7 +513,7 @@ mod tests {
 
         let opt = crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(); // LOOPBACK
         for (_, jobs, _) in &chans {
-            jobs.send(Job::CanOpen(opt)).unwrap();
+            jobs.send(Job::CanOpen(opt, None)).unwrap();
         }
         wait(&rx, 2, |(ch, e)| matches!(e, Event::CanOpened(true)).then(|| *ch as usize - 1));
 
@@ -549,7 +569,7 @@ mod tests {
         wait(&rx, 2, |(ch, e)| matches!(e, Event::Connected { .. }).then(|| *ch as usize - 1));
         let opt = crate::settings::ChCfg::default().open_opt();
         for (_, jobs, _) in &chans {
-            jobs.send(Job::CanOpen(opt)).unwrap();
+            jobs.send(Job::CanOpen(opt, None)).unwrap();
         }
         wait(&rx, 2, |(ch, e)| matches!(e, Event::CanOpened(true)).then(|| *ch as usize - 1));
         let t0 = Instant::now();
@@ -586,7 +606,7 @@ mod tests {
         jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
         let opt = crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(); // LOOPBACK
-        jobs.send(Job::CanOpen(opt)).unwrap();
+        jobs.send(Job::CanOpen(opt, None)).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
 
         let count = Arc::new(AtomicU64::new(0));
@@ -625,7 +645,7 @@ mod tests {
         jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
         rec.lock().set_bus(1, Some((1_000_000, 1_000_000)));
-        jobs.send(Job::CanOpen(crate::settings::ChCfg::default().open_opt())).unwrap();
+        jobs.send(Job::CanOpen(crate::settings::ChCfg::default().open_opt(), None)).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
         std::thread::sleep(Duration::from_millis(2500));
         let now = rec.now_us();

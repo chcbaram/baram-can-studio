@@ -24,7 +24,7 @@ use baram_can_core::logfile::{Format, LogWriter};
 use baram_can_core::stats::{IdStat, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
-use baram_can_proto::can::{dlc_to_len, Bitrate, Frame, IdType};
+use baram_can_proto::can::{dlc_to_len, Bitrate, Filter, FilterType, Frame, IdType};
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
@@ -51,6 +51,8 @@ const KEY_SCAN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modif
 const KEY_PAUSE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Space);
 /// By ID 보기에서 바뀐 바이트를 강조하는 시간.
 const CHANGED_HOLD_US: u64 = 1_000_000;
+/// 뽑혀서 끊긴 장치에 다시 붙어 보는 간격.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 /// Trace 메뉴 > Max rows 에서 고를 수 있는 기록 줄 수.
 const TRACE_ROWS: [(usize, &str); 3] = [(100_000, "100,000"), (1_000_000, "1,000,000"), (5_000_000, "5,000,000")];
 
@@ -84,11 +86,26 @@ struct Channel {
     caps: Caps,
     version: Option<Box<VersionResp>>,
     can_open: bool,
+    /// 보드에 지금 걸려 있는 하드웨어 필터 (열 때 · 적용할 때 보드에서 다시 읽은 것). 화면의 칸과 다르면 "적용 안 됨".
+    hw_filter: Option<Filter>,
+    /// 자동 다시 연결: 장치가 뜻하지 않게 끊겼다 (뽑힘). 다시 생기면 붙는다.
+    auto: bool,
+    /// 끊기기 전에 버스가 열려 있었다. 다시 붙으면 같은 설정으로 연다.
+    reopen: bool,
+    /// 사용자가 Disconnect 를 눌렀다 (이번 끊김은 자동으로 다시 붙지 않는다).
+    manual_off: bool,
+    /// 다음 자동 다시 연결 시도 시각.
+    retry_at: Option<std::time::Instant>,
 }
 
 impl Channel {
     fn job(&self, j: Job) {
         let _ = self.jobs.send(j);
+    }
+
+    /// 버스 열기: 저장된 하드웨어 필터도 같이 (장치가 필터를 지원하면 연 뒤에 보낸다).
+    fn open_job(&self) -> Job {
+        Job::CanOpen(self.cfg.open_opt(), self.cfg.filter())
     }
 
     /// (장치가 살아 있나, 상태 글자, 색)
@@ -358,6 +375,11 @@ impl App {
                 caps,
                 version: dev::demo_version().map(Box::new),
                 can_open: true,
+                hw_filter: None,
+                auto: false,
+                reopen: false,
+                manual_off: false,
+                retry_at: None,
             });
         }
         self.sel_ch = Some(1);
@@ -712,6 +734,11 @@ impl App {
             caps: Caps::default(),
             version: None,
             can_open: false,
+            hw_filter: None,
+            auto: false,
+            reopen: false,
+            manual_off: false,
+            retry_at: None,
         });
         self.sel_ch = Some(id);
     }
@@ -724,6 +751,23 @@ impl App {
         self.logln(Lvl::Info, format!("{}: removed", c.cfg.alias));
         if self.sel_ch == Some(id) {
             self.sel_ch = self.channels.first().map(|c| c.id);
+        }
+    }
+
+    /// 뽑혀서 끊긴 채널은 1 초마다 조용히 다시 붙어 본다 (작업 스레드에서, 화면을 막지 않는다).
+    /// 포트가 아직 없으면 바로 실패하고, 생기면 붙는다 (`Event::Connected` 에서 버스도 다시 연다).
+    fn auto_reconnect(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        let mut waiting = false;
+        for c in self.channels.iter_mut().filter(|c| c.auto && c.state == ChState::Offline) {
+            waiting = true;
+            if c.retry_at.is_none_or(|t| t <= now) {
+                c.retry_at = Some(now + RETRY);
+                c.job(Job::Reconnect(c.target.clone()));
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(RETRY);
         }
     }
 
@@ -765,30 +809,51 @@ impl App {
                 Event::Log(lvl, s) => self.logln(lvl, format!("{name}: {s}")),
                 Event::DeviceLog(s) => self.logln(Lvl::Info, format!("{name}: dev: {}", s.trim_end())),
                 Event::Connected { target, caps, version } => {
-                    self.logln(Lvl::Ok, format!("{name}: connected {} ({})", target.name, target.kind.label()));
+                    let again = self.ch(id).is_some_and(|c| c.auto);
+                    let what = if again { "reconnected" } else { "connected" };
+                    self.logln(Lvl::Ok, format!("{name}: {what} {} ({})", target.name, target.kind.label()));
                     if let Some(c) = self.ch_mut(id) {
                         c.state = ChState::Online;
                         c.caps = caps;
                         c.version = version;
                         c.target = target;
+                        c.auto = false;
+                        c.manual_off = false;
+                        c.retry_at = None;
+                        // 뽑히기 전에 열려 있었으면 같은 설정(필터 포함)으로 다시 연다
+                        if std::mem::take(&mut c.reopen) {
+                            c.job(c.open_job());
+                        }
                     }
                     // 개발용 캡처(_VIRTUAL): 연결되면 바로 연다
                     if self.shot.as_ref().is_some_and(|s| s.virt) {
                         if let Some(c) = self.ch(id) {
-                            c.job(Job::CanOpen(c.cfg.open_opt()));
+                            c.job(c.open_job());
                         }
                     }
                 }
                 Event::Disconnected => {
                     self.rec.lock().set_bus(id, None);
                     let was = self.ch(id).map(|c| c.state);
+                    let mut waiting = false;
                     if let Some(c) = self.ch_mut(id) {
+                        // 연결된 채로 끊겼고 사용자가 끊은 게 아니면(뽑힘) 다시 생길 때 자동으로 붙는다
+                        if was == Some(ChState::Online) && !c.manual_off {
+                            c.auto = true;
+                            c.reopen = c.can_open;
+                        }
+                        if c.auto {
+                            c.retry_at = Some(std::time::Instant::now() + RETRY);
+                            waiting = true;
+                        }
                         c.state = ChState::Offline;
                         c.can_open = false;
                         c.version = None;
+                        c.hw_filter = None;
                     }
                     if was == Some(ChState::Online) {
-                        self.logln(Lvl::Warn, format!("{name}: disconnected"));
+                        let more = if waiting { " (reconnects when the device is back)" } else { "" };
+                        self.logln(Lvl::Warn, format!("{name}: disconnected{more}"));
                     }
                 }
                 Event::CanOpened(o) => {
@@ -804,9 +869,10 @@ impl App {
                         rt.sent = None;
                     }
                 }
+                // 보드에 걸린 필터. 화면의 칸(사용자가 고친 값)은 건드리지 않는다 — 다르면 "적용 안 됨"
                 Event::CanFilter(f) => {
                     if let Some(c) = self.ch_mut(id) {
-                        c.cfg.set_filter(&f);
+                        c.hw_filter = Some(f);
                     }
                 }
             }
@@ -1153,7 +1219,10 @@ impl App {
                 self.reconnect(id);
             }
         } else if ui.add_enabled(online, egui::Button::new(l(t.disconnect))).clicked() {
-            if let Some(c) = self.ch(id) {
+            if let Some(c) = self.ch_mut(id) {
+                // 일부러 끊었으니 자동으로 다시 붙지 않는다
+                c.manual_off = true;
+                c.auto = false;
                 c.job(Job::Disconnect);
             }
         }
@@ -1173,7 +1242,7 @@ impl App {
     /// 버스 열기 ↔ 닫기.
     fn toggle_bus(&mut self, id: ChId) {
         if let Some(c) = self.ch(id) {
-            c.job(if c.can_open { Job::CanClose } else { Job::CanOpen(c.cfg.open_opt()) });
+            c.job(if c.can_open { Job::CanClose } else { c.open_job() });
         }
     }
 
@@ -1431,41 +1500,71 @@ impl App {
         if caps.hw_filter || !online {
             ui.add_space(12.0);
             theme::section(ui, t.s_hw_filter);
-            let mut bad = false;
-            ui.add_enabled_ui(c.can_open, |ui| {
-                egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
-                    theme::field(ui, t.f_type);
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut c.cfg.filter_range, false, "MASK");
-                        ui.radio_value(&mut c.cfg.filter_range, true, "RANGE");
-                    });
-                    ui.end_row();
-                    theme::field(ui, "ID");
-                    ui.checkbox(&mut c.cfg.filter_ext, "Ext");
-                    ui.end_row();
-                    theme::field(ui, if c.cfg.filter_range { t.f_from } else { "ID" });
-                    ui.text_edit_singleline(&mut c.cfg.filter_id1);
-                    ui.end_row();
-                    theme::field(ui, if c.cfg.filter_range { t.f_to } else { t.f_mask });
-                    ui.text_edit_singleline(&mut c.cfg.filter_id2);
-                    ui.end_row();
-                });
+            // 늘 고칠 수 있다. 버스가 닫혀 있으면 열 때 보내고, 열려 있으면 "적용" 으로 바로 보낸다
+            // (펌웨어는 열려 있을 때만 필터를 받는다).
+            let range = c.cfg.filter_range;
+            let ext = c.cfg.filter_ext;
+            // 16진 칸: 앞에 흐린 0x, 폭은 ID 자리수(표준 3 · 확장 8)에 맞춘다
+            let hex_w = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "W".repeat(if ext { 9 } else { 4 }),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+            });
+            let hex_field = |ui: &mut egui::Ui, v: &mut String| {
                 ui.horizontal(|ui| {
-                    if ui.button(t.set).clicked() {
-                        match c.cfg.filter() {
-                            Some(f) => c.job(Job::CanSetFilter(f)),
-                            None => bad = true,
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.label(theme::text(ui, "0x", Tone::Dim));
+                    ui.add(egui::TextEdit::singleline(v).desired_width(hex_w));
+                });
+            };
+            egui::Grid::new("filter").num_columns(2).show(ui, |ui| {
+                theme::field(ui, t.f_type);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut c.cfg.filter_range, false, "MASK");
+                    ui.radio_value(&mut c.cfg.filter_range, true, "RANGE");
+                });
+                ui.end_row();
+                theme::field(ui, if range { t.f_from } else { "ID" });
+                ui.horizontal(|ui| {
+                    hex_field(ui, &mut c.cfg.filter_id1);
+                    ui.checkbox(&mut c.cfg.filter_ext, "Ext");
+                });
+                ui.end_row();
+                theme::field(ui, if range { t.f_to } else { t.f_mask });
+                hex_field(ui, &mut c.cfg.filter_id2);
+                ui.end_row();
+            });
+            // 무엇을 받는지 한 줄로
+            let want = c.cfg.filter();
+            theme::inset(ui, |ui| match &want {
+                Some(f) => ui.label(theme::text(ui, crate::settings::filter_summary(f, t), Tone::Dim)),
+                None => ui.label(theme::text(ui, t.flt_bad, Tone::Err)),
+            });
+            ui.horizontal(|ui| {
+                if c.can_open {
+                    let pending =
+                        want.is_some_and(|w| !c.hw_filter.is_some_and(|h| crate::settings::same_filter(&w, &h)));
+                    if ui.add_enabled(pending, egui::Button::new(t.flt_apply)).clicked() {
+                        if let Some(f) = want {
+                            c.job(Job::CanSetFilter(f));
                         }
                     }
-                    if ui.button(t.get).clicked() {
-                        c.job(Job::CanGetFilter);
+                    let (s, tone) = if pending { (t.flt_pending, Tone::Warn) } else { (t.flt_applied, Tone::Ok) };
+                    ui.label(theme::text(ui, s, tone));
+                } else {
+                    theme::inset(ui, |ui| ui.label(theme::text(ui, t.flt_on_open, Tone::Dim)));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(t.flt_reset).on_hover_text(t.flt_reset_tip).clicked() {
+                        let all = Filter { ftype: FilterType::Mask, id_type: IdType::Std, id1: 0, id2: 0 };
+                        c.cfg.set_filter(&all);
                     }
                 });
             });
-            if bad {
-                let name = self.name(id);
-                self.logln(Lvl::Err, format!("{name}: filter: bad hex"));
-            }
         }
     }
 
@@ -2549,6 +2648,7 @@ impl eframe::App for App {
             self.theme_applied = want;
         }
         self.drain_events();
+        self.auto_reconnect(ctx);
         if let Some(shot) = &mut self.shot {
             shot.tick(ctx, frame.info().cpu_usage);
         }

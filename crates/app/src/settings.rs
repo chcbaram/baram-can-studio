@@ -157,8 +157,8 @@ impl ChCfg {
         Some(Filter {
             ftype: if self.filter_range { FilterType::Range } else { FilterType::Mask },
             id_type: if self.filter_ext { IdType::Ext } else { IdType::Std },
-            id1: u32::from_str_radix(self.filter_id1.trim(), 16).ok()?,
-            id2: u32::from_str_radix(self.filter_id2.trim(), 16).ok()?,
+            id1: hex(&self.filter_id1)?,
+            id2: hex(&self.filter_id2)?,
         })
     }
 
@@ -172,5 +172,107 @@ impl ChCfg {
     /// 짧게 보여 줄 장치 이름. 경로의 마지막 부분.
     pub fn port_short(&self) -> &str {
         self.port.rsplit(['/', '\\']).next().unwrap_or(&self.port)
+    }
+}
+
+/// 16진 글자. 앞의 `0x` 는 있어도 된다.
+fn hex(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    u32::from_str_radix(s, 16).ok()
+}
+
+/// 이 ID 종류의 모든 비트 (표준 11 비트, 확장 29 비트).
+fn id_bits(t: IdType) -> u32 {
+    if t == IdType::Ext {
+        0x1FFF_FFFF
+    } else {
+        0x7FF
+    }
+}
+
+/// 모두 받는 필터는 종류와 상관없이 하나로 본다 (보드가 돌려주는 종류가 다를 수 있어서).
+pub fn same_filter(a: &Filter, b: &Filter) -> bool {
+    let all = |f: &Filter| f.ftype == FilterType::Mask && f.id2 & id_bits(f.id_type) == 0;
+    (all(a) && all(b)) || a == b
+}
+
+/// ID 를 종류에 맞는 자리수로 (표준 3, 확장 8).
+fn id_hex(t: IdType, v: u32) -> String {
+    if t == IdType::Ext {
+        format!("0x{v:08X}")
+    } else {
+        format!("0x{v:03X}")
+    }
+}
+
+/// 필터 한 줄 요약: 무엇을 받는지 사람 말로. 보드는 다른 ID 종류는 모두 받으므로 그것도 덧붙인다.
+pub fn filter_summary(f: &Filter, t: &crate::i18n::Tr) -> String {
+    let full = id_bits(f.id_type);
+    let kind = if f.id_type == IdType::Ext { "EXT" } else { "STD" };
+    let other = if f.id_type == IdType::Ext { "STD" } else { "EXT" };
+    let h = |v: u32| id_hex(f.id_type, v);
+    let main = match f.ftype {
+        FilterType::Mask => {
+            let m = f.id2 & full;
+            let v = f.id1 & m;
+            let free = !m & full;
+            if m == 0 {
+                return t.flt_all.to_string();
+            } else if m == full {
+                (t.flt_one)(kind, &h(v))
+            } else if free & (free + 1) == 0 {
+                // 마스크가 위쪽 비트만 (아래가 모두 자유): 연속된 범위
+                (t.flt_range)(kind, &h(v), &h(v | free))
+            } else {
+                (t.flt_expr)(kind, &h(m), &h(v))
+            }
+        }
+        FilterType::Range => {
+            let (a, b) = (f.id1 & full, f.id2 & full);
+            if a > b {
+                return t.flt_none.to_string();
+            }
+            (t.flt_range)(kind, &h(a), &h(b))
+        }
+    };
+    format!("{main}{}", (t.flt_other)(other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(ftype: FilterType, ext: bool, id1: u32, id2: u32) -> Filter {
+        Filter { ftype, id_type: if ext { IdType::Ext } else { IdType::Std }, id1, id2 }
+    }
+
+    #[test]
+    fn summary_reads_like_people_say() {
+        let t = crate::i18n::tr("en");
+        let m = FilterType::Mask;
+        assert_eq!(filter_summary(&f(m, false, 0, 0), t), "All IDs pass");
+        assert_eq!(filter_summary(&f(m, false, 0x123, 0x7FF), t), "Only STD 0x123 · EXT IDs: all pass");
+        assert_eq!(filter_summary(&f(m, false, 0x100, 0x700), t), "Only STD 0x100–0x1FF · EXT IDs: all pass");
+        assert_eq!(
+            filter_summary(&f(m, false, 0x101, 0x701), t),
+            "Only STD IDs with ID & 0x701 = 0x101 · EXT IDs: all pass"
+        );
+        assert_eq!(
+            filter_summary(&f(FilterType::Range, true, 0x18DA_0000, 0x18DA_FFFF), t),
+            "Only EXT 0x18DA0000–0x18DAFFFF · STD IDs: all pass"
+        );
+        assert_eq!(filter_summary(&f(FilterType::Range, false, 0x200, 0x100), t), "Nothing passes (From > To)");
+    }
+
+    #[test]
+    fn hex_and_same() {
+        assert_eq!(hex(" 0x1F "), Some(0x1F));
+        assert_eq!(hex("7ff"), Some(0x7FF));
+        assert_eq!(hex("zz"), None);
+        let all_std = f(FilterType::Mask, false, 0, 0);
+        let all_ext = f(FilterType::Mask, true, 5, 0);
+        assert!(same_filter(&all_std, &all_ext));
+        assert!(!same_filter(&all_std, &f(FilterType::Mask, false, 0x100, 0x700)));
     }
 }

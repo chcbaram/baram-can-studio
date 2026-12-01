@@ -339,7 +339,7 @@ impl App {
             return Err(("not_connected", format!("{ch} is not connected")));
         }
         if c.can_open != open {
-            c.job(if open { Job::CanOpen(c.cfg.open_opt()) } else { Job::CanClose });
+            c.job(if open { c.open_job() } else { Job::CanClose });
         }
         self.logln(Lvl::Info, format!("ctl: {} {ch}", if open { "open" } else { "close" }));
         // 열고 닫기는 장치가 답해야 끝난다: status 로 확인

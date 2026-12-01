@@ -393,8 +393,8 @@ mod tests {
         j1.send(Job::Connect(t1)).unwrap();
         j2.send(Job::Connect(t2)).unwrap();
         let normal = crate::settings::ChCfg::default().open_opt();
-        j1.send(Job::CanOpen(normal)).unwrap();
-        j2.send(Job::CanOpen(normal)).unwrap();
+        j1.send(Job::CanOpen(normal, None)).unwrap();
+        j2.send(Job::CanOpen(normal, None)).unwrap();
         let mut opened = 0;
         while opened < 2 {
             if let (_, Event::CanOpened(true)) = events.recv_timeout(Duration::from_secs(3)).expect("open") {
@@ -430,16 +430,42 @@ mod tests {
             .collect();
         assert!(!std_after.is_empty() && std_after.iter().all(|&id| id == 0x123), "filtered: {std_after:X?}");
 
+        // 열 때 필터를 같이 보낸다: 2 를 EXT 0x18DAF110 만으로 다시 열면, 앞의 STD 필터는 모두 받기로 되돌아간다
+        // (늘 필터 하나만). 걸린 뒤 보드에서 읽은 필터가 CanFilter 로 온다.
+        j2.send(Job::CanClose).unwrap();
+        let fx = Filter { ftype: FilterType::Mask, id_type: IdType::Ext, id1: 0x18DA_F110, id2: 0x1FFF_FFFF };
+        j2.send(Job::CanOpen(normal, Some(fx))).unwrap();
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match events.recv_timeout(left).expect("filter event") {
+                // 앞의 STD 필터를 걸 때 온 것은 건너뛴다
+                (2, Event::CanFilter(got)) if got == fx => break,
+                _ => continue,
+            }
+        }
+        let since = rec.lock().msgs.next_seq();
+        thread::sleep(Duration::from_millis(300));
+        let after: Vec<(IdType, u32)> = rec
+            .lock()
+            .msgs
+            .iter()
+            .filter(|e| e.seq >= since && e.ch == 2 && e.dir == Dir::Rx)
+            .map(|e| (e.frame.id_type, e.frame.id))
+            .collect();
+        assert!(after.contains(&(IdType::Std, 0x100)), "std back to all: {after:X?}");
+        assert!(after.iter().filter(|(t, _)| *t == IdType::Ext).all(|(_, id)| *id == 0x18DA_F110), "{after:X?}");
+
         // LOOPBACK: 다시 열면 보낸 것이 자기에게만
         j1.send(Job::CanClose).unwrap();
-        j1.send(Job::CanOpen(crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt())).unwrap();
+        j1.send(Job::CanOpen(crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(), None)).unwrap();
         j1.send(Job::CanSend(std(0x666, &[2]), None)).unwrap();
         wait_until("loopback on ch1", || rx_ids(&rec, 1).contains(&0x666));
         assert!(!rx_ids(&rec, 2).contains(&0x666), "loopback must not reach the bus");
 
         // MONITOR: 보내기는 실패 (기록에 TX 가 안 남는다)
         j2.send(Job::CanClose).unwrap();
-        j2.send(Job::CanOpen(crate::settings::ChCfg { mode: 1, ..Default::default() }.open_opt())).unwrap();
+        j2.send(Job::CanOpen(crate::settings::ChCfg { mode: 1, ..Default::default() }.open_opt(), None)).unwrap();
         j2.send(Job::CanSend(std(0x777, &[3]), None)).unwrap();
         thread::sleep(Duration::from_millis(100));
         let r = rec.lock();
