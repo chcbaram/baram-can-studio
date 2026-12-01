@@ -32,7 +32,7 @@
 | CI (`.github/workflows/ci.yml`) | 동작 | PR · 손으로(`gh workflow run ci`)만 돈다 (push 마다 안 돎). 2026-11-29 첫 실행 통과: Linux 검사 · macOS · Windows 빌드 |
 
 **아직 확인하지 못한 것**
-- [ ] 실제 stm32g4-fdcan 보드로 동작 (가짜 장치로만 확인). 2026-12-01: 보드가 장치 목록에 나오지만 연결이 안 됐다 → baud 를 600 으로 고침(7절). 실제 보드로 다시 붙여 확인할 것
+- [x] 실제 stm32g4-fdcan 보드로 동작 (2026-12-01): 연결 · 버전 · LOOPBACK 송수신 · 하드웨어 필터 · 뽑았다 꽂기(자동 다시 연결). 남은 것: 다른 CAN 노드와 NORMAL 송수신, 1 ms 반복 송신 부하
 - [x] macOS 빌드 · 테스트 · clippy 통과 (2026-11-29, Apple Silicon, rustc 1.100.1). 화면 실행은 S1 에서
 - [x] Windows 빌드 (2026-11-29, GitHub Actions windows-latest). 실행은 아직
 - [ ] Windows 에서 실행
@@ -66,13 +66,13 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 ## 4. 다음 작업 (위에서부터)
 
 ### S1. 실제 보드로 확인
-- [ ] macOS 에서 `cargo run`, 보드 연결 → 목록에 `/dev/cu.usbmodem*` 가 `[stm32g4-fdcan]` 으로 나오는지
-- [ ] Connect → 왼쪽에 boot · firm 이름과 버전이 나오는지
+- [x] (2026-12-01 실제 보드) macOS 에서 `cargo run`, 보드 연결 → 목록에 `/dev/cu.usbmodem*` 가 `[stm32g4-fdcan]` 으로 나오는지 (`/dev/cu.usbmodemFDCAN1_D56501`)
+- [x] (2026-12-01 실제 보드) Connect → 왼쪽에 boot · firm 이름과 버전이 나오는지 (baud 600 으로 고친 뒤)
 - [ ] Open(NORMAL, 500K/2M 등) → 다른 CAN 노드와 송수신
-- [ ] LOOPBACK 으로 송신 → 에코 수신
-- [ ] 필터 Set → Get 값이 같은지, 필터 밖 ID 가 걸러지는지
+- [x] (2026-12-01 실제 보드) LOOPBACK 으로 송신 → 에코 수신 (ctl send 로 STD · EXT)
+- [x] (2026-12-01 실제 보드) 필터: STD 123 / MASK 7FF 적용 → LOOPBACK 으로 123 · 124 · 456 · EXT 18DAF110 을 보내 123 · 18DAF110 만 되돌아옴. 뽑았다 꽂은 뒤에도 같음 (다시 열 때 필터를 다시 보냄)
 - [ ] Repeat 1 ms 로 돌려서 수신 표가 버티는지 (원본 대비 CPU 사용량)
-- [ ] 보드를 뽑았을 때 `rx error` → Disconnected 로 돌아오는지
+- [x] (2026-12-01 실제 보드) 보드를 뽑으면 OFFLINE + `disconnected (reconnects when the device is back)`, 다시 꽂으면 `reconnected` 후 같은 설정(LOOPBACK 1M/5M) · 필터로 다시 OPEN
 - 문제가 나오면 원본 Python 과 같은 바이트가 나가는지부터 본다 (`proto` 테스트에 원본 바이트를 추가).
 
 ### S2. 화면 재구성 → `docs/40-ui-design.md` (2026-11-29 계획)
@@ -99,7 +99,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [ ] U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
 - [ ] 채널 설정 다듬기 (2026-12-01 검토: 다른 도구는 하드웨어 필터 · 속도를 "연결 설정" 으로 다루고 버스 상태를 채널마다 늘 보인다)
   - [x] (2026-12-01) 하드웨어 필터: 버스를 열 때 저장된 필터를 자동으로 보낸다 (`Job::CanOpen(opt, Some(filter))`, 펌웨어는 열려 있을 때만 필터를 받고 보드를 다시 꽂으면 잊는다). 늘 고칠 수 있고(닫혀 있으면 "열 때 보낸다", 열려 있으면 "적용"), 보드에서 다시 읽은 필터와 다르면 "아직 적용 안 됨". 다른 ID 종류는 모두 받기로 되돌려 늘 필터 하나 (`apply_filter`). 칸 앞 `0x` · 폭은 ID 자리수, Ext 는 ID 칸 옆, 한 줄 요약(`settings::filter_summary`: "Only STD 0x100–0x1FF · EXT IDs: all pass" 등, 시험 있음), "모두 받기" 단추. Set/Get 은 뺌
-- [x] (2026-12-01) 자동 다시 연결: 뽑혀서 끊긴 채널은 1 초마다 조용히 다시 붙어 본다 (`Job::Reconnect`, 실패해도 로그 없음, 작업 스레드). 다시 붙으면 로그 "reconnected", 끊기기 전에 버스가 열려 있었으면 같은 설정 · 필터로 다시 연다. 사용자가 Disconnect 한 채널은 다시 붙지 않는다. ⋯ > Reconnect 는 그대로. 실제 보드로 확인할 것
+- [x] (2026-12-01) 자동 다시 연결: 뽑혀서 끊긴 채널은 1 초마다 조용히 다시 붙어 본다 (`Job::Reconnect`, 실패해도 로그 없음, 작업 스레드). 다시 붙으면 로그 "reconnected", 끊기기 전에 버스가 열려 있었으면 같은 설정 · 필터로 다시 연다. 사용자가 Disconnect 한 채널은 다시 붙지 않는다. ⋯ > Reconnect 는 그대로. 실제 보드로 확인함
   - [ ] 버스 상태 화면을 앱 쪽 먼저: 버스 상태 이벤트 + `Caps`, 채널 줄 · 상태 줄에 `OPEN · PASSIVE`(Warn) · `BUS-OFF`(Err), 가리키면 TEC · REC · 마지막 오류 종류, Bus-off 면 채널 메뉴에 다시 열기, 바뀔 때 로그. 가상 장치가 상태를 흉내 내서 화면 확인 → 펌웨어 A3(`CAN_ERR_INFO` 0x0113) 되면 연결
   - [ ] 속도 옆에 샘플 포인트(펌웨어 표 값)를 흐리게. 열린 채로 설정을 바꾸면 알아서 닫았다 다시 열기 (지금은 "Close the bus to change these")
 - [ ] SW 기록 필터 (2026-12-01 검토): 받을 때 기록에 넣기 전에 버린다. 화면 필터(찾기 · ID 목록, 기록은 다 하고 보기만 거름)와 별개.
