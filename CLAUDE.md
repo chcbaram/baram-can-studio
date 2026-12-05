@@ -14,6 +14,9 @@ python3 tools/fake_fdcan.py   # 보드 흉내. 찍힌 경로를 BARAM_CAN_PORT �
 
 # 화면 캡처 (앱이 자기 화면을 PNG 로 저장하고 끝남. OS 권한 필요 없음. 자세한 변수는 crates/app/src/dev.rs)
 BARAM_CAN_SCREENSHOT=/tmp/s.png BARAM_CAN_SCREENSHOT_THEME=dark BARAM_CAN_SCREENSHOT_MENU=View cargo run -p baram-can-studio
+
+# 사용 설명서(docs/manual) 그림 · README 화면 다시 만들기 (화면을 크게 바꿨을 때)
+python3 tools/manual_shots.py
 ```
 
 변경 후에는 test · clippy(경고 0) · no_std 빌드 세 가지를 통과시킨다. 화면을 고쳤으면 캡처로 Dark · Light 를 직접 보고 확인한다.

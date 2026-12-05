@@ -205,6 +205,8 @@ pub struct App {
     show_about: bool,
     /// 펌웨어 업데이트 창.
     fw: Option<fw_ui::FwWin>,
+    /// 실행한 뒤 창을 모니터 가운데로 옮겼다 (한 번만).
+    centered: bool,
     /// 기록 필터 창 열림 · 연 뒤 첫 프레임 (가운데 위쪽에 놓는다).
     cap_win: bool,
     cap_place: bool,
@@ -283,6 +285,7 @@ impl App {
             fw: None,
             cap_win: false,
             cap_place: false,
+            centered: false,
             shot,
             ctl: None,
             panel_h: HashMap::new(),
@@ -311,6 +314,11 @@ impl App {
 
     /// 개발용 캡처 옵션: 가짜 기록, 수신 표 보기.
     fn apply_shot_options(&mut self) {
+        // 캡처에는 가상 장치만 (붙어 있는 실제 장치의 경로 · 일련번호가 찍히지 않게)
+        if self.shot.is_some() {
+            self.targets.retain(|t| t.kind == backend::Kind::Virtual);
+            self.sel_target = 0;
+        }
         let Some(shot) = &self.shot else { return };
         let (demo, view) = (shot.demo, shot.view.clone().unwrap_or_default());
         if let Some(f) = &shot.find {
@@ -388,6 +396,10 @@ impl App {
             let virt: Vec<Target> = self.targets.iter().filter(|t| t.kind == backend::Kind::Virtual).cloned().collect();
             for t in virt {
                 self.add_channel(t);
+            }
+            // 장치 칸도 가상 장치로 (붙어 있는 실제 장치 이름이 캡처에 찍히지 않게)
+            if let Some(i) = self.targets.iter().rposition(|t| t.kind == backend::Kind::Virtual) {
+                self.sel_target = i;
             }
         }
         if demo > 0 {
@@ -760,6 +772,20 @@ impl App {
     /// 지금 언어의 화면 문구.
     fn t(&self) -> &'static Tr {
         i18n::tr(&self.s.lang)
+    }
+
+    /// 실행하면 창을 모니터 가운데로 (크기는 지난번 그대로). eframe 의 `centered` 는 저장된 창 위치가 덮어써서
+    /// 듣지 않으므로, 모니터 크기를 알게 된 첫 화면에서 한 번 옮긴다. 캡처 모드는 그대로 둔다.
+    fn center_window_once(&mut self, ctx: &egui::Context) {
+        if self.centered || self.shot.is_some() {
+            return;
+        }
+        let (monitor, outer) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect));
+        let (Some(m), Some(o)) = (monitor, outer) else { return };
+        self.centered = true;
+        // 모니터보다 크면 왼쪽 위에 붙인다 (제목줄이 화면 밖으로 나가지 않게)
+        let pos = egui::pos2(((m.x - o.width()) / 2.0).max(0.0), ((m.y - o.height()) / 2.0).max(0.0));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
     }
 
     fn clear_trace(&mut self) {
@@ -3359,6 +3385,7 @@ impl eframe::App for App {
             theme::apply(ctx, &theme::by_name(&self.s.theme), self.s.font_px);
             self.theme_applied = want;
         }
+        self.center_window_once(ctx);
         self.drain_events();
         self.auto_reconnect(ctx);
         self.fw_tick(ctx);
