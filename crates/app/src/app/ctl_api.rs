@@ -178,7 +178,16 @@ impl App {
                         "lost_queue": s.lost_queue, "lost_usb": s.lost_usb, "tx_drop": s.tx_drop,
                         "err_dropped": s.err_dropped,
                     })),
-                    "updating": c.fw.as_ref().map(|r| format!("{:?} {:?}", r.step, r.state)),
+                    "updating": c.fw.as_ref().map(|r| {
+                        use super::fw_ui::FwState as S;
+                        let st = match &r.state {
+                            S::Sending => "Sending".to_string(),
+                            S::Installing(_) => "Installing".to_string(),
+                            S::Done => "Done".to_string(),
+                            S::Failed(e) => format!("Failed: {e}"),
+                        };
+                        format!("{:?} {st}", r.step)
+                    }),
                     "bus": c.bus.filter(|_| c.can_open).map(|b| json!({
                         "state": b.state.label(), "tec": b.tec, "rec": b.rec, "last": b.last.map(|k| k.label()),
                     })),
