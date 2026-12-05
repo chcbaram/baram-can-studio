@@ -20,8 +20,8 @@ use crate::theme::{self, Tone};
 
 /// 보드가 다시 시작해 다시 붙을 때까지 기다리는 시간 (내부 플래시에 바꿔 끼우는 데 1 ~ 2 s).
 const INSTALL_WAIT: Duration = Duration::from_secs(30);
-/// 창 안쪽 폭 (글자 칸). 한국어 안내 줄 · 파일 이름이 한 줄에 들어가는 폭.
-const FW_WIN_CHARS: f32 = 56.0;
+/// 창 안쪽 폭 (글자 칸). 한국어 안내 줄 · 파일 이름이 한 줄에 들어가고 노트를 읽기 편한 폭.
+const FW_WIN_CHARS: f32 = 64.0;
 
 /// 올릴 이미지: 고른 파일이나 받은 릴리스.
 #[derive(Clone)]
@@ -428,15 +428,37 @@ impl App {
                                 if r.asset.is_none() {
                                     ui.label(theme::text(ui, t.fw_no_asset, Tone::Dim));
                                 }
-                                // 릴리스 노트: 낮은 칸 안에서 스크롤
+                                // 릴리스 노트: 칸 안에서 스크롤. 아래 가장자리를 끌어 높이를 바꾼다 (egui 가 기억한다).
+                                // 아주 길면 GitHub 페이지로
                                 if !r.notes.trim().is_empty() {
-                                    let h = ui.text_style_height(&egui::TextStyle::Body) * 7.0;
+                                    let line = ui.text_style_height(&egui::TextStyle::Body);
+                                    // 가장 높이 끌어도 화면 절반까지 (작은 창에서 창이 화면을 넘지 않게)
+                                    let max_h = (ui.ctx().content_rect().height() * 0.5).max(line * 4.0);
                                     theme::well(ui, |ui| {
-                                        egui::ScrollArea::vertical().id_salt("fw_notes").max_height(h).show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(theme::text(ui, r.notes.trim(), Tone::Dim));
-                                        });
+                                        let w = ui.available_width();
+                                        egui::Resize::default()
+                                            .id_salt("fw_notes_size")
+                                            .resizable([false, true])
+                                            .default_size([w, line * 7.0])
+                                            .min_width(w)
+                                            .max_width(w)
+                                            .min_height(line * 3.0)
+                                            .max_height(max_h)
+                                            .with_stroke(false)
+                                            .show(ui, |ui| {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("fw_notes")
+                                                    .auto_shrink(false)
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.label(theme::text(ui, r.notes.trim(), Tone::Dim));
+                                                    });
+                                            });
                                     });
+                                }
+                                if !r.page.is_empty() {
+                                    ui.hyperlink_to(theme::text(ui, t.fw_open_page, Tone::Info), &r.page)
+                                        .on_hover_text(&r.page);
                                 }
                             }
                         }

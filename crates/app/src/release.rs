@@ -49,6 +49,8 @@ pub struct Release {
     /// `2026-12-05` (발행일).
     pub date: String,
     pub prerelease: bool,
+    /// 릴리스 페이지 (브라우저로 볼 때).
+    pub page: String,
     /// 이 모델의 펌웨어. 없으면 목록에는 보이되 받을 수 없다.
     pub asset: Option<Asset>,
 }
@@ -123,6 +125,7 @@ pub fn parse(json: &str, model: &str) -> Result<Vec<Release>, String> {
                 notes: s(r, "body").replace("\r\n", "\n"),
                 date: s(r, "published_at").chars().take(10).collect(),
                 prerelease: r["prerelease"] == Value::Bool(true),
+                page: s(r, "html_url"),
                 asset,
             }
         })
