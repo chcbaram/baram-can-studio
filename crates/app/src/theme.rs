@@ -448,11 +448,19 @@ pub fn section_with_icons(ui: &mut egui::Ui, title: &str, icons: &[(BarIcon, &st
         if resp.clicked() {
             hit = Some(k);
         }
-        let painter = ui.painter();
-        if resp.hovered() {
+        paint_icon(ui.painter(), btn, *icon, resp.hovered(), &p);
+    }
+    hit
+}
+
+/// 아이콘 단추 하나를 선으로 그린다 (가리키면 바탕 · 진한 선).
+fn paint_icon(painter: &egui::Painter, btn: egui::Rect, icon: BarIcon, hovered: bool, p: &Palette) {
+    let h = btn.height();
+    {
+        if hovered {
             painter.rect_filled(btn, CornerRadius::ZERO, p.hover_bg);
         }
-        let col = if resp.hovered() { p.head } else { p.dim };
+        let col = if hovered { p.head } else { p.dim };
         let stroke = Stroke::new(1.2, col);
         let c = btn.center();
         let u = h * 0.16;
@@ -462,7 +470,7 @@ pub fn section_with_icons(ui: &mut egui::Ui, title: &str, icons: &[(BarIcon, &st
                 let back = egui::Rect::from_min_size(c + egui::vec2(-u, -2.0 * u), egui::vec2(3.0 * u, 2.4 * u));
                 let front = egui::Rect::from_min_size(c + egui::vec2(-2.0 * u, -0.6 * u), egui::vec2(3.0 * u, 2.4 * u));
                 painter.rect_stroke(back, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
-                painter.rect_filled(front, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.head_bg });
+                painter.rect_filled(front, CornerRadius::ZERO, if hovered { p.hover_bg } else { p.head_bg });
                 painter.rect_stroke(front, CornerRadius::ZERO, stroke, egui::StrokeKind::Middle);
             }
             BarIcon::Dock => {
@@ -480,7 +488,6 @@ pub fn section_with_icons(ui: &mut egui::Ui, title: &str, icons: &[(BarIcon, &st
             }
         }
     }
-    hit
 }
 
 /// 구역 제목 + 오른쪽 끝 × (패널 숨기기). 눌렸으면 true. 다시 켜는 곳은 보기 메뉴.
@@ -551,6 +558,21 @@ pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
 /// - 닫기: 아래 가운데 단추(기본 단추라 두꺼운 테두리), Enter, Esc, 창 밖 누르기.
 /// - 테두리는 순백이 아니라 밝은 회색 (눈 피로 규칙). 글자는 줄바꿈하지 않는다 (창이 글에 맞춰 넓어진다).
 pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    dialog_with(ctx, title, open, Closer::Button(close_label), add);
+}
+
+/// 대화상자, 닫기는 위 테두리 오른쪽 끝 × (아래 닫기 단추 없음, Enter 로 닫히지 않음).
+/// 오래 띄워 두고 조작하는 창(펌웨어 업데이트)용. Esc · 바깥 누르기로도 닫힌다.
+pub fn dialog_x(ctx: &egui::Context, title: &str, open: &mut bool, close_tip: &str, add: impl FnOnce(&mut egui::Ui)) {
+    dialog_with(ctx, title, open, Closer::Icon(close_tip), add);
+}
+
+enum Closer<'a> {
+    Button(&'a str),
+    Icon(&'a str),
+}
+
+fn dialog_with(ctx: &egui::Context, title: &str, open: &mut bool, closer: Closer, add: impl FnOnce(&mut egui::Ui)) {
     if !*open {
         return;
     }
@@ -575,19 +597,39 @@ pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &s
                 ui.set_min_width(cw * 34.0);
                 ui.add_space(6.0);
                 add(ui);
-                ui.add_space(18.0);
-                ui.vertical_centered(|ui| {
-                    let b = egui::Button::new(close_label)
-                        .stroke(Stroke::new(2.0, p.head))
-                        .min_size(egui::vec2(cw * 9.0, ui.spacing().interact_size.y + 4.0));
-                    if ui.add(b).clicked() {
-                        close = true;
-                    }
-                });
+                if let Closer::Button(label) = closer {
+                    ui.add_space(18.0);
+                    ui.vertical_centered(|ui| {
+                        let b = egui::Button::new(label)
+                            .stroke(Stroke::new(2.0, p.head))
+                            .min_size(egui::vec2(cw * 9.0, ui.spacing().interact_size.y + 4.0));
+                        if ui.add(b).clicked() {
+                            close = true;
+                        }
+                    });
+                } else {
+                    ui.add_space(6.0);
+                }
             });
-            titled_border(ui.painter(), r.response.rect, title, &p, ui.style());
+            let outer = r.response.rect;
+            titled_border(ui.painter(), outer, title, &p, ui.style());
+            // ×: 위 테두리 오른쪽 끝, 제목처럼 테두리 선 위에 바탕을 깔고
+            if let Closer::Icon(tip) = closer {
+                let h = ui.text_style_height(&TextStyle::Body) + 4.0;
+                let y = outer.top() + h / 2.0 + 4.0 - 2.0;
+                let btn =
+                    egui::Rect::from_center_size(egui::pos2(outer.right() - 6.0 - 14.0 - h / 2.0, y), egui::vec2(h, h));
+                let resp =
+                    ui.interact(btn, ui.scope_id().with(("dialog_x", title)), egui::Sense::click()).on_hover_text(tip);
+                ui.painter().rect_filled(btn, CornerRadius::ZERO, p.panel_bg);
+                paint_icon(ui.painter(), btn, BarIcon::Close, resp.hovered(), &p);
+                if resp.clicked() {
+                    close = true;
+                }
+            }
         });
-    if close || resp.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+    let enter = matches!(closer, Closer::Button(_)) && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    if close || resp.should_close() || enter {
         *open = false;
     }
 }

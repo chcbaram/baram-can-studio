@@ -354,7 +354,7 @@ impl App {
             _ => false,
         });
 
-        theme::dialog(ctx, &title, &mut w.open, t.close_btn, |ui| {
+        theme::dialog_x(ctx, &title, &mut w.open, t.close_btn, |ui| {
             // 폭은 고정 (단계 · 결과 글자에 따라 창이 늘었다 줄었다 하지 않게). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
