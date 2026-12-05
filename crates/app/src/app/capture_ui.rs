@@ -83,13 +83,16 @@ impl App {
             });
             ui.add_space(4.0);
             let mut remove = None;
-            // 줄무늬는 쓰지 않는다: 줄이 몇 개뿐이면 첫 줄만 골라 둔 것처럼 보였다
-            egui::Grid::new("cap_rows").num_columns(5).show(ui, |ui| {
-                ui.label("");
+            // 줄무늬는 쓰지 않는다: 줄이 몇 개뿐이면 첫 줄만 골라 둔 것처럼 보였다. 머리 줄만 옅은 바탕
+            let head_slot = ui.painter().add(egui::Shape::Noop);
+            let mut head_y = (0.0f32, 0.0f32);
+            let grid = egui::Grid::new("cap_rows").num_columns(5).show(ui, |ui| {
+                let r = ui.label("");
                 theme::head(ui, t.cap_h_ch);
                 theme::head(ui, t.cap_h_act);
                 theme::head(ui, "ID");
                 ui.label("");
+                head_y = (r.rect.top(), r.rect.bottom());
                 ui.end_row();
                 for (i, row) in self.s.capture_rows.iter_mut().enumerate() {
                     changed |= ui.checkbox(&mut row.on, "").changed();
@@ -127,6 +130,14 @@ impl App {
                     ui.end_row();
                 }
             });
+            // 머리 줄 바탕: 표 폭 전체, 줄 사이 여백까지
+            let pad = ui.spacing().item_spacing.y / 2.0;
+            let g = grid.response.rect;
+            let head = egui::Rect::from_min_max(
+                egui::pos2(g.left() - 4.0, head_y.0 - pad),
+                egui::pos2(g.right() + 4.0, head_y.1 + pad),
+            );
+            theme::table_head_bg(ui, head_slot, head);
             if let Some(i) = remove {
                 self.s.capture_rows.remove(i);
                 changed = true;

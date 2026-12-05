@@ -405,6 +405,13 @@ fn invert_hover(s: &mut Style) {
     }
 }
 
+/// 작은 표(창 안의 규칙 표 등)의 머리 줄 바탕: 구역 제목 막대와 같은 색 (영역은 선 대신 바탕 명도로).
+/// 줄무늬 색은 Light 에서 창 바탕과 거의 같아 보이지 않았다.
+/// `slot` 은 표를 그리기 전에 `ui.painter().add(Shape::Noop)` 로 잡아 둔 자리, `rect` 는 머리 줄 영역.
+pub fn table_head_bg(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect) {
+    ui.painter().set(slot, egui::Shape::rect_filled(rect, CornerRadius::ZERO, pal(ui).head_bg));
+}
+
 /// 구역 제목. 바탕보다 조금 밝은 막대에 대문자로 쓰고, 왼쪽에 강조선을 긋는다.
 /// 일반 글자와 굵기 차이가 없는 고정폭 글꼴이라 `heading()` 만으로는 구역이 잘 안 보인다.
 /// 예전엔 흰 반전 막대였는데, 어두운 화면에 큰 밝은 면이 생겨 눈이 피곤했다.
