@@ -64,7 +64,7 @@ baram-can-studio ctl replay open FILE | seek SEC | play | stop | speed X | close
 
 | cmd | 요청 | 응답 |
 |---|---|---|
-| `status` | | `pid, version, control, channels[{name, port, kind, state, nominal, data, fd, brs, mode, load_pct, fps, bus?{state, tec, rec, last}}], rx, tx, kept, mark, paused, recording, replay, dbc` |
+| `status` | | `pid, version, control, channels[{name, port, kind, state, nominal, data, fd, brs, mode, load_pct, fps, bus?{state, tec, rec, last}, firmware, boot, model?, proto?, updating?}], rx, tx, kept, mark, paused, recording, replay, dbc` |
 | `devices` | `scan?` | `devices[{port, kind, desc, added}]` |
 | `add` / `remove` | `port` / `ch` | `ch, port` / `removed` |
 | `open` / `close` | `ch` | `requested` (끝났는지는 `status`) |

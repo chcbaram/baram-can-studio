@@ -164,6 +164,11 @@ impl App {
                     "data": if c.cfg.fd && c.cfg.brs { json!(rate(c.cfg.data)) } else { Value::Null },
                     "mode": super::MODES[c.cfg.mode as usize % 3],
                     "load_pct": load.map(|l| (l.0 * 10.0).round() / 10.0), "fps": load.map(|l| l.1.round()),
+                    "firmware": c.version.as_ref().map(|v| v.firm.version_str().to_string()),
+                    "boot": c.version.as_ref().map(|v| v.boot.version_str().to_string()),
+                    "model": c.info.as_ref().map(|i| i.model_str().to_string()),
+                    "proto": c.info.as_ref().map(|i| i.proto),
+                    "updating": c.fw.as_ref().map(|r| format!("{:?} {:?}", r.step, r.state)),
                     "bus": c.bus.filter(|_| c.can_open).map(|b| json!({
                         "state": b.state.label(), "tec": b.tec, "rec": b.rec, "last": b.last.map(|k| k.label()),
                     })),

@@ -1601,16 +1601,16 @@ impl App {
                 ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
                 ui.end_row();
                 theme::field(ui, t.firm);
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
-                    if c.caps.firmware_update
-                        && c.state == ChState::Online
-                        && ui.small_button(t.fw_update_btn).clicked()
-                    {
+                ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
+                ui.end_row();
+                // 업데이트 단추는 다음 줄에 (판 옆에 두면 왼쪽 패널이 넓어져 트레이스 자리를 먹는다)
+                if c.caps.firmware_update && c.state == ChState::Online {
+                    ui.label("");
+                    if ui.button(t.fw_update_btn).clicked() {
                         open_fw = true;
                     }
-                });
-                ui.end_row();
+                    ui.end_row();
+                }
             }
         });
         if commit {
