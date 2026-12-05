@@ -31,7 +31,8 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("baram-can-studio")
+            // 제목에 판도 (run_native 의 이름은 설정 저장 위치라 그대로 둔다)
+            .with_title(concat!("baram-can-studio v", env!("CARGO_PKG_VERSION")))
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 500.0])
             // 창 · Dock · 작업 표시줄 아이콘 (코드로 그린다: icon.rs)
