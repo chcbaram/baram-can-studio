@@ -571,9 +571,13 @@ impl App {
         if let Some(on) = req["on"].as_bool() {
             self.s.capture_on = on;
         }
-        if let Err((i, item)) = self.apply_capture_filter() {
-            (self.s.capture_filter, self.s.capture_on) = (old_text, old_on);
-            return Err(bad(format!("rule {}: '{item}' not understood", i + 1)));
+        // 바꿀 때만 다시 건다 (조회만 하면 버린 수를 그대로 둔다)
+        let change = req.get("text").is_some_and(|v| !v.is_null()) || req.get("on").is_some_and(|v| !v.is_null());
+        if change {
+            if let Err((i, item)) = self.apply_capture_filter() {
+                (self.s.capture_filter, self.s.capture_on) = (old_text, old_on);
+                return Err(bad(format!("rule {}: '{item}' not understood", i + 1)));
+            }
         }
         let dropped: serde_json::Map<String, Value> =
             self.capture_dropped().unwrap_or_default().into_iter().map(|(n, c)| (n, json!(c))).collect();
