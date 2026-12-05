@@ -382,6 +382,11 @@ pub fn menu_top(ui: &mut egui::Ui, title: &str, gutter: bool, force_open: bool, 
 }
 
 /// 메뉴 안의 묶음 구분선. 메뉴 테두리 끝까지 긋는다.
+/// 구역 안의 흐린 구분선 (옵션과 상태처럼 성격이 다른 줄 사이). 영역 구분은 바탕 명도로 하고, 이것은 가늘게만.
+pub fn divider(ui: &mut egui::Ui) {
+    ui.add(egui::Separator::default().spacing(10.0));
+}
+
 pub fn menu_sep(ui: &mut egui::Ui) {
     let m = f32::from(ui.spacing().menu_margin.left);
     ui.add(egui::Separator::default().spacing(9.0).grow(m));

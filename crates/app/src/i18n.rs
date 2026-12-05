@@ -87,6 +87,9 @@ pub struct Tr {
     /// 버스 상태별 뜻 (Active · Warning · Passive · Bus-off).
     pub bus_states: [&'static str; 4],
     pub last_error: &'static str,
+    pub bus_state_row: &'static str,
+    /// (마지막 오류, bus-off 횟수, 오류 수)
+    pub bus_detail: fn(&str, u32, u32) -> String,
     // Trace
     pub pause: &'static str,
     pub resume: &'static str,
@@ -321,6 +324,8 @@ pub const EN: Tr = Tr {
         "Bus-off: too many send errors, so the controller left the bus. Reopen the bus to come back.",
     ],
     last_error: "last error",
+    bus_state_row: "State",
+    bus_detail: |last, off, n| format!("last error {last}\nbus-off {off} · errors {n}"),
     pause: "Pause",
     resume: "Resume",
     clear: "Clear",
@@ -549,6 +554,8 @@ pub const KO: Tr = Tr {
         "Bus-off: 송신 오류가 많아 컨트롤러가 버스에서 빠졌다. 버스를 다시 열면 돌아온다.",
     ],
     last_error: "마지막 오류",
+    bus_state_row: "상태",
+    bus_detail: |last, off, n| format!("마지막 오류 {last}\nbus-off {off} · 오류 {n}"),
     pause: "일시정지",
     resume: "다시 시작",
     clear: "지우기",

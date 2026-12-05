@@ -405,8 +405,10 @@ impl App {
             bus_state: true,
             open_flags: true,
         };
-        let ports = ["/dev/cu.usbmodem1101", "/dev/cu.usbmodem1201"];
-        for (i, port) in ports.into_iter().enumerate() {
+        // _CHANNELS: 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때)
+        let n = self.shot.as_ref().and_then(|s| s.channels).unwrap_or(2).clamp(1, 32);
+        let ports: Vec<String> = (1..=n).map(|i| format!("/dev/cu.usbmodem1{i}01")).collect();
+        for (i, port) in ports.iter().map(String::as_str).enumerate() {
             let id = i as ChId + 1;
             let alias = format!("CAN{id}");
             let cfg = ChCfg {
@@ -1671,6 +1673,21 @@ impl App {
         if c.can_open {
             theme::inset(ui, |ui| ui.label(theme::text(ui, t.bus_locked, Tone::Dim)));
         }
+        // 버스 상태 (장치가 알려 줄 때, 열려 있는 동안): 상태 · TEC · REC, 다음 줄에 마지막 오류 · bus-off 횟수 · 오류 수
+        if let Some(b) = c.bus.filter(|_| c.can_open) {
+            theme::divider(ui);
+            let tone = bus_tone(b.state);
+            egui::Grid::new("bus_state").num_columns(2).show(ui, |ui| {
+                theme::field(ui, t.bus_state_row);
+                ui.vertical(|ui| {
+                    ui.label(theme::text(ui, format!("{}  TEC {}  REC {}", b.state.label(), b.tec, b.rec), tone))
+                        .on_hover_text(t.bus_states[b.state as usize]);
+                    let last = b.last.map_or("-", |k| k.label());
+                    ui.label(theme::text(ui, (t.bus_detail)(last, b.bus_off, b.errors), Tone::Dim));
+                });
+                ui.end_row();
+            });
+        }
 
         if caps.hw_filter || !online {
             ui.add_space(12.0);
@@ -2438,21 +2455,125 @@ impl App {
                 ui.label(theme::text(ui, t.no_channel, Tone::Dim));
                 theme::sep(ui);
             }
+            // 채널마다: ● 이름 상태 [TEC/REC] [부하 · 초당]. 채널이 많아 자리가 모자라면 부하를 빼고(짧게),
+            // 그래도 모자라면 들어가는 데까지만 보이고 나머지는 "+N" (가리키면 목록).
             let now = self.rec.now_us();
-            for c in &self.channels {
-                let (on, st, tone) = c.status();
-                theme::dot(ui, on, tone);
-                ui.label(&c.cfg.alias);
-                let r = ui.label(theme::text(ui, st, tone));
-                if let Some(tip) = c.bus_tip(t) {
+            struct Item {
+                on: bool,
+                st: &'static str,
+                tone: Tone,
+                alias: String,
+                tip: Option<String>,
+                counts: Option<(String, Tone)>,
+                load: Option<(String, Tone, f32)>,
+            }
+            let items: Vec<Item> = self
+                .channels
+                .iter()
+                .map(|c| {
+                    let (on, st, tone) = c.status();
+                    // 오류 카운터는 0 이 아닐 때만 (평소에는 조용히)
+                    let counts = c
+                        .bus
+                        .filter(|b| c.can_open && (b.tec > 0 || b.rec > 0))
+                        .map(|b| (format!("{}/{}", b.tec, b.rec), bus_tone(b.state)));
+                    // 열린 채널: 최근 1 초 버스 부하 · 초당 프레임 수. 70 % 를 넘으면 노랑 (흔히 쓰는 설계 상한).
+                    let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
+                    let load = load.map(|((pct, fps), peak)| {
+                        (format!("{pct:.1}%  {fps:.0}/s"), if pct > 70.0 { Tone::Warn } else { Tone::Normal }, peak)
+                    });
+                    Item { on, st, tone, alias: c.cfg.alias.clone(), tip: c.bus_tip(t), counts, load }
+                })
+                .collect();
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let painter = ui.painter().clone();
+            let tw = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE).size().x;
+            let gap = ui.spacing().item_spacing.x;
+            let short_w = |i: &Item| {
+                let n = if i.counts.is_some() { 5.0 } else { 4.0 };
+                tw("●") + tw(&i.alias) + tw(i.st) + i.counts.as_ref().map_or(0.0, |c| tw(&c.0)) + tw("│") + gap * n
+            };
+            let full_w = |i: &Item| short_w(i) + i.load.as_ref().map_or(0.0, |l| tw(&l.0) + gap);
+            // 오른쪽에 남길 자리: 실제로 뒤에 붙을 RX · TX 와 상태 글자들 (+ 여유)
+            let rest = {
+                let r = self.rec.lock();
+                let mut v = vec![format!("RX {}  TX {}", r.msgs.rx_count(), r.msgs.tx_count())];
+                if self.replay.is_some() {
+                    v.push("REPLAY".into());
+                } else if r.paused {
+                    v.push("PAUSED".into());
+                }
+                if let Some(l) = r.logger.as_ref() {
+                    v.push(format!("● REC {}", l.lines));
+                }
+                drop(r);
+                if self.ctl_active() {
+                    v.push("CTL".into());
+                }
+                let periodic = self.tx_rt.iter().filter(|r| r.on).count();
+                if periodic > 0 {
+                    v.push(format!("PERIODIC {periodic}"));
+                }
+                v.iter().map(|s| tw(s) + tw("│") + gap * 2.0).sum::<f32>() + gap * 4.0
+            };
+            let room = ui.available_width() - rest;
+            let full = items.iter().map(full_w).sum::<f32>() <= room;
+            let mut used = 0.0;
+            let mut hidden: Vec<&Item> = Vec::new();
+            for (k, i) in items.iter().enumerate() {
+                let w = if full { full_w(i) } else { short_w(i) };
+                // 마지막 하나가 아니면 "+N" 자리도 남긴다
+                let more = if k + 1 < items.len() { tw("+00") + gap } else { 0.0 };
+                if !full && (!hidden.is_empty() || used + w + more > room) && k > 0 {
+                    hidden.push(i);
+                    continue;
+                }
+                used += w;
+                theme::dot(ui, i.on, i.tone);
+                let name = ui.label(&i.alias);
+                let r = ui.label(theme::text(ui, i.st, i.tone));
+                if let Some(tip) = &i.tip {
                     r.on_hover_text(tip);
                 }
-                // 열린 채널: 최근 1 초 버스 부하 · 초당 프레임 수. 70 % 를 넘으면 노랑 (흔히 쓰는 설계 상한).
-                let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
-                if let Some(((pct, fps), peak)) = load {
-                    let tone = if pct > 70.0 { Tone::Warn } else { Tone::Normal };
-                    ui.label(theme::text(ui, format!("{pct:.1}%  {fps:.0}/s"), tone)).on_hover_text((t.load_tip)(peak));
+                if let Some((c, tone)) = &i.counts {
+                    let tip = i.tip.as_deref().unwrap_or("");
+                    ui.label(theme::text(ui, c, *tone)).on_hover_text(format!("TEC/REC\n{tip}"));
                 }
+                match &i.load {
+                    Some((l, tone, peak)) if full => {
+                        ui.label(theme::text(ui, l, *tone)).on_hover_text((t.load_tip)(*peak));
+                    }
+                    // 짧게 보일 때는 이름을 가리키면 부하
+                    Some((l, _, _)) => {
+                        name.on_hover_text(l);
+                    }
+                    None => {}
+                }
+                theme::sep(ui);
+            }
+            if !hidden.is_empty() {
+                let list: Vec<String> = hidden
+                    .iter()
+                    .map(|i| {
+                        let mut s = format!("{} {}", i.alias, i.st);
+                        if let Some((c, _)) = &i.counts {
+                            s += &format!(" {c}");
+                        }
+                        if let Some((l, _, _)) = &i.load {
+                            s += &format!("  {l}");
+                        }
+                        s
+                    })
+                    .collect();
+                // 숨은 채널 중 가장 나쁜 상태의 색으로
+                let tone = if hidden.iter().any(|i| i.tone == Tone::Err) {
+                    Tone::Err
+                } else if hidden.iter().any(|i| i.tone == Tone::Warn) {
+                    Tone::Warn
+                } else {
+                    Tone::Dim
+                };
+                ui.label(theme::text(ui, format!("+{}", hidden.len()), tone)).on_hover_text(list.join("\n"));
                 theme::sep(ui);
             }
             let (rx, tx, paused) = {
@@ -2542,6 +2663,15 @@ impl App {
             ui.add_space(12.0);
             ui.label(theme::text(ui, t.font_credit, Tone::Dim));
         });
+    }
+}
+
+/// 버스 상태 글자 색: 정상은 Ok, WARNING · PASSIVE 는 Warn, BUS-OFF 는 Err.
+fn bus_tone(s: BusState) -> Tone {
+    match s {
+        BusState::Active => Tone::Ok,
+        BusState::Warning | BusState::Passive => Tone::Warn,
+        BusState::BusOff => Tone::Err,
     }
 }
 
