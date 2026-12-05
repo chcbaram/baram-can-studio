@@ -365,7 +365,9 @@ impl App {
         // 신호 편집기와 같은 창: 옮기고 크기를 바꾼다 (모달 아님 — 업데이트 중에도 로그 · 트레이스를 본다).
         // 릴리스 노트는 남는 높이를 채운다.
         let size = [FW_WIN_W, FW_WIN_H];
-        theme::window_centered(ctx, &title, &mut w.open, size, |ui| {
+        // 릴리스 노트가 있으면 크기를 바꿀 수 있는 창(노트가 남는 높이를 채움), 아니면 내용에 맞는 창
+        let has_notes = !w.from_file && sel_rel.as_ref().is_some_and(|r| !r.notes.trim().is_empty());
+        theme::window_centered(ctx, &title, &mut w.open, size, has_notes, |ui| {
             // 너무 좁게는 못 줄인다 (안내 줄 · 파일 이름). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
@@ -573,8 +575,10 @@ impl App {
                     }
                 }
             }
-            // 남는 자리를 차지해 창이 내용 크기로 줄어들지 않게 (사용자가 정한 크기 그대로, 신호 편집기와 같이)
-            ui.allocate_space(ui.available_size());
+            // 노트가 있으면 남는 자리를 차지해 사용자가 정한 크기 그대로 (없으면 창이 내용에 맞는다)
+            if has_notes {
+                ui.allocate_space(ui.available_size());
+            }
         });
 
         let id = w.ch;

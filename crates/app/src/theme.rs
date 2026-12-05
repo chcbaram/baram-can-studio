@@ -647,18 +647,20 @@ fn close_tag_paint(painter: &egui::Painter, rect: egui::Rect, hovered: bool, sty
 /// 움직이고 크기를 바꿀 수 있는 창 (모달 아님). 모양은 대화상자와 같다. Esc 로 닫힌다.
 /// 처음에는 메뉴 막대 · 장치 줄 아래 왼쪽에 연다 (신호 편집기처럼 옆 화면과 같이 보는 창).
 pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
-    window_at(ctx, title, open, size, false, add);
+    window_at(ctx, title, open, size, false, true, add);
 }
 
 /// `window` 와 같고 처음에 화면 가운데 연다 (펌웨어 업데이트처럼 그 일만 하는 창).
+/// `resizable` 이 아니면 창이 내용 크기에 맞는다 (늘어날 내용이 없을 때).
 pub fn window_centered(
     ctx: &egui::Context,
     title: &str,
     open: &mut bool,
     size: [f32; 2],
+    resizable: bool,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    window_at(ctx, title, open, size, true, add);
+    window_at(ctx, title, open, size, true, resizable, add);
 }
 
 fn window_at(
@@ -667,6 +669,7 @@ fn window_at(
     open: &mut bool,
     size: [f32; 2],
     center: bool,
+    resizable: bool,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     if !*open {
@@ -682,7 +685,7 @@ fn window_at(
         .id(egui::Id::unique(("window", title)))
         .title_bar(false)
         .frame(frame)
-        .resizable(true)
+        .resizable(resizable)
         .default_size(size);
     let r = if center {
         r.pivot(egui::Align2::CENTER_CENTER).default_pos(screen.center())
