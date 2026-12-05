@@ -168,6 +168,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 펌웨어 CLI 크기 줄임 (RAM 약 850 B, 기능은 그대로) + cliPrintf 버퍼 넘침 고침. RAM 여유 약 1.1 KB
 - [x] (2026-12-06) 트레이스 표시 줄 B7 (규격 8.3): 오류 줄 `ERR` (Err 색, 데이터 칸에 종류 · nominal/data · TEC · REC) 과 놓침 줄 `LOST` (Warn 색, "장치에서 프레임 N 개 놓침"). core `Dir::Err` · `Dir::Lost` (내용은 프레임 칸에 담음, `ErrInfo`), 통계 · 그래프 · 신호는 프레임 줄만. 보기 메뉴 `표시 줄` 로 보기 · 숨기기 (설정 저장). 파일: CSV `ERR`/`LOST`, ASC `ErrorFrame` 쓰기 · 읽기, candump 는 뺌. ctl `read --dir err|lost`, JSON `err`/`lost`. 가상 장치도 오류 줄을 냄. FW V261206R1 (`studio-b7`, 푸시 · 릴리스 안 함): PEA/PED 인터럽트 → 오류 레코드(1000 개/s, 한꺼번에 16), `CAN_STAT` 32 B 에 err_dropped, HAL ErrorCode 지움. 캡처 `_MARKS=1`
 - [x] (2026-12-06) 실제 보드 V261205R2 로 B7 확인: NORMAL 혼자 FD BRS 주기 송신 → ack ERR 줄이 초당 1000 개(간격 0.99 ~ 1.05 ms)로 한도대로. BRS 프레임의 ack 오류는 FDCAN 이 PED(데이터 구간)로 알려 `data` 로 찍힌다. 0.5 % 가 `unknown` → 메인 루프의 버스 상태 읽기가 PSR 을 먼저 읽어 코드가 지워진 것, FW V261206R1 에서 남긴 마지막 코드로. ctl 글자 출력에 표시 줄, status `stat.err_dropped`
+- [x] (2026-12-06) 주기 송신을 꺼도 오류가 계속됨: 슬롯은 멈췄지만 하드웨어 송신 FIFO 에 남은 프레임을 자동 재전송이 ACK 없이 끝없이 다시 보냄(오류 초당 약 15,000). FW: STOP 뒤 켜진 슬롯이 없으면 `canTxAbort` (규격 8.2). 앱: 상태 줄 부하 · 초당 프레임 수가 표시 줄(ERR)까지 세던 것 고침, 값은 다 찬 100 ms 칸으로만 셈하고 0.5 초마다 바꿈(그릴 때마다 흔들리던 것), 단위 `fr/s` + 툴팁 설명
 - [ ] V261206R1 올려 `unknown` 없어졌는지 확인. 되면 `studio-b7` 병합 · 릴리스 V261206R1 (사용자 확인 뒤)
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 

@@ -519,7 +519,7 @@ pub const EN: Tr = Tr {
     no_channel: "no channel",
     load_tip: |peak| {
         format!(
-            "Bus load over the last 1 s · peak {peak:.1} %\nComputed from the frames this device saw: exact bit count incl. stuffing,\nat the channel bitrate. Frames dropped by the HW filter, error frames and lost frames are not counted."
+            "Bus load (%) · frames per second (fr/s) over the last 1 s, updated every 0.5 s\nPeak load {peak:.1} %\nComputed from the frames this device saw: exact bit count incl. stuffing,\nat the channel bitrate. Frames dropped by the HW filter, error frames and lost frames are not counted."
         )
     },
     key_hints: |p, s, c| format!("{p} pause · {s} send · {c} scan"),
@@ -768,7 +768,7 @@ pub const KO: Tr = Tr {
     no_channel: "채널 없음",
     load_tip: |peak| {
         format!(
-            "최근 1 초 버스 부하 · 최대 {peak:.1} %\n이 장치가 본 프레임으로 계산: 스터핑을 포함한 실제 비트 수 ÷ 채널 비트레이트.\n하드웨어 필터로 거른 것, 오류 프레임, 놓친 프레임은 빠진다."
+            "최근 1 초 버스 부하(%) · 초당 프레임 수(fr/s), 0.5 초마다 바뀜\n최대 부하 {peak:.1} %\n이 장치가 본 프레임으로 계산: 스터핑을 포함한 실제 비트 수 ÷ 채널 비트레이트.\n하드웨어 필터로 거른 것, 오류 프레임, 놓친 프레임은 빠진다."
         )
     },
     key_hints: |p, s, c| format!("{p} 일시정지 · {s} 보내기 · {c} 검색"),

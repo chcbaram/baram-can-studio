@@ -72,7 +72,8 @@ impl Recorder {
         let t_us = t_us.max(self.last_t);
         self.last_t = t_us;
         // 부하 · 디스크 기록은 일시정지와 상관없이 (버스에서는 계속 일어나고 있으므로).
-        if let Some(b) = self.bus.get_mut(&ch) {
+        // 표시 줄(오류 · 놓친 수)은 버스에 나간 프레임이 아니므로 부하 · 초당 프레임 수에 넣지 않는다
+        if let Some(b) = self.bus.get_mut(&ch).filter(|_| dir.is_frame()) {
             b.meter.add(t_us, frame_time_ns(&f, b.nominal_bps, b.data_bps));
         }
         if let Some(l) = &mut self.logger {
@@ -268,5 +269,19 @@ mod tests {
             }
             assert_eq!(rows[1].t_us - rows[0].t_us, 500, "{fmt:?}");
         }
+    }
+
+    /// 표시 줄(오류 · 놓친 수)은 버스 부하 · 초당 프레임 수에 들어가지 않는다.
+    #[test]
+    fn marker_rows_not_in_load() {
+        let sh = Shared::new(1000);
+        let mut r = sh.lock();
+        r.set_bus(1, Some((1_000_000, 0)));
+        let e = baram_can_core::log::ErrInfo { kind: 3, phase: 0, tec: 128, rec: 0 }.frame();
+        for i in 0..2000u64 {
+            r.record(i * 1000, 1, Dir::Err, e);
+        }
+        r.record(2_000_000, 1, Dir::Lost, baram_can_core::log::lost_frame(5));
+        assert_eq!(r.bus.get_mut(&1).unwrap().meter.now(2_500_000), (0.0, 0.0));
     }
 }

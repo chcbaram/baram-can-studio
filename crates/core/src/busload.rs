@@ -146,6 +146,7 @@ fn crc15(b: &Bits) -> u16 {
 }
 
 /// 최근 1 초 버스 부하 · 초당 프레임 수. 100 ms 칸 10 개를 돌려 쓴다.
+/// 보이는 값은 다 찬 칸만으로 셈하고(채우는 중인 칸이 섞이면 그릴 때마다 흔들린다) 0.5 초마다 바꾼다 (읽을 수 있게).
 #[derive(Debug, Clone, Default)]
 pub struct LoadMeter {
     /// 지금 칸이 시작한 시각 (µs).
@@ -156,10 +157,17 @@ pub struct LoadMeter {
     /// 지난 1 초 부하 중 가장 높았던 값 (%), 칸이 닫힐 때마다 본다.
     peak: f32,
     started: bool,
+    /// 다 찬 칸 수 (최대 BUCKETS, 처음 1 초 동안은 그보다 적다)
+    closed: usize,
+    /// 보이는 값 (부하 %, 초당 프레임 수) 과 그 값을 정한 뒤 닫힌 칸 수
+    shown: (f32, f32),
+    since_shown: usize,
 }
 
 const BUCKETS: usize = 10;
 const BUCKET_US: u64 = 100_000;
+/// 보이는 값을 바꾸는 간격 (칸 수, 5 = 0.5 초)
+const SHOW_EVERY: usize = 5;
 
 impl LoadMeter {
     pub fn new() -> Self {
@@ -173,18 +181,29 @@ impl LoadMeter {
         self.frames[self.idx] += 1;
     }
 
-    /// (부하 %, 초당 프레임 수) — 지금까지 닫힌 칸 9 개 + 지금 칸.
+    /// (부하 %, 초당 프레임 수) — 다 찬 칸들(최근 1 초)로, 0.5 초마다 바뀐다.
     pub fn now(&mut self, now_us: u64) -> (f32, f32) {
         self.roll(now_us);
         if !self.started {
             return (0.0, 0.0);
         }
-        // 다른 스레드가 방금 더 늦은 시각의 프레임을 넣어 칸이 앞서 있을 수 있다 → 0 으로 본다.
-        let window_us = (BUCKETS as u64 - 1) * BUCKET_US + now_us.saturating_sub(self.start_us).max(1);
-        let busy: u64 = self.busy_ns.iter().sum();
-        let n: u32 = self.frames.iter().sum();
-        let pct = busy as f32 / (window_us as f32 * 1000.0) * 100.0;
-        (pct, n as f32 * 1_000_000.0 / window_us as f32)
+        if self.since_shown >= SHOW_EVERY || (self.closed > 0 && self.shown == (0.0, 0.0) && self.since_shown > 0) {
+            self.since_shown = 0;
+            if self.closed == 0 {
+                self.shown = (0.0, 0.0);
+                return self.shown;
+            }
+            // 지금 칸(idx)을 뺀 다 찬 칸들
+            let (mut busy, mut n) = (0u64, 0u32);
+            for k in 1..=self.closed {
+                let i = (self.idx + BUCKETS - k) % BUCKETS;
+                busy += self.busy_ns[i];
+                n += self.frames[i];
+            }
+            let window_us = self.closed as f32 * BUCKET_US as f32;
+            self.shown = (busy as f32 / (window_us * 1000.0) * 100.0, n as f32 * 1_000_000.0 / window_us);
+        }
+        self.shown
     }
 
     pub fn peak(&self) -> f32 {
@@ -204,8 +223,10 @@ impl LoadMeter {
         }
         // 1 초 넘게 비었으면 한 번에 비운다
         if t_us >= self.start_us + BUCKETS as u64 * BUCKET_US {
+            // 보이는 값은 다음 칸이 닫힐 때 0 으로 바뀐다
             let peak = self.peak;
             *self = Self { started: true, start_us: t_us - t_us % BUCKET_US, peak, ..Self::default() };
+            self.since_shown = SHOW_EVERY;
             return;
         }
         while t_us >= self.start_us + BUCKET_US {
@@ -215,6 +236,9 @@ impl LoadMeter {
             self.busy_ns[self.idx] = 0;
             self.frames[self.idx] = 0;
             self.start_us += BUCKET_US;
+            // 지금 칸이 된 자리는 이제 다 찬 칸이 아니다 → 다 찬 칸은 많아야 BUCKETS - 1
+            self.closed = (self.closed + 1).min(BUCKETS - 1);
+            self.since_shown += 1;
         }
     }
 }
@@ -293,5 +317,33 @@ mod tests {
         m.add(5_000_000, 1000);
         let _ = m.now(4_999_000);
         m.add(4_000_000, 1000);
+    }
+
+    /// 10 ms 주기: 언제 보아도 정확히 100 fr/s, 보이는 값은 0.5 초 동안 그대로.
+    #[test]
+    fn meter_steady_and_held() {
+        let mut m = LoadMeter::new();
+        let mut seen = alloc::vec::Vec::new();
+        for i in 0..300u64 {
+            let t = i * 10_000 + 3_000;
+            m.add(t, 100_000);
+            if t > 1_100_000 {
+                seen.push(m.now(t + 4_000).1);
+            }
+        }
+        assert!(seen.iter().all(|&f| f == 100.0), "{seen:?}");
+        // 들쭉날쭉한 송신이어도 보이는 값은 0.5 초에 한 번만 바뀐다 (2 초 동안 많아야 4 번)
+        let mut m = LoadMeter::new();
+        let (mut t, mut last, mut changes) = (0u64, (0.0, 0.0), 0);
+        for i in 0..3000u64 {
+            t += (i % 7 + 1) * 1000;
+            m.add(t, 50_000);
+            let v = m.now(t);
+            if t > 1_000_000 && t <= 3_000_000 && v != last {
+                changes += 1;
+            }
+            last = v;
+        }
+        assert!(changes <= 4, "{changes}");
     }
 }

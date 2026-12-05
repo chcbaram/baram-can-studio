@@ -2593,7 +2593,11 @@ impl App {
                     // 폭을 고정해(고정폭 글꼴) 자릿수가 바뀌어도 뒤 글자가 좌우로 흔들리지 않게 한다.
                     let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
                     let load = load.map(|((pct, fps), peak)| {
-                        (format!("{pct:>5.1}%  {fps:>5.0}/s"), if pct > 70.0 { Tone::Warn } else { Tone::Normal }, peak)
+                        (
+                            format!("{pct:>5.1}%  {fps:>5.0} fr/s"),
+                            if pct > 70.0 { Tone::Warn } else { Tone::Normal },
+                            peak,
+                        )
                     });
                     let lost = c
                         .stat
