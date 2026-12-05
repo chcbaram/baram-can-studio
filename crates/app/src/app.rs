@@ -25,6 +25,7 @@ use baram_can_core::stats::{IdStat, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{dlc_to_len, Bitrate, Filter, FilterType, Frame, IdType};
+use baram_can_proto::dev::DevInfo;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
@@ -85,6 +86,8 @@ struct Channel {
     state: ChState,
     caps: Caps,
     version: Option<Box<VersionResp>>,
+    /// 판 2 장치 정보 (모델 · 고유 번호 · 프로토콜 판).
+    info: Option<Box<DevInfo>>,
     can_open: bool,
     /// 보드에 지금 걸려 있는 하드웨어 필터 (열 때 · 적용할 때 보드에서 다시 읽은 것). 화면의 칸과 다르면 "적용 안 됨".
     hw_filter: Option<Filter>,
@@ -374,7 +377,15 @@ impl App {
 
     /// 캡처용: 장치 두 대가 연결되어 열려 있는 모습 (작업 스레드 없이 겉모습만). 송신 목록 · 로그도 채운다.
     fn demo_channels(&mut self) {
-        let caps = Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true, bus_state: true };
+        let caps = Caps {
+            fd: true,
+            hw_filter: true,
+            modes: true,
+            firmware_update: true,
+            led: true,
+            bus_state: true,
+            open_flags: true,
+        };
         let ports = ["/dev/cu.usbmodem1101", "/dev/cu.usbmodem1201"];
         for (i, port) in ports.into_iter().enumerate() {
             let id = i as ChId + 1;
@@ -393,15 +404,28 @@ impl App {
             self.rec.lock().set_bus(id, Some(cfg.rates_bps()));
             // _BUS: CAN2 의 버스 상태
             let bus = Some(match self.shot.as_ref().and_then(|s| s.bus.as_deref()).filter(|_| id == 2) {
-                Some("warning") => {
-                    BusStatus { state: BusState::Warning, tec: 104, rec: 0, last: Some(backend::ErrKind::Ack) }
-                }
-                Some("passive") => {
-                    BusStatus { state: BusState::Passive, tec: 128, rec: 0, last: Some(backend::ErrKind::Ack) }
-                }
-                Some("busoff") => {
-                    BusStatus { state: BusState::BusOff, tec: 256, rec: 3, last: Some(backend::ErrKind::Bit0) }
-                }
+                Some("warning") => BusStatus {
+                    state: BusState::Warning,
+                    tec: 104,
+                    rec: 0,
+                    last: Some(backend::ErrKind::Ack),
+                    ..Default::default()
+                },
+                Some("passive") => BusStatus {
+                    state: BusState::Passive,
+                    tec: 128,
+                    rec: 0,
+                    last: Some(backend::ErrKind::Ack),
+                    ..Default::default()
+                },
+                Some("busoff") => BusStatus {
+                    state: BusState::BusOff,
+                    tec: 256,
+                    rec: 3,
+                    last: Some(backend::ErrKind::Bit0),
+                    bus_off: 1,
+                    errors: 41,
+                },
                 _ => BusStatus::default(),
             });
             self.channels.push(Channel {
@@ -412,6 +436,7 @@ impl App {
                 state: ChState::Online,
                 caps,
                 version: dev::demo_version().map(Box::new),
+                info: None,
                 can_open: true,
                 hw_filter: None,
                 auto: false,
@@ -773,6 +798,7 @@ impl App {
             state: ChState::Connecting,
             caps: Caps::default(),
             version: None,
+            info: None,
             can_open: false,
             hw_filter: None,
             auto: false,
@@ -849,7 +875,7 @@ impl App {
             match ev {
                 Event::Log(lvl, s) => self.logln(lvl, format!("{name}: {s}")),
                 Event::DeviceLog(s) => self.logln(Lvl::Info, format!("{name}: dev: {}", s.trim_end())),
-                Event::Connected { target, caps, version } => {
+                Event::Connected { target, caps, version, info } => {
                     let again = self.ch(id).is_some_and(|c| c.auto);
                     let what = if again { "reconnected" } else { "connected" };
                     self.logln(Lvl::Ok, format!("{name}: {what} {} ({})", target.name, target.kind.label()));
@@ -857,6 +883,7 @@ impl App {
                         c.state = ChState::Online;
                         c.caps = caps;
                         c.version = version;
+                        c.info = info;
                         c.target = target;
                         c.auto = false;
                         c.manual_off = false;
@@ -890,6 +917,7 @@ impl App {
                         c.state = ChState::Offline;
                         c.can_open = false;
                         c.version = None;
+                        c.info = None;
                         c.hw_filter = None;
                         c.bus = None;
                     }
@@ -1532,6 +1560,12 @@ impl App {
             theme::field(ui, t.port);
             ui.label(&c.cfg.port).on_hover_text(&c.target.desc);
             ui.end_row();
+            if let Some(i) = &c.info {
+                theme::field(ui, t.model);
+                let uid: String = i.uid.iter().rev().map(|b| format!("{b:02X}")).collect();
+                ui.label(i.model_str()).on_hover_text((t.model_tip)(i.proto, &uid));
+                ui.end_row();
+            }
             if let Some(v) = &c.version {
                 theme::field(ui, t.boot);
                 ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
@@ -1578,6 +1612,15 @@ impl App {
                 theme::field(ui, t.data_rate);
                 ui.add_enabled_ui(c.cfg.fd && c.cfg.brs, |ui| rate_combo(ui, "data", &mut c.cfg.data, false));
                 ui.end_row();
+                // 자동 재전송 · bus-off 복구 (장치가 고를 수 있을 때만)
+                if caps.open_flags {
+                    theme::field(ui, t.send_opts);
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut c.cfg.retransmit, t.retransmit).on_hover_text(t.retransmit_tip);
+                        ui.checkbox(&mut c.cfg.bus_off_auto, t.bus_off_auto).on_hover_text(t.bus_off_auto_tip);
+                    });
+                    ui.end_row();
+                }
             });
         });
         // 열고 닫기는 채널 줄의 Open/Close 버튼으로 (상태도 거기에). 열려 있으면 설정을 못 바꾼다는 것만 알린다.

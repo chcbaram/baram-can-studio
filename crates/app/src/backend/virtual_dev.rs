@@ -14,7 +14,7 @@
 //! - 비트레이트는 보지 않는다 (서로 달라도 받는다).
 //! - 버스 상태: 오류 카운터(TEC · REC)를 ISO 규칙대로 세고, 상태가 바뀌면 `Event::BusStatus` 를 보낸다.
 //!   오류는 `ctl fault CH noack|noise|off` 로 건 고장에서만 난다 (가짜 ECU 가 늘 ACK 하므로).
-//!   bus-off 는 다시 열 때까지 그대로 (열면 카운터가 0 으로).
+//!   bus-off 는 자동 복구면 바로 돌아오고(카운터 0, bus-off 횟수 +1), 수동이면 다시 열 때까지 그대로.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -66,6 +66,10 @@ struct ErrCount {
     bus_off: bool,
     last: Option<ErrKind>,
     sent: Option<(BusStatus, Instant)>,
+    /// bus-off 를 알아서 복구한다 (`OpenOpt::manual_recovery` 가 아니면).
+    auto: bool,
+    bus_off_count: u32,
+    errors: u32,
 }
 
 /// 카운터만 바뀌었을 때 알리는 간격 (받을 때마다 보내면 이벤트가 너무 많다). 상태가 바뀌면 바로.
@@ -74,13 +78,21 @@ const STATUS_EVERY: Duration = Duration::from_millis(200);
 impl ErrCount {
     fn status(&self) -> BusStatus {
         let state = if self.bus_off { BusState::BusOff } else { BusState::from_counters(self.tec, self.rec) };
-        BusStatus { state, tec: self.tec, rec: self.rec, last: self.last }
+        BusStatus {
+            state,
+            tec: self.tec,
+            rec: self.rec,
+            last: self.last,
+            bus_off: self.bus_off_count,
+            errors: self.errors,
+        }
     }
 
     /// 보내기 오류: TEC +8. passive 에서 ACK 오류는 늘리지 않는다 (ISO 11898-1 의 예외 — 혼자 있는 노드가
     /// bus-off 로 빠지지 않게). 255 를 넘으면 bus-off.
     fn tx_error(&mut self, kind: ErrKind) {
         self.last = Some(kind);
+        self.errors += 1;
         let passive = self.tec >= 128 || self.rec >= 128;
         if kind == ErrKind::Ack && passive {
             return;
@@ -88,11 +100,23 @@ impl ErrCount {
         self.tec += 8;
         if self.tec > 255 {
             self.bus_off = true;
+            self.bus_off_count += 1;
+        }
+    }
+
+    /// 자동 복구: BUS-OFF 를 알린 뒤 바로 돌아온다 (실제는 128 × 11 비트 뒤).
+    fn auto_recover(&mut self, em: &Emitter) {
+        if self.bus_off && self.auto {
+            self.bus_off = false;
+            self.tec = 0;
+            self.rec = 0;
+            self.report(em);
         }
     }
 
     fn rx_error(&mut self, kind: ErrKind) {
         self.last = Some(kind);
+        self.errors += 1;
         self.rec = (self.rec + 1).min(128);
     }
 
@@ -359,7 +383,15 @@ fn rx_loop(rx: Receiver<Frame>, em: Emitter, stop: Arc<AtomicBool>) {
 
 impl Device for VirtualDev {
     fn caps(&self) -> Caps {
-        Caps { fd: true, hw_filter: true, modes: true, firmware_update: false, led: true, bus_state: true }
+        Caps {
+            fd: true,
+            hw_filter: true,
+            modes: true,
+            firmware_update: false,
+            led: true,
+            bus_state: true,
+            open_flags: true,
+        }
     }
 
     fn version(&self) -> Option<VersionResp> {
@@ -370,7 +402,7 @@ impl Device for VirtualDev {
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
         self.with_node(|n| {
             n.mode = Some(opt.mode);
-            n.err = ErrCount::default();
+            n.err = ErrCount { auto: !opt.manual_recovery, ..Default::default() };
             n.err.report(&n.em);
         })
         .ok_or("virtual device is gone".into())
@@ -409,6 +441,7 @@ impl Device for VirtualDev {
                     Fault::NoAck | Fault::Noise => {
                         me.err.tx_error(if me.fault == Fault::NoAck { ErrKind::Ack } else { ErrKind::Bit0 });
                         me.err.report(&me.em);
+                        me.err.auto_recover(&me.em);
                         return Ok(());
                     }
                 }
@@ -612,13 +645,23 @@ mod tests {
         assert_eq!((b.tec, b.last), (128, Some(ErrKind::Ack)));
         thread::sleep(Duration::from_millis(100));
         assert!(!rx_ids(&rec, 2).contains(&0x300), "no ACK: the frame never made it");
-        // 선 문제: TEC 가 계속 올라 bus-off. 그 뒤 보내기는 실패
+        // 선 문제: TEC 가 계속 올라 bus-off. 자동 복구(기본)면 바로 Active 로 돌아오고 bus-off 횟수가 1
         j1.send(Job::Fault(Fault::Noise)).unwrap();
         for i in 0..20 {
             j1.send(Job::CanSend(std(0x301, &[i]), None)).unwrap();
         }
         assert_eq!(until(1, BusState::BusOff).last, Some(ErrKind::Bit0));
-        // 고장을 풀고 다시 열면 Active
+        let back = until(1, BusState::Active);
+        assert_eq!((back.bus_off, back.tec), (1, 0));
+        // 수동 복구로 열면 bus-off 에 머문다 (다시 열어야)
+        let manual = crate::settings::ChCfg { bus_off_auto: false, ..Default::default() }.open_opt();
+        j1.send(Job::CanClose).unwrap();
+        j1.send(Job::CanOpen(manual, None)).unwrap();
+        for i in 0..40 {
+            j1.send(Job::CanSend(std(0x302, &[i]), None)).unwrap();
+        }
+        until(1, BusState::BusOff);
+        // 고장을 풀고 다시 열면 Active, 카운터 0
         j1.send(Job::Fault(Fault::None)).unwrap();
         j1.send(Job::CanClose).unwrap();
         j1.send(Job::CanOpen(normal, None)).unwrap();

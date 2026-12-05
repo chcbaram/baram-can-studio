@@ -58,6 +58,13 @@ pub struct Tr {
     pub remove: &'static str,
     pub blink_led: &'static str,
     pub reopen_bus: &'static str,
+    pub send_opts: &'static str,
+    pub retransmit: &'static str,
+    pub retransmit_tip: &'static str,
+    pub bus_off_auto: &'static str,
+    pub bus_off_auto_tip: &'static str,
+    pub model: &'static str,
+    pub model_tip: fn(u16, &str) -> String,
     pub reopen_bus_tip: &'static str,
     /// 버스 상태별 뜻 (Active · Warning · Passive · Bus-off).
     pub bus_states: [&'static str; 4],
@@ -257,6 +264,15 @@ pub const EN: Tr = Tr {
     remove: "Remove",
     blink_led: "Blink LED",
     reopen_bus: "Reopen bus",
+    send_opts: "Options",
+    retransmit: "Auto retransmit",
+    retransmit_tip: "Send again when no node ACKs or arbitration is lost (CAN default). Off = one-shot: each frame is \
+                     tried once, e.g. for J1939 address claim or to see failures as they happen",
+    bus_off_auto: "Bus-off auto recovery",
+    bus_off_auto_tip: "After bus-off, rejoin the bus by itself (after 128 × 11 recessive bits). Off = stay off until \
+                       you reopen the bus, so a faulty node does not keep disturbing the bus",
+    model: "Model",
+    model_tip: |p, uid| format!("protocol v{p} · UID {uid}"),
     reopen_bus_tip: "Bus-off: close and open again to rejoin the bus (error counters start from 0)",
     bus_states: [
         "Error active: normal.",
@@ -455,6 +471,15 @@ pub const KO: Tr = Tr {
     remove: "제거",
     blink_led: "LED 깜박이기",
     reopen_bus: "버스 다시 열기",
+    send_opts: "옵션",
+    retransmit: "자동 재전송",
+    retransmit_tip: "ACK 를 못 받거나 중재에 지면 다시 보낸다 (CAN 기본). 끄면 one-shot: 프레임마다 한 번만 \
+                     (J1939 주소 요청처럼 한 번만 보내야 할 때, 실패를 바로 보고 싶을 때)",
+    bus_off_auto: "Bus-off 자동 복구",
+    bus_off_auto_tip: "Bus-off 가 되면 알아서 버스로 돌아온다 (128 × 11 비트 쉰 뒤). 끄면 버스를 다시 열 때까지 \
+                       빠져 있다 (고장 난 노드가 버스를 계속 흔들지 않게)",
+    model: "모델",
+    model_tip: |p, uid| format!("프로토콜 판 {p} · UID {uid}"),
     reopen_bus_tip: "Bus-off: 닫았다 다시 열어 버스로 돌아간다 (오류 카운터는 0 부터)",
     bus_states: [
         "Error active: 정상.",

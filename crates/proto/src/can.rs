@@ -116,17 +116,28 @@ pub fn len_to_dlc(len: usize) -> Option<u8> {
     DLC_TO_LEN.iter().position(|&l| l as usize >= len).map(|i| i as u8)
 }
 
-/// CMD_CAN_OPEN payload: `BBBB` (mode, frame, baud, baud_data).
+/// CMD_CAN_OPEN payload: `BBBB` (mode, frame, baud, baud_data), 판 2 는 다섯째 바이트 옵션.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OpenOpt {
     pub mode: Mode,
     pub frame: FrameFormat,
     pub baud: Bitrate,
     pub baud_data: Bitrate,
+    /// 자동 재전송 (ACK 를 못 받거나 중재에 지면 다시 보낸다). 판 2 `OPEN_FLAGS` 보드만.
+    pub retransmit: bool,
+    /// bus-off 를 자동으로 복구하지 않는다 (버스를 다시 열어야). 판 2 `OPEN_FLAGS` 보드만.
+    pub manual_recovery: bool,
 }
 
 impl OpenOpt {
+    /// 판 1 (옵션 없음).
     pub const LEN: usize = 4;
+    /// 판 2 (`OPEN_FLAGS`).
+    pub const LEN_FLAGS: usize = 5;
+    pub const FLAG_RETRANSMIT: u8 = 0x01;
+    pub const FLAG_MANUAL_RECOVERY: u8 = 0x02;
+
+    /// 판 1 형식 4 B. 옵션은 보드 기본값 (stm32g4-fdcan: 재전송 끔, bus-off 자동 복구).
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, CodecError> {
         room(out, Self::LEN)?;
         out[0] = self.mode as u8;
@@ -134,6 +145,15 @@ impl OpenOpt {
         out[2] = self.baud as u8;
         out[3] = self.baud_data as u8;
         Ok(Self::LEN)
+    }
+
+    /// 판 2 형식 5 B (옵션 바이트 포함).
+    pub fn encode_flags(&self, out: &mut [u8]) -> Result<usize, CodecError> {
+        room(out, Self::LEN_FLAGS)?;
+        self.encode(out)?;
+        out[4] = (if self.retransmit { Self::FLAG_RETRANSMIT } else { 0 })
+            | (if self.manual_recovery { Self::FLAG_MANUAL_RECOVERY } else { 0 });
+        Ok(Self::LEN_FLAGS)
     }
 }
 

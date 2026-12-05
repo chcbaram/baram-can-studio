@@ -20,6 +20,10 @@ pub const CMD_CHECKSUM: u16 = 0x0021;
 /// PC 쪽에서만 쓰는 값: 응답이 시간 안에 오지 않았다.
 pub const CMD_RX_TIMEOUT: u16 = 0x0022;
 pub const CMD_NO_CMD: u16 = 0x0023;
+/// 버스가 닫혀 있어 할 수 없다 (판 2).
+pub const CAN_NOT_OPEN: u16 = 0x0040;
+/// 값이 범위 밖 (판 2).
+pub const CAN_BAD_PARAM: u16 = 0x0041;
 
 /// 로그에 찍을 이름.
 pub const fn name(code: u16) -> &'static str {
@@ -43,6 +47,8 @@ pub const fn name(code: u16) -> &'static str {
         CMD_CHECKSUM => "ERR_CMD_CHECKSUM",
         CMD_RX_TIMEOUT => "ERR_CMD_RX_TIMEOUT",
         CMD_NO_CMD => "ERR_CMD_NO_CMD",
+        CAN_NOT_OPEN => "ERR_CAN_NOT_OPEN",
+        CAN_BAD_PARAM => "ERR_CAN_BAD_PARAM",
         _ => "ERR_UNKNOWN",
     }
 }

@@ -32,3 +32,6 @@ pub const CAN_DATA: u16 = 0x0112;
 pub const CAN_ERR_INFO: u16 = 0x0113;
 pub const CAN_SET_FILTER: u16 = 0x0114;
 pub const CAN_GET_FILTER: u16 = 0x0115;
+
+/// 장치 정보 (판 2). 판 1 보드는 `ERR_CMD_NO_CMD` 로 답한다.
+pub const DEV_INFO: u16 = 0x0120;

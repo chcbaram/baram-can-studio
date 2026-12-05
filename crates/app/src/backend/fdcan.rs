@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
+use baram_can_proto::dev::{self, feature, DevInfo};
 use baram_can_proto::{cmd, err, packet, PacketType, Parser};
 
-use super::{Caps, Device, Emitter, Event, Kind, Lvl, Target};
+use super::{BusState, BusStatus, Caps, Device, Emitter, ErrKind, Event, Kind, Lvl, Target};
 
 /// stm32g4-fdcan USB CDC 의 VID/PID (원본 btnScan 과 같음).
 pub const VID: u16 = 0x0483;
@@ -64,6 +65,9 @@ pub struct Fdcan {
     stop: Arc<AtomicBool>,
     rx_thread: Option<JoinHandle<()>>,
     version: Option<VersionResp>,
+    /// 판 2 장치 정보. 판 1 보드(DEV_INFO 를 모름)는 None.
+    info: Option<DevInfo>,
+    caps: Caps,
 }
 
 impl Fdcan {
@@ -88,7 +92,7 @@ impl Fdcan {
             .name("fdcan-rx".into())
             .spawn(move || rx_loop(reader, resp_tx, em, stop2))
             .map_err(|e| e.to_string())?;
-        let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None };
+        let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None, info: None, caps: V1_CAPS };
         // 원본: 열고 0.1 초 기다린 뒤 묻는다 (펌웨어가 baud 를 보고 USB 쓰임새를 바꾸는 시간)
         thread::sleep(Duration::from_millis(100));
 
@@ -103,6 +107,13 @@ impl Fdcan {
         if d.version.is_none() {
             Box::new(d).close();
             return Err("no version response (not an stm32g4-fdcan?)".into());
+        }
+        // 판 2 인지 묻는다. 판 1 은 ERR_CMD_NO_CMD 로 답한다 (또는 답이 없다) → 예전 기능 그대로.
+        if let Ok(p) = d.request(cmd::DEV_INFO, &[], Duration::from_millis(200)) {
+            if let Some(info) = DevInfo::decode(&p.data).ok().filter(|i| i.proto >= dev::PROTO_VERSION) {
+                d.caps = caps_of(&info);
+                d.info = Some(info);
+            }
         }
         Ok(d)
     }
@@ -133,17 +144,23 @@ impl Fdcan {
 
 impl Device for Fdcan {
     fn caps(&self) -> Caps {
-        Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true, bus_state: false }
+        self.caps
     }
 
     fn version(&self) -> Option<VersionResp> {
         self.version
     }
 
+    fn dev_info(&self) -> Option<DevInfo> {
+        self.info
+    }
+
+    /// 판 2 보드면 옵션 바이트(자동 재전송 · bus-off 복구)를 붙인다.
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
-        let mut b = [0u8; OpenOpt::LEN];
-        opt.encode(&mut b).map_err(|e| format!("{e:?}"))?;
-        self.request(cmd::CAN_OPEN, &b, TIMEOUT).map(|_| ())
+        let mut b = [0u8; OpenOpt::LEN_FLAGS];
+        let n = if self.caps.open_flags { opt.encode_flags(&mut b) } else { opt.encode(&mut b) }
+            .map_err(|e| format!("{e:?}"))?;
+        self.request(cmd::CAN_OPEN, &b[..n], TIMEOUT).map(|_| ())
     }
 
     fn can_close(&mut self) -> Result<(), String> {
@@ -176,6 +193,45 @@ impl Device for Fdcan {
         if let Some(h) = self.rx_thread.take() {
             let _ = h.join();
         }
+    }
+}
+
+/// 판 1 보드 (원본 stm32g4-fdcan 펌웨어): 규격 4 절의 기본값.
+const V1_CAPS: Caps = Caps {
+    fd: true,
+    hw_filter: true,
+    modes: true,
+    firmware_update: true,
+    led: true,
+    bus_state: false,
+    open_flags: false,
+};
+
+fn caps_of(i: &DevInfo) -> Caps {
+    Caps {
+        fd: i.has(feature::FD),
+        hw_filter: i.has(feature::HW_FILTER),
+        modes: i.has(feature::MODES),
+        firmware_update: i.has(feature::FW_UPDATE),
+        led: i.has(feature::LED),
+        bus_state: i.has(feature::BUS_STATUS),
+        open_flags: i.has(feature::OPEN_FLAGS),
+    }
+}
+
+fn bus_status(b: &dev::BusStatus) -> BusStatus {
+    BusStatus {
+        state: match b.state {
+            0 => BusState::Active,
+            1 => BusState::Warning,
+            2 => BusState::Passive,
+            _ => BusState::BusOff,
+        },
+        tec: b.tec,
+        rec: b.rec,
+        last: ErrKind::from_lec(b.lec).or(ErrKind::from_lec(b.dlec)),
+        bus_off: b.bus_off,
+        errors: b.errors,
     }
 }
 
@@ -213,6 +269,13 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                 PacketType::Can if p.cmd == cmd::CAN_DATA => {
                     if let Ok(f) = Frame::decode(p.data) {
                         frames.push(f);
+                    }
+                }
+                // 버스 상태 알림 (판 2)
+                PacketType::Event if p.cmd == cmd::CAN_ERR_INFO => {
+                    if let Ok(b) = dev::BusStatus::decode(p.data) {
+                        em.send_quiet(Event::BusStatus(bus_status(&b)));
+                        woke = true;
                     }
                 }
                 PacketType::Log => {

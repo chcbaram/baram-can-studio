@@ -10,6 +10,7 @@ pub mod boot;
 pub mod can;
 pub mod cmd;
 pub mod crc;
+pub mod dev;
 pub mod err;
 pub mod packet;
 

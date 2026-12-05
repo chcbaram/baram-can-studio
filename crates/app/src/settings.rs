@@ -108,6 +108,11 @@ pub struct ChCfg {
     pub filter_ext: bool,
     pub filter_id1: String,
     pub filter_id2: String,
+    /// 자동 재전송 (ACK 를 못 받거나 중재에 지면 다시 보낸다). 끄면 한 번만 (one-shot).
+    /// CAN 규격 · 다른 도구의 기본은 켜짐. 장치가 고를 수 있을 때만 쓴다 (`Caps::open_flags`).
+    pub retransmit: bool,
+    /// bus-off 가 되면 알아서 다시 버스로 돌아온다. 끄면 버스를 다시 열 때까지 빠져 있다.
+    pub bus_off_auto: bool,
 }
 
 impl Default for ChCfg {
@@ -124,6 +129,8 @@ impl Default for ChCfg {
             filter_ext: false,
             filter_id1: "0".into(),
             filter_id2: "0".into(),
+            retransmit: true,
+            bus_off_auto: true,
         }
     }
 }
@@ -143,6 +150,8 @@ impl ChCfg {
             },
             baud: Bitrate::ALL[(self.nominal as usize).min(Bitrate::M1 as usize)],
             baud_data: Bitrate::ALL[(self.data as usize).min(7)],
+            retransmit: self.retransmit,
+            manual_recovery: !self.bus_off_auto,
         }
     }
 

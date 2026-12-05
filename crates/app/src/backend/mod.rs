@@ -30,6 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use baram_can_proto::boot::VersionResp;
+use baram_can_proto::dev::DevInfo;
 
 use crate::recorder::Shared;
 use baram_can_proto::can::{Filter, FilterType, Frame, IdType, OpenOpt};
@@ -66,6 +67,8 @@ pub struct Caps {
     pub led: bool,
     /// 버스 상태(active · warning · passive · bus-off)와 오류 카운터를 알려 준다 (`Event::BusStatus`).
     pub bus_state: bool,
+    /// 열 때 자동 재전송 · bus-off 복구를 고를 수 있다 (`OpenOpt::retransmit` · `manual_recovery`).
+    pub open_flags: bool,
 }
 
 /// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
@@ -114,6 +117,19 @@ pub enum ErrKind {
 }
 
 impl ErrKind {
+    /// FDCAN LEC 값 (1 stuff … 6 CRC). 0 · 7 은 없음.
+    pub const fn from_lec(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(ErrKind::Stuff),
+            2 => Some(ErrKind::Form),
+            3 => Some(ErrKind::Ack),
+            4 => Some(ErrKind::Bit1),
+            5 => Some(ErrKind::Bit0),
+            6 => Some(ErrKind::Crc),
+            _ => None,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             ErrKind::Stuff => "stuff",
@@ -135,6 +151,10 @@ pub struct BusStatus {
     /// 수신 오류 카운터 (0 ~ 127, passive 면 128).
     pub rec: u16,
     pub last: Option<ErrKind>,
+    /// 버스를 연 뒤 bus-off 가 된 횟수.
+    pub bus_off: u32,
+    /// 버스를 연 뒤 프로토콜 오류 수.
+    pub errors: u32,
 }
 
 /// 가상 장치에 거는 고장 (버스 상태 화면 시험용, `ctl fault`). 실제 장치는 받지 않는다.
@@ -242,6 +262,8 @@ pub enum Event {
         target: Target,
         caps: Caps,
         version: Option<Box<VersionResp>>,
+        /// 판 2 장치 정보 (판 1 보드 · 다른 백엔드는 None).
+        info: Option<Box<DevInfo>>,
     },
     Disconnected,
     CanOpened(bool),
@@ -315,6 +337,10 @@ pub trait Device: Send {
     fn caps(&self) -> Caps;
     /// 연결 직후 장치 정보 (fdcan 만 있음).
     fn version(&self) -> Option<VersionResp> {
+        None
+    }
+    /// 판 2 장치 정보.
+    fn dev_info(&self) -> Option<DevInfo> {
         None
     }
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String>;
@@ -425,9 +451,9 @@ fn connect_job(t: Target, quiet: bool, dev: &mut Option<Box<dyn Device>>, em: &E
     }
     match connect(&t, em.clone()) {
         Ok(d) => {
-            let (caps, version) = (d.caps(), d.version().map(Box::new));
+            let (caps, version, info) = (d.caps(), d.version().map(Box::new), d.dev_info().map(Box::new));
             *dev = Some(d);
-            em.send(Event::Connected { target: t, caps, version });
+            em.send(Event::Connected { target: t, caps, version, info });
         }
         Err(e) => {
             if !quiet {
