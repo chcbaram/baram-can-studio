@@ -20,8 +20,11 @@ use crate::theme::{self, Tone};
 
 /// 보드가 다시 시작해 다시 붙을 때까지 기다리는 시간 (내부 플래시에 바꿔 끼우는 데 1 ~ 2 s).
 const INSTALL_WAIT: Duration = Duration::from_secs(30);
-/// 창 안쪽 폭 (글자 칸). 한국어 안내 줄 · 파일 이름이 한 줄에 들어가고 노트를 읽기 편한 폭.
-const FW_WIN_CHARS: f32 = 64.0;
+/// 창 처음 크기 (점). 크기는 사용자가 바꾸고 egui 가 기억한다.
+const FW_WIN_W: f32 = 680.0;
+const FW_WIN_H: f32 = 520.0;
+/// 이보다 좁게는 못 줄인다 (글자 칸): 한국어 안내 줄 · 파일 이름.
+const FW_MIN_CHARS: f32 = 50.0;
 
 /// 올릴 이미지: 고른 파일이나 받은 릴리스.
 #[derive(Clone)]
@@ -312,6 +315,11 @@ impl App {
         }
         // 캡처 `_FW=releases[:get|:offline]`: `:get` 이면 맨 위 릴리스로 업데이트를 누른 것처럼, `:offline` 이면 인터넷 없음
         if let Some(auto) = self.shot.as_ref().and_then(|s| s.fw.as_deref()).filter(|v| v.starts_with("releases")) {
+            // 저장된 설정의 가져오기와 상관없이 릴리스로
+            if w.from_file && matches!(*lock(&w.releases), Fetch::Idle) {
+                w.from_file = false;
+                check_rel = true;
+            }
             if auto.ends_with(":offline") {
                 check_rel = false;
                 *lock(&w.releases) = Fetch::Failed(release::OFFLINE.into());
@@ -354,12 +362,17 @@ impl App {
             _ => false,
         });
 
-        theme::dialog_x(ctx, &title, &mut w.open, t.close_btn, |ui| {
-            // 폭은 고정 (단계 · 결과 글자에 따라 창이 늘었다 줄었다 하지 않게). 긴 글은 줄을 바꾼다
+        // 신호 편집기와 같은 창: 옮기고 크기를 바꾼다 (모달 아님 — 업데이트 중에도 로그 · 트레이스를 본다).
+        // 릴리스 노트는 남는 높이를 채운다.
+        let size = [FW_WIN_W, FW_WIN_H];
+        theme::window_centered(ctx, &title, &mut w.open, size, |ui| {
+            // 너무 좁게는 못 줄인다 (안내 줄 · 파일 이름). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
-            ui.set_width(cw * FW_WIN_CHARS);
+            ui.set_min_width(cw * FW_MIN_CHARS);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let line = ui.text_style_height(&egui::TextStyle::Body);
+            let mut notes: Option<(String, String)> = None;
             egui::Grid::new("fw_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 theme::field(ui, t.fw_board);
                 match &board {
@@ -428,38 +441,8 @@ impl App {
                                 if r.asset.is_none() {
                                     ui.label(theme::text(ui, t.fw_no_asset, Tone::Dim));
                                 }
-                                // 릴리스 노트: 칸 안에서 스크롤. 아래 가장자리를 끌어 높이를 바꾼다 (egui 가 기억한다).
-                                // 아주 길면 GitHub 페이지로
-                                if !r.notes.trim().is_empty() {
-                                    let line = ui.text_style_height(&egui::TextStyle::Body);
-                                    // 가장 높이 끌어도 화면 절반까지 (작은 창에서 창이 화면을 넘지 않게)
-                                    let max_h = (ui.ctx().content_rect().height() * 0.5).max(line * 4.0);
-                                    theme::well(ui, |ui| {
-                                        let w = ui.available_width();
-                                        egui::Resize::default()
-                                            .id_salt("fw_notes_size")
-                                            .resizable([false, true])
-                                            .default_size([w, line * 7.0])
-                                            .min_width(w)
-                                            .max_width(w)
-                                            .min_height(line * 3.0)
-                                            .max_height(max_h)
-                                            .with_stroke(false)
-                                            .show(ui, |ui| {
-                                                egui::ScrollArea::vertical()
-                                                    .id_salt("fw_notes")
-                                                    .auto_shrink(false)
-                                                    .show(ui, |ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        ui.label(theme::text(ui, r.notes.trim(), Tone::Dim));
-                                                    });
-                                            });
-                                    });
-                                }
-                                if !r.page.is_empty() {
-                                    ui.hyperlink_to(theme::text(ui, t.fw_open_page, Tone::Info), &r.page)
-                                        .on_hover_text(&r.page);
-                                }
+                                // 노트는 표 아래에 창 폭 · 남는 높이로 (아래)
+                                notes = Some((r.notes.trim().to_string(), r.page.clone()));
                             }
                         }
                     });
@@ -501,6 +484,28 @@ impl App {
                     ui.end_row();
                 }
             });
+
+            // 릴리스 노트: 창 폭, 남는 높이를 채운다 (아래 업데이트 줄 · 진행 줄 자리는 남기고). 길면 칸 안에서 스크롤,
+            // 아주 길면 GitHub 페이지로
+            if let Some((text, page)) = notes.filter(|_| !w.from_file) {
+                if !text.is_empty() {
+                    let below = line * if run.is_some() { 8.0 } else { 4.0 };
+                    let h = (ui.available_height() - below).max(line * 3.0);
+                    ui.add_space(4.0);
+                    theme::well(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("fw_notes").max_height(h).min_scrolled_height(h).show(
+                            ui,
+                            |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(theme::text(ui, text, Tone::Dim));
+                            },
+                        );
+                    });
+                }
+                if !page.is_empty() {
+                    ui.hyperlink_to(theme::text(ui, t.fw_open_page, Tone::Info), &page).on_hover_text(&page);
+                }
+            }
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -568,6 +573,8 @@ impl App {
                     }
                 }
             }
+            // 남는 자리를 차지해 창이 내용 크기로 줄어들지 않게 (사용자가 정한 크기 그대로, 신호 편집기와 같이)
+            ui.allocate_space(ui.available_size());
         });
 
         let id = w.ch;

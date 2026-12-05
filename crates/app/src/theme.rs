@@ -558,21 +558,6 @@ pub fn dot(ui: &mut egui::Ui, on: bool, t: Tone) {
 /// - 닫기: 아래 가운데 단추(기본 단추라 두꺼운 테두리), Enter, Esc, 창 밖 누르기.
 /// - 테두리는 순백이 아니라 밝은 회색 (눈 피로 규칙). 글자는 줄바꿈하지 않는다 (창이 글에 맞춰 넓어진다).
 pub fn dialog(ctx: &egui::Context, title: &str, open: &mut bool, close_label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    dialog_with(ctx, title, open, Closer::Button(close_label), add);
-}
-
-/// 대화상자, 닫기는 위 테두리 오른쪽 끝 × (아래 닫기 단추 없음, Enter 로 닫히지 않음).
-/// 오래 띄워 두고 조작하는 창(펌웨어 업데이트)용. Esc · 바깥 누르기로도 닫힌다.
-pub fn dialog_x(ctx: &egui::Context, title: &str, open: &mut bool, close_tip: &str, add: impl FnOnce(&mut egui::Ui)) {
-    dialog_with(ctx, title, open, Closer::Icon(close_tip), add);
-}
-
-enum Closer<'a> {
-    Button(&'a str),
-    Icon(&'a str),
-}
-
-fn dialog_with(ctx: &egui::Context, title: &str, open: &mut bool, closer: Closer, add: impl FnOnce(&mut egui::Ui)) {
     if !*open {
         return;
     }
@@ -597,35 +582,19 @@ fn dialog_with(ctx: &egui::Context, title: &str, open: &mut bool, closer: Closer
                 ui.set_min_width(cw * 34.0);
                 ui.add_space(6.0);
                 add(ui);
-                if let Closer::Button(label) = closer {
-                    ui.add_space(18.0);
-                    ui.vertical_centered(|ui| {
-                        let b = egui::Button::new(label)
-                            .stroke(Stroke::new(2.0, p.head))
-                            .min_size(egui::vec2(cw * 9.0, ui.spacing().interact_size.y + 4.0));
-                        if ui.add(b).clicked() {
-                            close = true;
-                        }
-                    });
-                } else {
-                    ui.add_space(6.0);
-                }
+                ui.add_space(18.0);
+                ui.vertical_centered(|ui| {
+                    let b = egui::Button::new(close_label)
+                        .stroke(Stroke::new(2.0, p.head))
+                        .min_size(egui::vec2(cw * 9.0, ui.spacing().interact_size.y + 4.0));
+                    if ui.add(b).clicked() {
+                        close = true;
+                    }
+                });
             });
-            let outer = r.response.rect;
-            titled_border(ui.painter(), outer, title, &p, ui.style());
-            // ×: 위 테두리 오른쪽 끝, 신호 편집기 창과 같은 │×│ 칸
-            if let Closer::Icon(tip) = closer {
-                let tag = close_tag_rect(ui.painter(), outer, ui.style(), &p);
-                let resp =
-                    ui.interact(tag, ui.scope_id().with(("dialog_x", title)), egui::Sense::click()).on_hover_text(tip);
-                close_tag_paint(ui.painter(), tag, resp.hovered(), ui.style(), &p);
-                if resp.clicked() {
-                    close = true;
-                }
-            }
+            titled_border(ui.painter(), r.response.rect, title, &p, ui.style());
         });
-    let enter = matches!(closer, Closer::Button(_)) && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-    if close || resp.should_close() || enter {
+    if close || resp.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
         *open = false;
     }
 }
@@ -676,10 +645,36 @@ fn close_tag_paint(painter: &egui::Painter, rect: egui::Rect, hovered: bool, sty
 }
 
 /// 움직이고 크기를 바꿀 수 있는 창 (모달 아님). 모양은 대화상자와 같다. Esc 로 닫힌다.
+/// 처음에는 메뉴 막대 · 장치 줄 아래 왼쪽에 연다 (신호 편집기처럼 옆 화면과 같이 보는 창).
 pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
+    window_at(ctx, title, open, size, false, add);
+}
+
+/// `window` 와 같고 처음에 화면 가운데 연다 (펌웨어 업데이트처럼 그 일만 하는 창).
+pub fn window_centered(
+    ctx: &egui::Context,
+    title: &str,
+    open: &mut bool,
+    size: [f32; 2],
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    window_at(ctx, title, open, size, true, add);
+}
+
+fn window_at(
+    ctx: &egui::Context,
+    title: &str,
+    open: &mut bool,
+    size: [f32; 2],
+    center: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     if !*open {
         return;
     }
+    // 처음 크기는 화면 안에 들어오게 (작은 창에서 아래가 넘쳤다)
+    let screen = ctx.content_rect();
+    let size = [size[0].min(screen.width() * 0.92), size[1].min(screen.height() * 0.86)];
     let p = ctx.data(|d| d.get_temp::<Palette>(pal_id())).unwrap_or(DARK);
     let frame =
         egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin { left: 22, right: 22, top: 32, bottom: 18 });
@@ -688,10 +683,14 @@ pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2],
         .title_bar(false)
         .frame(frame)
         .resizable(true)
-        .default_size(size)
+        .default_size(size);
+    let r = if center {
+        r.pivot(egui::Align2::CENTER_CENTER).default_pos(screen.center())
+    } else {
         // 메뉴 막대 · 장치 줄을 가리지 않게 그 아래에서 연다
-        .default_pos([60.0, 100.0])
-        .show(ctx, |ui| add(ui));
+        r.default_pos([60.0, 100.0])
+    };
+    let r = r.show(ctx, |ui| add(ui));
     if let Some(r) = r {
         let painter = ctx.layer_painter(r.response.layer_id);
         let style = ctx.global_style();
