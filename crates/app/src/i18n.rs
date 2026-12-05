@@ -118,6 +118,8 @@ pub struct Tr {
     pub marks_rows: &'static str,
     /// 기록 필터 (Trace 메뉴 · 창 · 상태 줄).
     pub cap_menu: &'static str,
+    /// 트레이스 도구줄의 짧은 단추 (좁은 창에서도 한 줄에).
+    pub cap_btn: &'static str,
     pub cap_title: &'static str,
     pub cap_on: &'static str,
     pub cap_help: &'static str,
@@ -405,6 +407,7 @@ pub const EN: Tr = Tr {
     hw_ts_column: "HW timestamp column",
     marks_rows: "Bus error · lost rows",
     cap_menu: "Capture filter...",
+    cap_btn: "Filter...",
     cap_title: "Capture filter",
     cap_on: "On",
     cap_help: "ID: 123 one ID · 100-1FF range · 7E0:7F0 ID:mask. 3 hex digits or less = standard, more = extended.\nOnly ticked rows count. A channel with no Keep row keeps everything not dropped. Drop wins over Keep.\nError and lost rows always stay.",
@@ -678,6 +681,7 @@ pub const KO: Tr = Tr {
     hw_ts_column: "보드 시각 열",
     marks_rows: "버스 오류 · 놓친 줄",
     cap_menu: "기록 필터...",
+    cap_btn: "필터",
     cap_title: "기록 필터",
     cap_on: "켜기",
     cap_help: "ID: 123 ID 하나 · 100-1FF 범위 · 7E0:7F0 ID:마스크. 16진 3 자리 이하는 표준, 더 길면 확장.\n체크한 줄만 쓴다. 남김 줄이 없는 채널은 버림에 걸린 것 말고 모두 남긴다. 버림이 남김보다 우선.\n오류 · 놓침 줄은 늘 남는다.",

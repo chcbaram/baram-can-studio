@@ -2018,6 +2018,12 @@ impl App {
             if !self.s.by_id {
                 ui.checkbox(&mut self.s.auto_scroll, t.auto_scroll);
             }
+            // 기록 필터 창 (걸려 있으면 눌린 모양: 제목줄 표시와 같이 한눈에)
+            theme::sep(ui);
+            let active = self.rec.lock().filter.is_some();
+            if ui.add(egui::Button::new(t.cap_btn).selected(active)).on_hover_text(t.cap_tip).clicked() {
+                self.open_capture_win();
+            }
             if paused && !replay {
                 ui.label(theme::text(ui, "PAUSED", Tone::Warn));
             }
@@ -2035,7 +2041,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tone = if full { Tone::Warn } else { Tone::Dim };
                 let tip = if full { (t.rows_full_tip)(&n(total)) } else { t.rows_tip.to_string() };
-                ui.label(theme::text(ui, text, tone)).on_hover_text(tip);
+                // 자리가 모자라면(좁은 창) 줄 수는 뺀다: 왼쪽 단추와 겹쳤다 (줄 수는 상태 줄 RX · TX 로도 본다)
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let need = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::WHITE).size().x;
+                if ui.available_width() >= need {
+                    ui.label(theme::text(ui, text, tone)).on_hover_text(tip);
+                }
             });
         });
         let finder = finder.unwrap_or_default();
