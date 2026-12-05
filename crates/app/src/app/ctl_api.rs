@@ -249,7 +249,11 @@ impl App {
         }
         let f = req_frame(req)?;
         let mark = self.rec.lock().msgs.next_seq();
-        c.job(Job::CanSend(f, None));
+        // --count N: 연달아 (장치가 송신 FIFO 를 채워 쉬지 않고 내보낸다: 비트레이트 재기 · 부하 시험)
+        let n = req["count"].as_u64().unwrap_or(1).clamp(1, 1000);
+        for _ in 0..n {
+            c.job(Job::CanSend(f, None));
+        }
         let mut sent = frame_json(&f, &self.s.signals, false);
         sent["ch"] = json!(c.cfg.alias);
         sent["dir"] = json!("tx");

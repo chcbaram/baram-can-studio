@@ -1752,7 +1752,7 @@ impl App {
         let online = c.state == ChState::Online;
         let caps = c.caps;
         let editable = online && !c.can_open;
-        ui.add_enabled_ui(editable, |ui| {
+        let locked = ui.add_enabled_ui(editable, |ui| {
             egui::Grid::new("open").num_columns(2).show(ui, |ui| {
                 if caps.modes || !online {
                     theme::field(ui, t.mode);
@@ -1799,6 +1799,10 @@ impl App {
                 }
             });
         });
+        // 열려 있으면 칸이 흐려진다: 가리키면 왜인지 (열고 닫기는 채널 줄의 Open/Close)
+        if c.can_open {
+            locked.response.on_disabled_hover_text(t.bus_locked);
+        }
         // 비트 타이밍: 열려 있으면 장치에서 되읽은 값, 닫혀 있으면 직접 정했을 때 계산한 값 (못 만들면 빨갛게)
         if let Some(tc) = caps.timing {
             let fd_brs = c.cfg.fd && c.cfg.brs;
@@ -1845,10 +1849,6 @@ impl App {
                 }
                 None => {}
             }
-        }
-        // 열고 닫기는 채널 줄의 Open/Close 버튼으로 (상태도 거기에). 열려 있으면 설정을 못 바꾼다는 것만 알린다.
-        if c.can_open {
-            theme::inset(ui, |ui| ui.label(theme::text(ui, t.bus_locked, Tone::Dim)));
         }
         // 버스 상태 (장치가 알려 줄 때, 열려 있는 동안): 상태 · TEC · REC, 다음 줄에 마지막 오류 · bus-off 횟수 · 오류 수
         if let Some(b) = c.bus.filter(|_| c.can_open) {

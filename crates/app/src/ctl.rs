@@ -348,7 +348,7 @@ baram-can-studio ctl — control a running baram-can-studio window
 
   ctl list                                  windows (pid, channels, replay)
   ctl status                                channels, counts, replay, mark
-  ctl send CH ID#DATA [--reply ID] [--timeout S]
+  ctl send CH ID#DATA [--count N] [--reply ID] [--timeout S]
                                             send a frame (cansend form: 123#1122, 18DAF110#.., FD: 123##1<data> = BRS)
   ctl read [--last N | --since MARK] [--id ID] [--ch CH] [--dir rx|tx] [--decode]
   ctl wait [--id ID] [--ch CH] [--since MARK] [--timeout S] [--decode]
@@ -519,6 +519,7 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
             "--data",
             "--fd",
             "--brs",
+            "--count",
             "--ms",
         ];
         let mut out = Vec::new();
@@ -553,6 +554,7 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
             }
             r["timeout"] = json!(num(opt("--timeout")).unwrap_or(1.0));
             r["decode"] = json!(flag("--decode"));
+            r["count"] = json!(int(opt("--count")));
             r
         }
         "read" => json!({
