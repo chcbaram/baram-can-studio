@@ -211,7 +211,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 ### S6. SocketCAN 백엔드 → `docs/30-backends.md`
 
 ### S7. 배포
-- [ ] `cargo-dist` 또는 `cargo-bundle` 로 macOS `.app` · Windows `.exe` · Linux 바이너리. 아이콘 파일은 `baram-can-studio icon DIR` 로 만든다 (`.icns` · `.ico` · PNG)
+- [x] (2026-12-06) 앱 **v1.0.0** 릴리스: `tools/package.sh macos|windows|linux` (macOS .app 은 Intel + Apple Silicon 한 파일 · ad-hoc 서명 · 아이콘, Windows 는 콘솔 없이 · ctl 은 터미널에 붙임), `.github/workflows/release.yml` (태그 v* → 세 OS 묶음 → 릴리스, 노트 `docs/release/<태그>.md`, 손으로 돌리면 묶음만). 받은 macOS 묶음 확인 (x86_64 + arm64, 서명 OK, 1.0.0). 남은 것: 코드 서명 · 공증, Windows exe 파일 아이콘
 - [ ] Linux 는 udev 규칙(시리얼 권한) 안내, Windows 는 드라이버가 필요 없는지 확인
 
 ### S8. 나중에
