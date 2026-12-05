@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use baram_can_core::busload::{frame_time_ns, LoadMeter};
+use baram_can_core::capfilter::CapFilter;
 use baram_can_core::log::{Dir, MsgLog};
 use baram_can_core::logfile::{Format, LogWriter};
 use baram_can_core::stats::IdStats;
@@ -37,6 +38,10 @@ pub struct Recorder {
     /// 마지막으로 넣은 시각. 기록은 시각 순이어야 하므로(찾기 · 리플레이가 이분 탐색) 이보다 앞선 시각은 이것으로 올린다.
     /// 보드 시각(RX2)을 쓰는 장치가 늦게 도착한 묶음을 넣거나, PC 시각으로 찍은 TX 줄 뒤에 그보다 앞선 수신이 올 때 (1 ms 안쪽).
     last_t: u64,
+    /// 기록 필터 (켜져 있을 때만). 걸리면 기록 · 파일 · ID 통계에 넣지 않는다 (버스 부하는 거르기 전 기준).
+    pub filter: Option<CapFilter>,
+    /// 필터로 버린 수 (채널마다, 필터를 바꾸거나 기록을 지우면 0 부터).
+    pub dropped: HashMap<ChId, u64>,
 }
 
 /// 받는 대로 파일에 쓴다 (기록 링 버퍼와 별개, 일시정지와 무관).
@@ -76,6 +81,14 @@ impl Recorder {
         if let Some(b) = self.bus.get_mut(&ch).filter(|_| dir.is_frame()) {
             b.meter.add(t_us, frame_time_ns(&f, b.nominal_bps, b.data_bps));
         }
+        // 기록 필터: 프레임만 (오류 · 놓친 수 표시 줄은 늘 남긴다)
+        if let Some(flt) = self.filter.as_ref().filter(|_| dir.is_frame()) {
+            let name = self.names.get(&ch).map_or("?", String::as_str);
+            if !flt.pass(name, &f) {
+                *self.dropped.entry(ch).or_default() += 1;
+                return;
+            }
+        }
         if let Some(l) = &mut self.logger {
             let name = self.names.get(&ch).map_or("?", String::as_str);
             let s = l.lw.line(t_us, name, dir, &f);
@@ -95,6 +108,7 @@ impl Recorder {
         self.last_t = 0;
         self.msgs.clear();
         self.stats.clear();
+        self.dropped.clear();
         for b in self.bus.values_mut() {
             b.meter.reset();
         }
@@ -166,6 +180,8 @@ impl Shared {
             logger: None,
             generation: 0,
             last_t: 0,
+            filter: None,
+            dropped: HashMap::new(),
         };
         let epoch_unix_us = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
         Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now(), epoch_unix_us }
@@ -283,5 +299,30 @@ mod tests {
         }
         r.record(2_000_000, 1, Dir::Lost, baram_can_core::log::lost_frame(5));
         assert_eq!(r.bus.get_mut(&1).unwrap().meter.now(2_500_000), (0.0, 0.0));
+    }
+
+    /// 기록 필터: 걸린 프레임은 기록 · ID 통계에 없고 채널마다 버린 수로 센다. 버스 부하 · 표시 줄은 그대로.
+    #[test]
+    fn capture_filter() {
+        use baram_can_proto::can::{FrameFormat, IdType};
+        let sh = Shared::new(1000);
+        let mut r = sh.lock();
+        r.names.insert(1, "CAN1".into());
+        r.names.insert(2, "CAN2".into());
+        r.set_bus(1, Some((500_000, 500_000)));
+        r.filter = Some(CapFilter::parse("CAN1:100-1FF").unwrap());
+        let f = |id| Frame::new(id, IdType::Std, FrameFormat::Classic, &[1]).unwrap();
+        for (i, id) in [0x100u32, 0x200, 0x1FF, 0x7DF].iter().enumerate() {
+            r.record(i as u64 * 1000, 1, Dir::Rx, f(*id));
+            r.record(i as u64 * 1000, 2, Dir::Rx, f(*id));
+        }
+        r.record(5000, 1, Dir::Err, baram_can_core::log::ErrInfo { kind: 3, phase: 0, tec: 8, rec: 0 }.frame());
+        // CAN1: 100 · 1FF + 오류 줄, CAN2: 4 개 모두
+        assert_eq!(r.msgs.len(), 2 + 1 + 4);
+        assert_eq!(r.dropped.get(&1), Some(&2));
+        assert_eq!(r.dropped.get(&2), None);
+        assert_eq!(r.stats.len(), 4 + 2, "ID stats only for kept frames");
+        r.clear();
+        assert!(r.dropped.is_empty());
     }
 }

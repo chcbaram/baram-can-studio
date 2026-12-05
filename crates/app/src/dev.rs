@@ -31,6 +31,7 @@
 //! | `BARAM_CAN_SCREENSHOT_BUS` | `_DEMO` 의 CAN2 버스 상태 `warning` · `passive` · `busoff` |
 //! | `BARAM_CAN_SCREENSHOT_FW` | `파일[:단계]`: CAN1 의 펌웨어 업데이트 창, 단계 `write` · `installing` · `done` · `failed` (`_DEMO` 와 같이). `releases` 면 저장소 릴리스를 확인 (네트워크), `releases:get` 이면 맨 위 릴리스로 업데이트를 누른 것처럼, `releases:offline` 이면 인터넷 없음 |
 //! | `BARAM_CAN_SCREENSHOT_MARKS` | `1` 이면 `_DEMO` 기록에 버스 오류 줄 · 놓친 줄을 섞는다 |
+//! | `BARAM_CAN_SCREENSHOT_CAPTURE` | 기록 필터 규칙 (예: `CAN1:100-1FF,~7DF`). 걸고 창을 연다, 버린 수는 예로 채운다 |
 //! | `BARAM_CAN_SCREENSHOT_LOST` | `_DEMO` 의 CAN2 가 놓친 수 (상태 줄 `LOST n`) |
 //! | `BARAM_CAN_SCREENSHOT_CHANNELS` | `_DEMO` 의 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때) |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
@@ -66,6 +67,8 @@ pub struct Shot {
     pub channels: Option<usize>,
     pub lost: Option<u32>,
     pub marks: bool,
+    /// 기록 필터 규칙: 걸고 창을 연다 (`_DEMO` 면 버린 수도 보이게).
+    pub capture: Option<String>,
     pub virt: bool,
     pub open: Option<String>,
     pub signals: bool,
@@ -109,6 +112,7 @@ impl Shot {
             channels: var("BARAM_CAN_SCREENSHOT_CHANNELS").and_then(|v| v.parse().ok()),
             lost: var("BARAM_CAN_SCREENSHOT_LOST").and_then(|v| v.parse().ok()),
             marks: var("BARAM_CAN_SCREENSHOT_MARKS").is_some_and(|v| v != "0"),
+            capture: var("BARAM_CAN_SCREENSHOT_CAPTURE"),
             virt: var("BARAM_CAN_SCREENSHOT_VIRTUAL").is_some_and(|v| v != "0"),
             open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),

@@ -22,6 +22,7 @@ baram-can-studio ctl open CAN1 --mode loopback [--nominal 1M --data 5M --fd on -
 baram-can-studio ctl periodic CAN1 123#112233 --ms 10   # 주기 송신 (송신 표의 줄로 두고 켬, 같은 줄이 있으면 그 줄)
 baram-can-studio ctl periodic stop [all | LINE]    # 켜진 주기 송신 끄기
 baram-can-studio ctl update CAN1 FILE              # 펌웨어 업데이트 (업데이트 창과 같음). 새 판으로 다시 붙을 때까지 기다린다 (90 s)
+baram-can-studio ctl filter "CAN1:100-1FF,~7DF"   # 기록 필터 (받을 때 거름, 저장됨). filter off · on, 인자 없으면 지금 규칙 · 버린 수
 baram-can-studio ctl fault CAN1 noack|noise|off    # 가상 장치에 고장 걸기 (버스 상태 시험)
 baram-can-studio ctl send CAN1 7DF#02010D --reply 7E8 --timeout 1
 baram-can-studio ctl send CAN1 101#55 --count 3      # 연달아 N 개 (송신 FIFO 를 채워 쉬지 않고: 비트레이트 재기)

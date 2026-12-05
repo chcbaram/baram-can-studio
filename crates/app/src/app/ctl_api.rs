@@ -106,6 +106,7 @@ impl App {
             "open" | "close" => self.ctl_bus(req, cmd == "open"),
             "fault" => self.ctl_fault(req),
             "periodic" => self.ctl_periodic(req),
+            "filter" => self.ctl_filter(req),
             "update" => self.ctl_update(req),
             "devices" => {
                 if req["scan"].as_bool().unwrap_or(false) {
@@ -236,6 +237,11 @@ impl App {
             "control": self.s.control, "channels": chans,
             "rx": rx, "tx": tx, "kept": kept, "mark": mark, "paused": paused,
             "recording": recording, "replay": replay, "periodic": periodic,
+            // 기록 필터가 걸려 있을 때: 규칙과 채널마다 버린 수
+            "filter": self.capture_dropped().map(|d| json!({
+                "text": self.s.capture_filter,
+                "dropped": d.into_iter().map(|(n, c)| (n, json!(c))).collect::<serde_json::Map<String, Value>>(),
+            })),
             "dbc": {"messages": self.s.signals.messages.len(), "signals": self.s.signals.signal_count()},
         })
     }
@@ -552,6 +558,29 @@ impl App {
         self.sync_tx_rt();
         self.tx_rt[i].on = true;
         Ok(json!({"line": i, "ch": ch, "ms": ms}))
+    }
+
+    /// 기록 필터: `text` 를 주면 규칙을 바꾸고 켠다, `on` 으로 켜고 끈다, 둘 다 없으면 지금 상태만.
+    /// 화면의 기록 필터 창과 같은 설정 (저장된다).
+    fn ctl_filter(&mut self, req: &Value) -> Res {
+        let (old_text, old_on) = (self.s.capture_filter.clone(), self.s.capture_on);
+        if let Some(text) = req["text"].as_str() {
+            self.s.capture_filter = text.to_string();
+            self.s.capture_on = true;
+        }
+        if let Some(on) = req["on"].as_bool() {
+            self.s.capture_on = on;
+        }
+        if let Err((i, item)) = self.apply_capture_filter() {
+            (self.s.capture_filter, self.s.capture_on) = (old_text, old_on);
+            return Err(bad(format!("rule {}: '{item}' not understood", i + 1)));
+        }
+        let dropped: serde_json::Map<String, Value> =
+            self.capture_dropped().unwrap_or_default().into_iter().map(|(n, c)| (n, json!(c))).collect();
+        Ok(json!({
+            "text": self.s.capture_filter, "on": self.s.capture_on,
+            "active": self.rec.lock().filter.is_some(), "dropped": dropped,
+        }))
     }
 
     /// 펌웨어 업데이트 (업데이트 창의 파일 올리기와 같다). 끝은 status 의 `updating` 으로 본다.

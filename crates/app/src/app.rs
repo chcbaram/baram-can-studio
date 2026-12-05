@@ -31,6 +31,7 @@ use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
 
 use crate::backend::{self, BusState, BusStatus, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+mod capture_ui;
 mod ctl_api;
 mod fw_ui;
 pub mod graph;
@@ -204,6 +205,8 @@ pub struct App {
     show_about: bool,
     /// 펌웨어 업데이트 창.
     fw: Option<fw_ui::FwWin>,
+    /// 기록 필터 창 열림.
+    cap_win: bool,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
     shot: Option<dev::Shot>,
     /// 외부 제어 서버 (`baram-can-studio ctl`). 캡처 모드에서는 열지 않는다.
@@ -277,6 +280,7 @@ impl App {
             theme_applied: (String::new(), 0.0),
             show_about: false,
             fw: None,
+            cap_win: false,
             shot,
             ctl: None,
             panel_h: HashMap::new(),
@@ -291,6 +295,8 @@ impl App {
             focus_scroll: false,
         };
         app.scan();
+        // 저장된 기록 필터 (틀린 규칙이면 걸지 않는다: 창에서 빨갛게 보인다)
+        let _ = app.apply_capture_filter();
         app.apply_shot_options();
         if app.shot.is_none() {
             match crate::ctl::start(cc.egui_ctx.clone()) {
@@ -409,6 +415,14 @@ impl App {
                     self.fw_demo(1, stage);
                 }
             }
+        }
+        // _CAPTURE: 기록 필터를 걸고 창을 연다 (데모 기록을 만든 뒤라 버린 수는 예로)
+        if let Some(rules) = self.shot.as_ref().and_then(|s| s.capture.clone()) {
+            (self.s.capture_filter, self.s.capture_on, self.cap_win) = (rules, true, true);
+            let _ = self.apply_capture_filter();
+            let mut r = self.rec.lock();
+            r.dropped.insert(1, 1234);
+            r.dropped.insert(2, 56);
         }
     }
 
@@ -1352,6 +1366,9 @@ impl App {
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
                 m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
                 m.check(ui, &mut self.s.show_marks, t.marks_rows).on_hover_text(t.marks_rows_tip);
+                if ui.button(m.item(t.cap_menu)).clicked() {
+                    self.cap_win = true;
+                }
                 m.check(ui, &mut self.s.show_seq, t.seq_column).on_hover_text(t.seq_column_tip);
                 let before = self.s.trace_rows;
                 m.sub(ui, t.max_rows, true, |ui, m| {
@@ -2765,6 +2782,9 @@ impl App {
                 if self.ctl_active() {
                     v.push("CTL".into());
                 }
+                if let Some(d) = self.capture_dropped() {
+                    v.push(format!("FILTER {}", d.iter().map(|x| x.1).sum::<u64>()));
+                }
                 let periodic = self.tx_rt.iter().filter(|r| r.on).count();
                 if periodic > 0 {
                     v.push(format!("PERIODIC {periodic}"));
@@ -2859,6 +2879,19 @@ impl App {
             if self.ctl_active() {
                 theme::sep(ui);
                 ui.label(theme::text(ui, "CTL", Tone::Info)).on_hover_text(t.ext_control_tip);
+            }
+            // 기록 필터가 걸려 있으면: 버린 수, 가리키면 규칙 · 채널마다, 누르면 창
+            if let Some(d) = self.capture_dropped() {
+                theme::sep(ui);
+                let n: u64 = d.iter().map(|x| x.1).sum();
+                let per: Vec<String> = d.iter().map(|(c, k)| format!("{c} {k}")).collect();
+                let tip = format!("{}\n\n{}\n{}: {}", t.cap_tip, self.s.capture_filter, t.cap_dropped, per.join(" · "));
+                let r = ui.add(
+                    egui::Label::new(theme::text(ui, format!("FILTER {n}"), Tone::Info)).sense(egui::Sense::click()),
+                );
+                if r.on_hover_text(tip).clicked() {
+                    self.cap_win = true;
+                }
             }
             let periodic = self.tx_rt.iter().filter(|r| r.on).count();
             if periodic > 0 {
@@ -3499,6 +3532,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
         self.fw_dialog(&ui.ctx().clone());
+        self.capture_dialog(&ui.ctx().clone());
         self.signal_editor(&ui.ctx().clone());
         self.graph_window(&ui.ctx().clone());
         // TRACE · 신호 창에서 가리킨 신호를 그래프가 다음 화면에 강조한다

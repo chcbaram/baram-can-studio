@@ -357,6 +357,8 @@ baram-can-studio ctl — control a running baram-can-studio window
   ctl periodic CH ID#DATA --ms N            send every N ms (a line in the send list, switched on)
   ctl periodic stop [all | LINE]            switch periodic lines off
   ctl update CH FILE                        firmware update from a file; waits until the board is back
+  ctl filter [RULES | on | off]             capture filter: keep only matching frames (100-1FF, 7E0:7F0, ~7DF,
+                                            CAN1:...); no argument = show it and the dropped counts
   ctl signals [--id ID] [--ch CH]           decoded signal values (needs a DBC)
   ctl devices [--scan]                      devices that can be added (Virtual 1 · 2 always)
   ctl add PORT | remove CH                  add a device as a channel / remove a channel
@@ -600,6 +602,12 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
                 r
             }
             None => return Err("periodic needs CH ID#DATA --ms N, or stop".into()),
+        },
+        "filter" => match pos.first().map(|s| s.as_str()) {
+            None => json!({"cmd": "filter"}),
+            Some("off") => json!({"cmd": "filter", "on": false}),
+            Some("on") => json!({"cmd": "filter", "on": true}),
+            Some(_) => json!({"cmd": "filter", "text": pos.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")}),
         },
         "update" => {
             let (Some(ch), Some(f)) = (pos.first(), pos.get(1)) else {
