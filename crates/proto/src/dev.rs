@@ -20,6 +20,8 @@ pub mod feature {
     pub const RX2: u32 = 1 << 7;
     /// 보드 주기 송신 (`DevInfo::periodic_slots` 개).
     pub const PERIODIC: u32 = 1 << 8;
+    /// 송신 확인: RX2 로 열면 실제로 나간 프레임만 TX 레코드로 (PC 가 보낸 것 포함, 8.4).
+    pub const TX_CONFIRM: u32 = 1 << 9;
 }
 
 /// `DEV_INFO` 응답 (92 B 이상, 뒤에 더 붙은 것은 무시).

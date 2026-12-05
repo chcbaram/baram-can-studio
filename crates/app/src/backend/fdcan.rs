@@ -109,9 +109,12 @@ impl Fdcan {
         let stop2 = stop.clone();
         let slots: Slots = Arc::new(Mutex::new(Vec::new()));
         let slots2 = slots.clone();
+        // 송신 확인 장치면 슬롯 번호가 없는 TX 레코드는 PC 가 보낸 것 (아니면 예전 펌웨어의 슬롯 TX)
+        let confirm = Arc::new(AtomicBool::new(false));
+        let confirm2 = confirm.clone();
         let h = thread::Builder::new()
             .name("fdcan-rx".into())
-            .spawn(move || rx_loop(reader, resp_tx, em, stop2, slots2))
+            .spawn(move || rx_loop(reader, resp_tx, em, stop2, slots2, confirm2))
             .map_err(|e| e.to_string())?;
         let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None, info: None, caps: V1_CAPS, slots };
         // 원본: 열고 0.1 초 기다린 뒤 묻는다 (펌웨어가 baud 를 보고 USB 쓰임새를 바꾸는 시간)
@@ -134,6 +137,7 @@ impl Fdcan {
             if let Some(info) = DevInfo::decode(&p.data).ok().filter(|i| i.proto >= dev::PROTO_VERSION) {
                 d.caps = caps_of(&info);
                 d.info = Some(info);
+                confirm.store(d.caps.tx_confirm, Ordering::Relaxed);
                 lock(&d.slots).resize_with(d.caps.periodic_slots as usize, || None);
             }
         }
@@ -328,6 +332,7 @@ const V1_CAPS: Caps = Caps {
     open_flags: false,
     rx2: false,
     periodic_slots: 0,
+    tx_confirm: false,
 };
 
 fn caps_of(i: &DevInfo) -> Caps {
@@ -341,6 +346,7 @@ fn caps_of(i: &DevInfo) -> Caps {
         open_flags: i.has(feature::OPEN_FLAGS),
         rx2: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2),
         periodic_slots: if i.has(feature::PERIODIC) { i.periodic_slots } else { 0 },
+        tx_confirm: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2) && i.has(feature::TX_CONFIRM),
     }
 }
 
@@ -414,6 +420,7 @@ fn rx_loop(
     em: Emitter,
     stop: Arc<AtomicBool>,
     slots: Slots,
+    confirm: Arc<AtomicBool>,
 ) {
     let mut parser: Box<Parser<RX_BUF>> = Box::new(Parser::new());
     let mut buf = [0u8; 4096];
@@ -424,6 +431,9 @@ fn rx_loop(
     let mut clock = BoardClock::new();
     // 장치가 놓친 수 (지난 CAN_STAT): 늘면 그 시각에 놓친 줄
     let mut lost_before: u32 = 0;
+    // 못 보낸 수 (지난 CAN_STAT) 와 마지막으로 로그에 알린 때: 늘면 알리되 10 초에 한 번까지
+    let mut tx_drop_before: u32 = 0;
+    let mut tx_drop_told: Option<std::time::Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let n = match port.read(&mut buf) {
             Ok(n) => n,
@@ -472,14 +482,22 @@ fn rx_loop(
                                 let mut f = r.frame;
                                 // 보드 시각 칸(ms, 16 비트)도 채운다 (표의 HW 시각 열)
                                 f.timestamp = (r.t_us / 1000) as u16;
-                                // 보드가 보낸 것(주기 송신 슬롯)은 TX 줄, 그 슬롯의 개수를 바로 올린다
+                                // 보드가 보낸 것은 TX 줄 (송신 확인이면 실제로 나간 것만, 나간 시각으로).
+                                // 주기 송신 슬롯이 보낸 것이면 그 슬롯의 개수를 바로 올린다
                                 let dir = if r.tx { Dir::Tx } else { Dir::Rx };
                                 if r.tx {
-                                    let ext = f.id_type == baram_can_proto::can::IdType::Ext;
-                                    if let Some(s) =
-                                        lock(&slots).iter().flatten().find(|s| s.id == f.id && s.ext == ext)
-                                    {
-                                        s.count.fetch_add(1, Ordering::Relaxed);
+                                    let s = lock(&slots);
+                                    let slot = match r.slot {
+                                        Some(n) => s.get(n as usize).and_then(Option::as_ref),
+                                        // 예전 펌웨어(송신 확인 없음): TX 레코드는 슬롯 것뿐이라 ID 로 찾는다
+                                        None if !confirm.load(Ordering::Relaxed) => {
+                                            let ext = f.id_type == baram_can_proto::can::IdType::Ext;
+                                            s.iter().flatten().find(|s| s.id == f.id && s.ext == ext)
+                                        }
+                                        None => None,
+                                    };
+                                    if let Some(x) = slot {
+                                        x.count.fetch_add(1, Ordering::Relaxed);
                                     }
                                 }
                                 timed.push((clock.board(r.t_us), dir, f));
@@ -519,6 +537,19 @@ fn rx_loop(
                             timed.push((b, Dir::Lost, baram_can_core::log::lost_frame(lost - lost_before)));
                         }
                         lost_before = lost;
+                        if s.tx_drop > tx_drop_before && tx_drop_told.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+                            let msg = format!(
+                                "{} TX frame(s) not sent (no ACK, bus-off or cancelled; {} since open)",
+                                s.tx_drop - tx_drop_before,
+                                s.tx_drop
+                            );
+                            em.send_quiet(Event::Log(Lvl::Warn, msg));
+                            tx_drop_before = s.tx_drop;
+                            tx_drop_told = Some(std::time::Instant::now());
+                        } else if s.tx_drop < tx_drop_before {
+                            // 다시 열었다 (장치의 수가 0 부터)
+                            tx_drop_before = s.tx_drop;
+                        }
                         em.send_quiet(Event::Stat(s));
                         woke = true;
                     }
@@ -545,6 +576,9 @@ fn rx_loop(
             for (t, _, _) in timed.iter_mut() {
                 *t = clock.to_app(*t);
             }
+            // 보드는 받은 것 · 보낸 것(TX 이벤트) · 오류를 인터럽트 순서로 넣어 µs 단위로 앞뒤가 바뀔 수 있다.
+            // 기록은 시각이 거꾸로 오면 앞 시각으로 올리므로 여기서 시각 순으로 (같은 시각은 들어온 순서대로)
+            timed.sort_by_key(|(t, _, _)| *t);
             em.rx_at(&timed);
             woke = true;
         }

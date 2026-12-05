@@ -420,6 +420,7 @@ impl App {
             open_flags: true,
             rx2: true,
             periodic_slots: 8,
+            tx_confirm: false,
         };
         // _CHANNELS: 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때)
         let n = self.shot.as_ref().and_then(|s| s.channels).unwrap_or(2).clamp(1, 32);

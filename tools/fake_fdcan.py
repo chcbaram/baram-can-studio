@@ -18,6 +18,8 @@ FAKE_FDCAN_V2=1 이면 프로토콜 판 2 보드처럼: DEV_INFO 에 답하고(�
 고부하(FAKE_FDCAN_RATE) 프레임의 시각은 n / rate 초 (간격이 정확해서 받는 쪽이 시각을 시험할 수 있다).
 보드 주기 송신 슬롯 8 개(CAN_PERIODIC_SET/STOP, 1 초마다 CAN_PERIODIC_STAT): 보낸 프레임은 TX 레코드(정한 시각 그대로),
 LOOPBACK 이면 받은 레코드로도 돌려준다.
+송신 확인(기능 비트 9): RX2 로 열면 PC 가 보낸 CAN_DATA 도 TX 레코드로 돌려준다 (흉내라 늘 나간 것으로 본다).
+슬롯이 보낸 TX 레코드는 flags bit6 과 id 의 bit 29..31 에 슬롯 번호.
 
 FAKE_FDCAN_RATE 를 주면 CAN 이 열려 있는 동안 초당 그만큼 ID 0x200 프레임을 보낸다.
 데이터 앞 4 바이트가 0 부터 1 씩 늘어나는 카운터라, 받는 쪽에서 빠진 프레임을 찾을 수 있다.
@@ -58,15 +60,19 @@ def packet(ptype, cmd, err, data=b""):
 
 
 def dev_info():
-    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100  # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2 PERIODIC
+    # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2 PERIODIC TX_CONFIRM
+    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200
     return (struct.pack("<HBBII", 2, 1, 8, feats, 80_000_000) + bytes(range(12))
             + b"STM32G4-FDCAN".ljust(32, b"\0") + b"V-FAKE-2".ljust(32, b"\0") + struct.pack("<I", 97280))
 
 
-def record(t_us, can_data, tx=False):
-    # CAN_DATA(판 1) 몸체 <HBBBIB + data> → RX2 레코드 <IIBB + data> (tx 면 flags bit4)
+def record(t_us, can_data, tx=False, slot=None):
+    # CAN_DATA(판 1) 몸체 <HBBBIB + data> → RX2 레코드 <IIBB + data> (tx 면 flags bit4, 슬롯이면 bit6 + id 위 3 비트)
     _, frame, id_type, dlc, cid, length = struct.unpack("<HBBBIB", can_data[:10])
     flags = (1 if id_type else 0) | (2 if frame else 0) | (4 if frame == 2 else 0) | (0x10 if tx else 0)
+    if slot is not None:
+        flags |= 0x40
+        cid |= slot << 29
     return struct.pack("<IIBB", t_us & 0xFFFFFFFF, cid, flags, dlc) + can_data[10:10 + length]
 
 
@@ -118,7 +124,7 @@ def main():
     slots = {}  # slot -> dict(period, count, sent, next, body, active, report)
     pstat_t = 0.0
 
-    def send_rx(bodies_with_t, tx=False):
+    def send_rx(bodies_with_t, tx=False, slot=None):
         # 판 1 이면 CAN_DATA 하나씩, RX2 면 480 B 까지 묶어서
         nonlocal rx_n
         rx_n += len(bodies_with_t)
@@ -129,7 +135,7 @@ def main():
         else:
             batch = b""
             for t, b in bodies_with_t:
-                r = record(t, b, tx)
+                r = record(t, b, tx, slot)
                 if len(batch) + len(r) > 480:
                     out += packet(T_CAN, CAN_RX, 0, batch)
                     batch = b""
@@ -218,8 +224,12 @@ def main():
                     else:
                         err = 0x0023  # ERR_CMD_NO_CMD
                     os.write(master, packet(T_RESP, cmd, err, resp))
-                elif ptype == T_CAN and cmd == CAN_DATA and can_open and mode == 2:
-                    send_rx([(us(), d)])
+                elif ptype == T_CAN and cmd == CAN_DATA and can_open:
+                    t = us()
+                    if rx2:
+                        send_rx([(t, d)], tx=True)
+                    if mode == 2:
+                        send_rx([(t + 130, d)])
         if rate and can_open:
             # 지금까지 보냈어야 할 개수만큼 한 번에 써서 초당 rate 를 맞춘다.
             if flood_t0 is None:
@@ -249,7 +259,7 @@ def main():
                 while v["active"] and now >= v["next"]:
                     t = v["next"]
                     if rx2:
-                        send_rx([(t, v["body"])], tx=True)
+                        send_rx([(t, v["body"])], tx=True, slot=k)
                     if mode == 2:
                         send_rx([(t + 130, v["body"])])
                     v["sent"] += 1

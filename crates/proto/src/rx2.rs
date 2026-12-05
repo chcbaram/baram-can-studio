@@ -9,10 +9,12 @@ pub const FLAG_EXT: u8 = 0x01;
 pub const FLAG_FD: u8 = 0x02;
 pub const FLAG_BRS: u8 = 0x04;
 pub const FLAG_ESI: u8 = 0x08;
-/// 보드가 보낸 프레임 (주기 송신 슬롯, 8.2). 없으면 받은 것.
+/// 보드가 보낸 프레임 (8.2 주기 송신 슬롯 · 8.4 송신 확인이면 PC 가 보낸 것도). 없으면 받은 것.
 pub const FLAG_TX: u8 = 0x10;
 /// 오류 레코드 (8.3): id 자리에 종류 · 구간 · TEC · REC, dlc 0.
 pub const FLAG_ERR: u8 = 0x20;
+/// 주기 송신 슬롯이 보낸 것 (8.4): 슬롯 번호는 id 의 bit 29..31.
+pub const FLAG_SLOT: u8 = 0x40;
 
 /// `CAN_RX` 레코드 하나: 보드 시각(µs, u32 · 되돌아감) 과 프레임.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub struct Rec {
     pub tx: bool,
     /// 오류 레코드 (flags bit5): [종류, 구간, TEC, REC].
     pub err: Option<[u8; 4]>,
+    /// 보낸 주기 송신 슬롯 (flags bit6).
+    pub slot: Option<u8>,
 }
 
 /// 레코드 하나를 쓴다 (보드 흉내 · 시험용). 쓴 바이트 수.
@@ -107,7 +111,7 @@ impl Iterator for Records<'_> {
         if flags & FLAG_ERR != 0 {
             let err = Some([self.b[4], self.b[5], self.b[6], self.b[7]]);
             self.b = &self.b[REC_HEADER..];
-            return Some(Ok(Rec { t_us, frame: Frame::default(), tx: false, err }));
+            return Some(Ok(Rec { t_us, frame: Frame::default(), tx: false, err, slot: None }));
         }
         let fd = flags & FLAG_FD != 0;
         if dlc > 15 || (!fd && dlc > 8) {
@@ -128,7 +132,8 @@ impl Iterator for Records<'_> {
         let data = &self.b[REC_HEADER..REC_HEADER + len];
         self.b = &self.b[REC_HEADER + len..];
         let tx = flags & FLAG_TX != 0;
-        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame, tx, err: None }))
+        let (id, slot) = if flags & FLAG_SLOT != 0 { (id & 0x1FFF_FFFF, Some((id >> 29) as u8)) } else { (id, None) };
+        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame, tx, err: None, slot }))
     }
 }
 
@@ -242,8 +247,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                Some(Rec { t_us: 1000, frame: f1, tx: false, err: None }),
-                Some(Rec { t_us: 1500, frame: f2, tx: false, err: None })
+                Some(Rec { t_us: 1000, frame: f1, tx: false, err: None, slot: None }),
+                Some(Rec { t_us: 1500, frame: f2, tx: false, err: None, slot: None })
             ]
         );
     }
@@ -259,7 +264,7 @@ mod tests {
         let mut r = [0u8; 16];
         let m = encode_rec(77, &f, &mut r).unwrap();
         r[8] |= FLAG_TX;
-        assert_eq!(records(&r[..m]).next(), Some(Ok(Rec { t_us: 77, frame: f, tx: true, err: None })));
+        assert_eq!(records(&r[..m]).next(), Some(Ok(Rec { t_us: 77, frame: f, tx: true, err: None, slot: None })));
         // 슬롯 상태 2 개
         let st = hex("02 01 64 00 00 00 05 00 0A 00 00 00");
         let v: [SlotStat; 2] = core::array::from_fn(|i| slot_stats(&st[..12]).nth(i).unwrap());
@@ -279,6 +284,20 @@ mod tests {
     }
 
     /// 규격 8.3: 오류 레코드(ack, nominal, TEC 128, REC 0) 다음에 프레임 레코드.
+    /// 송신 확인 (8.4): 슬롯 5 가 보낸 확장 ID 프레임. 펌웨어 rx2Append 와 같은 바이트.
+    #[test]
+    fn tx_confirm_slot_record() {
+        // t 1000, id 0x1ABCDEF | 5 << 29, flags EXT|TX|SLOT, dlc 2, data AA BB
+        let b = hex("E8 03 00 00 EF CD AB A1 51 02 AA BB");
+        let r = records(&b).next().unwrap().unwrap();
+        let f = Frame::new(0x1ABCDEF, IdType::Ext, FrameFormat::Classic, &[0xAA, 0xBB]).unwrap();
+        assert_eq!(r, Rec { t_us: 1000, frame: f, tx: true, err: None, slot: Some(5) });
+        // PC 가 보낸 것: 슬롯 없음
+        let b = hex("E8 03 00 00 23 01 00 00 10 01 7F");
+        let r = records(&b).next().unwrap().unwrap();
+        assert_eq!((r.tx, r.slot, r.frame.id), (true, None, 0x123));
+    }
+
     #[test]
     fn error_record() {
         let f = Frame::new(0x123, IdType::Std, FrameFormat::Classic, &[0xAA]).unwrap();
@@ -288,9 +307,9 @@ mod tests {
         b[8] = FLAG_ERR;
         let n = 10 + encode_rec(600, &f, &mut b[10..]).unwrap();
         let mut it = records(&b[..n]);
-        let e = Rec { t_us: 500, frame: Frame::default(), tx: false, err: Some([3, 0, 128, 0]) };
+        let e = Rec { t_us: 500, frame: Frame::default(), tx: false, err: Some([3, 0, 128, 0]), slot: None };
         assert_eq!(it.next(), Some(Ok(e)));
-        assert_eq!(it.next(), Some(Ok(Rec { t_us: 600, frame: f, tx: false, err: None })));
+        assert_eq!(it.next(), Some(Ok(Rec { t_us: 600, frame: f, tx: false, err: None, slot: None })));
         assert!(it.next().is_none());
         // CAN_STAT 32 B 의 err_dropped, 28 B 면 0
         let mut s = [0u8; 32];

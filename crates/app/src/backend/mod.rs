@@ -73,6 +73,8 @@ pub struct Caps {
     pub rx2: bool,
     /// 장치가 자기 시계로 주기 송신하는 슬롯 수 (0 이면 PC 가 보낸다).
     pub periodic_slots: u8,
+    /// 송신 확인: 실제로 나간 프레임만 장치가 TX 레코드로 알려 준다 (나간 시각). 이때 앱은 보낸 순간을 기록하지 않는다.
+    pub tx_confirm: bool,
 }
 
 /// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
@@ -497,7 +499,9 @@ fn send_due(dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Perio
         let Some(d) = dev.as_mut() else { break };
         match d.can_send(&p.frame) {
             Ok(()) => {
-                em.tx(&p.frame);
+                if !d.caps().tx_confirm {
+                    em.tx(&p.frame);
+                }
                 p.count.fetch_add(1, Ordering::Relaxed);
             }
             Err(e) => {
@@ -652,7 +656,10 @@ fn handle(
                 }
                 Job::CanSend(f, count) => match d.can_send(&f) {
                     Ok(()) => {
-                        em.tx(&f);
+                        // 송신 확인 장치는 나간 뒤 TX 레코드로 기록된다
+                        if !d.caps().tx_confirm {
+                            em.tx(&f);
+                        }
                         if let Some(c) = count {
                             c.fetch_add(1, Ordering::Relaxed);
                         }
@@ -1004,6 +1011,55 @@ mod tests {
         wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicBy { key: 10, board: true }).then_some(0));
         jobs.send(Job::CanClose).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(10)).then_some(0));
+    }
+
+    /// 송신 확인(A4): 판 2 보드 흉내를 RX2 로 열면 PC 가 보낸 프레임은 앱이 아니라 장치의 TX 레코드로만 한 번씩 찍히고,
+    /// 슬롯과 같은 ID 를 PC 가 보내도 그 슬롯의 개수는 늘지 않는다 (슬롯 번호로 가린다).
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn tx_confirm() {
+        use baram_can_core::log::Dir;
+        let rec = Shared::new(100_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f, port) = fake_opts(0, true);
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        let got = wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let confirm = got.iter().find_map(|(_, e)| match e {
+            Event::Connected { caps, .. } => Some(caps.tx_confirm),
+            _ => None,
+        });
+        assert_eq!(confirm, Some(true));
+        jobs.send(Job::CanOpen(crate::settings::ChCfg::default().open_opt(), None)).unwrap(); // NORMAL
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
+
+        // 슬롯: 0x321 을 20 ms 마다, 같은 ID 를 PC 가 10 번
+        let slot_count = Arc::new(AtomicU64::new(0));
+        let frame = Frame::new(0x321, IdType::Std, FrameFormat::Classic, &[1]).unwrap();
+        jobs.send(Job::Periodic { key: 1, frame, period: Duration::from_millis(20), count: slot_count.clone() })
+            .unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicBy { key: 1, board: true }).then_some(0));
+        let pc = Frame::new(0x321, IdType::Std, FrameFormat::Classic, &[2]).unwrap();
+        for _ in 0..10 {
+            jobs.send(Job::CanSend(pc, None)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        jobs.send(Job::StopPeriodic(1)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let r = rec.lock();
+        let pc_rows = r.msgs.iter().filter(|e| e.dir == Dir::Tx && e.frame.payload() == [2]).count();
+        let slot_rows = r.msgs.iter().filter(|e| e.dir == Dir::Tx && e.frame.payload() == [1]).count() as u64;
+        drop(r);
+        eprintln!(
+            "tx confirm: pc rows {pc_rows}, slot rows {slot_rows}, slot count {}",
+            slot_count.load(Ordering::Relaxed)
+        );
+        assert_eq!(pc_rows, 10, "PC sends recorded once each, by the device");
+        // 멈춘 바로 뒤 들어온 마지막 레코드는 줄만 남고 개수에는 안 들어갈 수 있다 (슬롯 기록을 먼저 지움). PC 의 10 개가
+        // 섞였다면 개수가 줄보다 많아진다
+        let n = slot_count.load(Ordering::Relaxed);
+        assert!(n <= slot_rows && slot_rows - n <= 1, "slot count {n} vs slot rows {slot_rows}");
     }
 
     /// 펌웨어 업데이트: 보드 흉내가 받아 두고 CRC 를 검사한 뒤 판이 바뀐다 (다시 붙으면 새 판).
