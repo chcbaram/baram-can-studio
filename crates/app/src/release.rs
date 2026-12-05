@@ -141,6 +141,9 @@ mod tests {
     #[ignore = "network"]
     fn live_fetch_and_download() {
         let r = fetch("chcbaram/stm32g4-fdcan", "STM32G4-FDCAN").unwrap();
+        for x in &r {
+            eprintln!("  {} {} asset={:?}", x.tag, x.date, x.asset.as_ref().map(|a| &a.name));
+        }
         let with_fw = r.iter().find(|x| x.asset.is_some()).expect("a release with firmware");
         eprintln!(
             "{} {} {} pre={}",
