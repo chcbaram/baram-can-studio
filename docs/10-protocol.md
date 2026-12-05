@@ -1,4 +1,6 @@
-# 10. stm32g4-fdcan USB CDC 프로토콜
+# 10. stm32g4-fdcan USB CDC 프로토콜 (판 1, 원본에서 읽은 기록)
+
+> **보드를 새로 만들거나 펌웨어를 고칠 때는 `15-device-protocol.md`(규격, 판 2)를 본다.** 이 문서는 원본 GUI 가 쓰던 판 1 을 읽어 낸 기록이다.
 
 > 원본 Python(`fdcan-gui/lib/*.py`)에서 읽어 낸 것. 코드는 `crates/proto`. 펌웨어 쪽 정의는
 > `stm32g4-fdcan/firmware/stm32g4-fdcan-fw/src/` 의 cmd 관련 파일에서 확인할 수 있다 (아직 대조하지 않았다).
