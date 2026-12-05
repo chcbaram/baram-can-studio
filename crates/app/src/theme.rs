@@ -422,6 +422,26 @@ pub fn section(ui: &mut egui::Ui, title: &str) -> egui::Rect {
     rect
 }
 
+/// 구역 제목 + 오른쪽 끝에 누를 수 있는 알림 글자 (예: 트레이스에 기록 필터가 걸려 있음). 눌리면 true.
+pub fn section_badge(ui: &mut egui::Ui, title: &str, badge: Option<(&str, Tone, &str)>) -> bool {
+    let bar = section(ui, title);
+    let Some((text, t, tip)) = badge else { return false };
+    let font = TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, tone(ui, t));
+    let pad = TEXT_INSET * 2.0;
+    let r = egui::Rect::from_min_max(
+        egui::pos2(bar.right() - galley.size().x - pad * 2.0, bar.top()),
+        egui::pos2(bar.right(), bar.bottom()),
+    );
+    let resp = ui.interact(r, ui.scope_id().with(("section_badge", title)), egui::Sense::click()).on_hover_text(tip);
+    let pos = egui::pos2(r.left() + pad, bar.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, tone(ui, t));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 /// 구역 제목 막대 오른쪽 끝의 작은 아이콘 단추 모양.
 #[derive(Clone, Copy)]
 pub enum BarIcon {

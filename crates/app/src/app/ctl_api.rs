@@ -239,7 +239,7 @@ impl App {
             "recording": recording, "replay": replay, "periodic": periodic,
             // 기록 필터가 걸려 있을 때: 규칙과 채널마다 버린 수
             "filter": self.capture_dropped().map(|d| json!({
-                "text": self.s.capture_filter,
+                "text": baram_can_core::capfilter::rows_to_text(&self.s.capture_rows),
                 "dropped": d.into_iter().map(|(n, c)| (n, json!(c))).collect::<serde_json::Map<String, Value>>(),
             })),
             "dbc": {"messages": self.s.signals.messages.len(), "signals": self.s.signals.signal_count()},
@@ -563,26 +563,24 @@ impl App {
     /// 기록 필터: `text` 를 주면 규칙을 바꾸고 켠다, `on` 으로 켜고 끈다, 둘 다 없으면 지금 상태만.
     /// 화면의 기록 필터 창과 같은 설정 (저장된다).
     fn ctl_filter(&mut self, req: &Value) -> Res {
-        let (old_text, old_on) = (self.s.capture_filter.clone(), self.s.capture_on);
+        // 글로 받은 규칙은 표의 줄로 바꾼다 (화면 창과 같은 설정, 저장된다)
+        let mut change = false;
         if let Some(text) = req["text"].as_str() {
-            self.s.capture_filter = text.to_string();
-            self.s.capture_on = true;
+            let rows = baram_can_core::capfilter::rows_from_text(text)
+                .map_err(|e| bad(format!("rule {}: '{}' not understood", e.index + 1, e.item)))?;
+            (self.s.capture_rows, self.s.capture_on, change) = (rows, true, true);
         }
         if let Some(on) = req["on"].as_bool() {
-            self.s.capture_on = on;
+            (self.s.capture_on, change) = (on, true);
         }
         // 바꿀 때만 다시 건다 (조회만 하면 버린 수를 그대로 둔다)
-        let change = req.get("text").is_some_and(|v| !v.is_null()) || req.get("on").is_some_and(|v| !v.is_null());
         if change {
-            if let Err((i, item)) = self.apply_capture_filter() {
-                (self.s.capture_filter, self.s.capture_on) = (old_text, old_on);
-                return Err(bad(format!("rule {}: '{item}' not understood", i + 1)));
-            }
+            self.apply_capture_filter();
         }
         let dropped: serde_json::Map<String, Value> =
             self.capture_dropped().unwrap_or_default().into_iter().map(|(n, c)| (n, json!(c))).collect();
         Ok(json!({
-            "text": self.s.capture_filter, "on": self.s.capture_on,
+            "text": baram_can_core::capfilter::rows_to_text(&self.s.capture_rows), "on": self.s.capture_on,
             "active": self.rec.lock().filter.is_some(), "dropped": dropped,
         }))
     }

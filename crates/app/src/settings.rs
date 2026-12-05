@@ -34,8 +34,8 @@ pub struct Settings {
     pub show_hw_ts: bool,
     /// 트레이스에 버스 오류 · 놓친 프레임 줄 (기본 켬).
     pub show_marks: bool,
-    /// 기록 필터 (candump 표기, `baram_can_core::capfilter`) 와 켬. 채널은 이름으로 적는다.
-    pub capture_filter: String,
+    /// 기록 필터 표의 줄들 (`baram_can_core::capfilter::Row`, 켠 줄만 규칙) 과 전체 켬. 채널은 이름으로 적는다.
+    pub capture_rows: Vec<baram_can_core::capfilter::Row>,
     pub capture_on: bool,
     /// 트레이스 기록 순번(Seq) 열 (기본 숨김).
     pub show_seq: bool,
@@ -74,7 +74,7 @@ impl Default for Settings {
             by_id: false,
             show_hw_ts: false,
             show_marks: true,
-            capture_filter: String::new(),
+            capture_rows: Vec::new(),
             capture_on: false,
             show_seq: false,
             show_log: true,

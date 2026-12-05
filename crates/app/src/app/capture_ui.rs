@@ -1,24 +1,32 @@
-//! 기록 필터 창 (Trace 메뉴 · 상태 줄의 FILTER). 규칙은 `baram_can_core::capfilter` (candump 표기).
-//! 고치는 대로 바로 건다 (틀린 동안은 지난 필터 그대로). 버린 수는 채널마다.
+//! 기록 필터 창 (Trace 메뉴 · TRACE 제목줄 · 상태 줄의 FILTER). 표의 한 줄이 규칙 하나 (켬 · 채널 · 남김/버림 · ID).
+//! 고치는 대로 바로 건다. 틀린 줄은 ID 칸이 빨갛고 빼고 건다. 규칙 판정은 `baram_can_core::capfilter`.
 
-use baram_can_core::capfilter::CapFilter;
+use baram_can_core::capfilter::{rows_to_text, CapFilter, Row};
+use baram_can_proto::can::{Frame, IdType};
 use eframe::egui;
 
 use super::App;
 use crate::theme::{self, Tone};
 
+/// 16진 ID 글: 표준은 3 자리, 확장은 8 자리 (확장은 4 자리 이상이어야 확장으로 읽는다).
+fn id_text(ext: bool, id: u32) -> String {
+    if ext {
+        format!("{id:08X}")
+    } else {
+        format!("{id:03X}")
+    }
+}
+
 impl App {
-    /// 설정의 규칙을 기록기에 건다 (켜져 있고 맞는 규칙이 있을 때만). 버린 수는 0 부터.
-    /// 틀린 규칙이면 Err (기록기의 필터는 그대로 둔다).
-    pub(super) fn apply_capture_filter(&mut self) -> Result<(), (usize, String)> {
-        let parsed = CapFilter::parse(&self.s.capture_filter).map_err(|e| (e.index, e.item))?;
+    /// 표의 켠 줄을 기록기에 건다 (전체 켬이고 맞는 줄이 있을 때만). 버린 수는 0 부터.
+    pub(super) fn apply_capture_filter(&mut self) {
+        let parsed = CapFilter::parse(&rows_to_text(&self.s.capture_rows)).unwrap_or_default();
         let mut r = self.rec.lock();
         r.filter = (self.s.capture_on && !parsed.is_empty()).then_some(parsed);
         r.dropped.clear();
-        Ok(())
     }
 
-    /// 채널마다 버린 수 (이름, 수) — 상태 줄 · 창에.
+    /// 채널마다 버린 수 (이름, 수) — 걸려 있을 때만. TRACE 제목줄 · 상태 줄 · 창에.
     pub(super) fn capture_dropped(&self) -> Option<Vec<(String, u64)>> {
         let r = self.rec.lock();
         r.filter.as_ref()?;
@@ -34,6 +42,14 @@ impl App {
         self.cap_win = true;
     }
 
+    /// 트레이스 줄 오른쪽 클릭: 이 ID 를 버림 / 이 ID 만 남김 줄로 더하고 켠다 (모든 채널).
+    pub(super) fn capture_add_id(&mut self, f: &Frame, drop: bool) {
+        let ids = id_text(f.id_type == IdType::Ext, f.id);
+        self.s.capture_rows.push(Row { on: true, ch: String::new(), drop, ids });
+        self.s.capture_on = true;
+        self.apply_capture_filter();
+    }
+
     pub(super) fn capture_dialog(&mut self, ctx: &egui::Context) {
         if !self.cap_win {
             return;
@@ -42,34 +58,107 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let dropped = self.capture_dropped();
+        let channels: Vec<String> = self.channels.iter().map(|c| c.cfg.alias.clone()).collect();
+        // 트레이스에 나온 ID (본 ID 에서 더하기): (확장, ID, DBC 이름)
+        let seen: Vec<(bool, u32, Option<String>)> = {
+            let r = self.rec.lock();
+            let mut v: Vec<(bool, u32)> = r.stats.iter().map(|(k, _)| (k.ext, k.id)).collect();
+            v.sort();
+            v.dedup();
+            v.into_iter().map(|(e, i)| (e, i, self.s.signals.find(e, i).map(|m| m.name.clone()))).collect()
+        };
         let place = std::mem::take(&mut self.cap_place);
         theme::window_centered(ctx, t.cap_title, &mut open, [520.0, 300.0], place, [true, false], |ui| {
             ui.horizontal(|ui| {
                 changed |= ui.checkbox(&mut self.s.capture_on, t.cap_on).changed();
-                let edit = egui::TextEdit::singleline(&mut self.s.capture_filter)
-                    .hint_text("100-1FF, ~7DF, CAN1:7E0:7F0")
-                    .desired_width(f32::INFINITY);
-                changed |= ui.add(edit).changed();
+                if let Some(d) = &dropped {
+                    theme::sep(ui);
+                    let list = if d.is_empty() {
+                        "0".to_string()
+                    } else {
+                        d.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(" · ")
+                    };
+                    ui.label(theme::text(ui, format!("{}: {list}", t.cap_dropped), Tone::Warn));
+                }
             });
-            // 해석 결과: 규칙 수 또는 틀린 곳
-            match CapFilter::parse(&self.s.capture_filter) {
-                Ok(f) => ui.label(theme::text(ui, (t.cap_rules)(f.len()), Tone::Dim)),
-                Err(e) => ui.label(theme::text(ui, (t.cap_bad)(e.index, &e.item), Tone::Err)),
-            };
-            if let Some(d) = &dropped {
-                let list = if d.is_empty() {
-                    "0".to_string()
-                } else {
-                    d.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(" · ")
-                };
-                ui.label(theme::text(ui, format!("{}: {list}", t.cap_dropped), Tone::Info));
+            ui.add_space(4.0);
+            let mut remove = None;
+            egui::Grid::new("cap_rows").num_columns(5).striped(true).show(ui, |ui| {
+                ui.label("");
+                theme::head(ui, t.cap_h_ch);
+                theme::head(ui, t.cap_h_act);
+                theme::head(ui, "ID");
+                ui.label("");
+                ui.end_row();
+                for (i, row) in self.s.capture_rows.iter_mut().enumerate() {
+                    changed |= ui.checkbox(&mut row.on, "").changed();
+                    let shown = if row.ch.is_empty() { t.cap_all_ch.to_string() } else { row.ch.clone() };
+                    egui::ComboBox::from_id_salt(("cap_ch", i)).width(90.0).selected_text(shown).show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut row.ch, String::new(), t.cap_all_ch).changed();
+                        for c in &channels {
+                            changed |= ui.selectable_value(&mut row.ch, c.clone(), c).changed();
+                        }
+                    });
+                    let act = if row.drop { t.cap_drop } else { t.cap_keep };
+                    egui::ComboBox::from_id_salt(("cap_act", i)).width(70.0).selected_text(act).show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut row.drop, false, t.cap_keep).changed();
+                        changed |= ui.selectable_value(&mut row.drop, true, t.cap_drop).changed();
+                    });
+                    // ID 칸: 틀리면 빨갛게 (빈 칸은 아직 쓰는 중이라 그대로)
+                    let bad = !row.ids.trim().is_empty() && !row.valid();
+                    let mut edit = egui::TextEdit::singleline(&mut row.ids).hint_text("100-1FF");
+                    if bad {
+                        edit = edit.text_color(theme::tone(ui, Tone::Err));
+                    }
+                    // 표 칸 안에서는 desired_width 가 먹지 않아 크기를 정해 둔다 (확장 범위 17 자가 들어가게)
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0')) * 18.0 + 12.0;
+                    let r = ui.add_sized([w, ui.spacing().interact_size.y], edit);
+                    changed |= r.changed();
+                    if bad {
+                        r.on_hover_text(t.cap_bad_id);
+                    }
+                    if ui.small_button("×").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(i) = remove {
+                self.s.capture_rows.remove(i);
+                changed = true;
             }
+            ui.horizontal(|ui| {
+                if ui.button(t.cap_add_row).clicked() {
+                    self.s.capture_rows.push(Row::default());
+                }
+                // 본 ID 에서 더하기: 고르면 그 ID 를 남김 줄로 (동작은 표에서 바꾼다)
+                ui.add_enabled_ui(!seen.is_empty(), |ui| {
+                    ui.menu_button(t.cap_add_seen, |ui| {
+                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                            for (ext, id, name) in &seen {
+                                let label = match name {
+                                    Some(n) => format!("{}  {n}", id_text(*ext, *id)),
+                                    None => id_text(*ext, *id),
+                                };
+                                if ui.button(label).clicked() {
+                                    self.s.capture_rows.push(Row { ids: id_text(*ext, *id), ..Default::default() });
+                                    changed = true;
+                                    ui.close();
+                                }
+                            }
+                        });
+                    })
+                    .response
+                    .on_hover_text(t.cap_add_seen_tip);
+                });
+            });
+            ui.add_space(4.0);
             theme::inset(ui, |ui| ui.label(theme::text(ui, t.cap_help, Tone::Dim)));
         });
         self.cap_win = open;
         if changed {
-            // 틀린 동안은 걸지 않는다 (위에 빨갛게 보인다)
-            let _ = self.apply_capture_filter();
+            self.apply_capture_filter();
         }
     }
 }

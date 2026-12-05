@@ -298,7 +298,7 @@ impl App {
         };
         app.scan();
         // 저장된 기록 필터 (틀린 규칙이면 걸지 않는다: 창에서 빨갛게 보인다)
-        let _ = app.apply_capture_filter();
+        app.apply_capture_filter();
         app.apply_shot_options();
         if app.shot.is_none() {
             match crate::ctl::start(cc.egui_ctx.clone()) {
@@ -420,9 +420,9 @@ impl App {
         }
         // _CAPTURE: 기록 필터를 걸고 창을 연다 (데모 기록을 만든 뒤라 버린 수는 예로)
         if let Some(rules) = self.shot.as_ref().and_then(|s| s.capture.clone()) {
-            (self.s.capture_filter, self.s.capture_on) = (rules, true);
+            (self.s.capture_rows, self.s.capture_on) = (baram_can_core::capfilter::split_rows(&rules), true);
             self.open_capture_win();
-            let _ = self.apply_capture_filter();
+            self.apply_capture_filter();
             let mut r = self.rec.lock();
             r.dropped.insert(1, 1234);
             r.dropped.insert(2, 56);
@@ -1962,7 +1962,11 @@ impl App {
 
     fn msg_table(&mut self, ui: &mut egui::Ui) {
         let t = self.t();
-        theme::section(ui, t.s_trace);
+        // 기록 필터가 걸려 있으면 제목줄에 바로 보인다 (모르고 걸러진 기록을 보지 않게). 누르면 필터 창
+        let badge = self.capture_dropped().map(|d| (t.cap_badge)(d.iter().map(|x| x.1).sum()));
+        if theme::section_badge(ui, t.s_trace, badge.as_deref().map(|b| (b, Tone::Warn, t.cap_tip))) {
+            self.open_capture_win();
+        }
         let finder = Finder::new(&self.find);
         let paused = self.paused();
         let replay = self.replay.is_some();
@@ -2104,6 +2108,7 @@ impl App {
         heads.extend([t.h_type, t.h_len]);
         // 줄 오른쪽 클릭 → 송신 목록에 추가. 표를 다 그린 뒤(잠금을 푼 뒤) 더한다.
         let mut add: Option<(String, Frame)> = None;
+        let mut cap_add: Option<(Frame, bool)> = None;
         let mut hover: Option<graph::Highlight> = None;
         let (z, data_w) = Self::table_sizes(ui, &r.stats);
         // 좁은 창에서 오른쪽 열(데이터)이 잘리지 않게 가로로 스크롤한다
@@ -2267,6 +2272,13 @@ impl App {
                             add = Some((ch, frame));
                             ui.close();
                         }
+                        // 기록 필터에 이 ID (버림 · 이것만 남김)
+                        for (label, drop) in [(t.cap_ctx_drop, true), (t.cap_ctx_keep, false)] {
+                            if ui.button(label).clicked() {
+                                cap_add = Some((frame, drop));
+                                ui.close();
+                            }
+                        }
                     });
                 });
             });
@@ -2278,6 +2290,9 @@ impl App {
         self.trace_hover = hover_idx;
         if let Some((ch, f)) = add {
             self.add_tx_from(ch, f);
+        }
+        if let Some((f, drop)) = cap_add {
+            self.capture_add_id(&f, drop);
         }
     }
 
@@ -2323,6 +2338,7 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 
         let mut add: Option<(String, Frame)> = None;
+        let mut cap_add: Option<(Frame, bool)> = None;
         let mut hover: Option<graph::Highlight> = None;
         let mut define: Option<Frame> = None;
         let mut toggle: Option<Key> = None;
@@ -2492,6 +2508,12 @@ impl App {
                             define = Some(st.frame);
                             ui.close();
                         }
+                        for (label, drop) in [(t.cap_ctx_drop, true), (t.cap_ctx_keep, false)] {
+                            if ui.button(label).clicked() {
+                                cap_add = Some((st.frame, drop));
+                                ui.close();
+                            }
+                        }
                     });
                 });
             });
@@ -2513,6 +2535,9 @@ impl App {
         }
         if let Some((ch, f)) = add {
             self.add_tx_from(ch, f);
+        }
+        if let Some((f, drop)) = cap_add {
+            self.capture_add_id(&f, drop);
         }
         if let Some(f) = define {
             self.edit_message_for(&f);
@@ -2889,7 +2914,13 @@ impl App {
                 theme::sep(ui);
                 let n: u64 = d.iter().map(|x| x.1).sum();
                 let per: Vec<String> = d.iter().map(|(c, k)| format!("{c} {k}")).collect();
-                let tip = format!("{}\n\n{}\n{}: {}", t.cap_tip, self.s.capture_filter, t.cap_dropped, per.join(" · "));
+                let tip = format!(
+                    "{}\n\n{}\n{}: {}",
+                    t.cap_tip,
+                    baram_can_core::capfilter::rows_to_text(&self.s.capture_rows),
+                    t.cap_dropped,
+                    per.join(" · ")
+                );
                 let r = ui.add(
                     egui::Label::new(theme::text(ui, format!("FILTER {n}"), Tone::Info)).sense(egui::Sense::click()),
                 );

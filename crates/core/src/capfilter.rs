@@ -138,6 +138,76 @@ impl CapFilter {
     }
 }
 
+/// 기록 필터 창의 표 한 줄 (규칙 하나). 켠 줄만 규칙이 된다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Row {
+    pub on: bool,
+    /// 채널 이름, 비면 모든 채널.
+    pub ch: String,
+    /// 버릴 것 (아니면 남길 것).
+    pub drop: bool,
+    /// `123` · `100-1FF` · `7E0:7F0`.
+    pub ids: String,
+}
+
+impl Default for Row {
+    fn default() -> Self {
+        Self { on: true, ch: String::new(), drop: false, ids: String::new() }
+    }
+}
+
+impl Row {
+    /// 규칙 글 하나 (`CAN1:~100-1FF`).
+    pub fn token(&self) -> String {
+        let mut s = String::new();
+        if !self.ch.is_empty() {
+            s.push_str(&self.ch);
+            s.push(':');
+        }
+        if self.drop {
+            s.push('~');
+        }
+        s.push_str(self.ids.trim());
+        s
+    }
+    /// 이 줄이 맞는 규칙인가 (빈 ID 칸은 틀림).
+    pub fn valid(&self) -> bool {
+        !self.ids.trim().is_empty() && CapFilter::parse(&self.token()).is_ok_and(|f| f.len() == 1)
+    }
+}
+
+/// 켠 줄 중 맞는 것만 이어 붙인 규칙 글 (틀린 줄은 빼고 건다).
+pub fn rows_to_text(rows: &[Row]) -> String {
+    let v: Vec<String> = rows.iter().filter(|r| r.on && r.valid()).map(Row::token).collect();
+    v.join(", ")
+}
+
+/// 규칙 글 → 줄 (ctl). 틀린 규칙이 있으면 Err.
+pub fn rows_from_text(text: &str) -> Result<Vec<Row>, ParseError> {
+    CapFilter::parse(text)?;
+    Ok(split_rows(text))
+}
+
+/// 규칙 글 → 줄, 맞는지 보지 않고 (틀린 줄은 창에서 빨갛게).
+pub fn split_rows(text: &str) -> Vec<Row> {
+    text.split([',', ' ', '\t', '\n'])
+        .filter(|s| !s.is_empty())
+        .map(|item| {
+            let (ch, rest) = match item.split_once(':') {
+                Some((c, r)) if !is_hex(c.trim_start_matches('~')) => (c.to_string(), r),
+                _ => (String::new(), item),
+            };
+            let (drop, ids) = match rest.strip_prefix('~') {
+                Some(b) => (true, b),
+                None => (false, rest),
+            };
+            Row { on: true, ch, drop, ids: ids.to_string() }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +274,22 @@ mod tests {
         assert!(CapFilter::parse("200-100").is_err(), "range backwards");
         assert!(CapFilter::parse("100-18DA0000").is_err(), "mixed id types");
         assert!(CapFilter::parse("CAN1:").is_err());
+    }
+
+    #[test]
+    fn rows() {
+        let rows = rows_from_text("100-1FF, CAN1:~7DF, Body:7E0:7F0").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], Row { on: true, ch: "CAN1".into(), drop: true, ids: "7DF".into() });
+        assert_eq!(rows[2], Row { on: true, ch: "Body".into(), drop: false, ids: "7E0:7F0".into() });
+        assert_eq!(rows_to_text(&rows), "100-1FF, CAN1:~7DF, Body:7E0:7F0");
+        // 끈 줄 · 틀린 줄 · 빈 줄은 빠진다
+        let mut r = rows.clone();
+        r[0].on = false;
+        r.push(Row { ids: "xyz".into(), ..Default::default() });
+        r.push(Row::default());
+        assert!(!r[3].valid() && !r[4].valid());
+        assert_eq!(rows_to_text(&r), "CAN1:~7DF, Body:7E0:7F0");
+        assert!(rows_from_text("100, xyz").is_err());
     }
 }
