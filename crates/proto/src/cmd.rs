@@ -35,3 +35,7 @@ pub const CAN_GET_FILTER: u16 = 0x0115;
 
 /// 장치 정보 (판 2). 판 1 보드는 `ERR_CMD_NO_CMD` 로 답한다.
 pub const DEV_INFO: u16 = 0x0120;
+/// 받은 프레임 묶음 (RX2, TYPE=CAN).
+pub const CAN_RX: u16 = 0x0121;
+/// 수 · 놓친 수 (RX2, TYPE=EVENT).
+pub const CAN_STAT: u16 = 0x0122;

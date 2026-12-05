@@ -34,6 +34,9 @@ pub struct Recorder {
     pub logger: Option<FileLogger>,
     /// 기록을 지우거나 파일로 바꿀 때마다 올린다. 기록을 따라 만드는 것(그래프)이 처음부터 다시 만들 때를 안다.
     pub generation: u64,
+    /// 마지막으로 넣은 시각. 기록은 시각 순이어야 하므로(찾기 · 리플레이가 이분 탐색) 이보다 앞선 시각은 이것으로 올린다.
+    /// 보드 시각(RX2)을 쓰는 장치가 늦게 도착한 묶음을 넣거나, PC 시각으로 찍은 TX 줄 뒤에 그보다 앞선 수신이 올 때 (1 ms 안쪽).
+    last_t: u64,
 }
 
 /// 받는 대로 파일에 쓴다 (기록 링 버퍼와 별개, 일시정지와 무관).
@@ -66,6 +69,8 @@ pub struct Bus {
 impl Recorder {
     /// 프레임 하나. 시각은 `Clock::now_us` 로 찍은 것.
     pub fn record(&mut self, t_us: u64, ch: ChId, dir: Dir, f: Frame) {
+        let t_us = t_us.max(self.last_t);
+        self.last_t = t_us;
         // 부하 · 디스크 기록은 일시정지와 상관없이 (버스에서는 계속 일어나고 있으므로).
         if let Some(b) = self.bus.get_mut(&ch) {
             b.meter.add(t_us, frame_time_ns(&f, b.nominal_bps, b.data_bps));
@@ -86,6 +91,7 @@ impl Recorder {
 
     pub fn clear(&mut self) {
         self.generation += 1;
+        self.last_t = 0;
         self.msgs.clear();
         self.stats.clear();
         for b in self.bus.values_mut() {
@@ -158,6 +164,7 @@ impl Shared {
             names: HashMap::new(),
             logger: None,
             generation: 0,
+            last_t: 0,
         };
         let epoch_unix_us = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
         Self { rec: Arc::new(Mutex::new(rec)), epoch: Instant::now(), epoch_unix_us }
@@ -194,6 +201,14 @@ impl Shared {
     }
 
     /// 수신 묶음 하나를 같은 시각으로 넣는다 (잠금 한 번).
+    /// 장치가 찍은 시각으로 넣는다 (RX2: 프레임 시작 시각을 앱 시간 축으로 옮긴 것). 잠금 한 번.
+    pub fn record_rx_at(&self, ch: ChId, frames: &[(u64, Frame)]) {
+        let mut r = self.lock();
+        for (t, f) in frames {
+            r.record(*t, ch, Dir::Rx, *f);
+        }
+    }
+
     pub fn record_rx(&self, ch: ChId, frames: &[Frame]) {
         if frames.is_empty() {
             return;

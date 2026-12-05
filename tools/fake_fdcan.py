@@ -13,6 +13,10 @@ LOOPBACK 모드면 받은 CAN_DATA 를 그대로 돌려준다.
 
     FAKE_FDCAN_RATE=20000 python3 tools/fake_fdcan.py   # 고부하 시험
 
+FAKE_FDCAN_V2=1 이면 프로토콜 판 2 보드처럼: DEV_INFO 에 답하고(기능 비트에 RX2), CAN_OPEN 옵션 비트 2 로 열면
+받은 프레임을 µs 시각 레코드 묶음 CAN_RX(0x0121)로 보내고 1 초마다 CAN_STAT(0x0122)을 보낸다.
+고부하(FAKE_FDCAN_RATE) 프레임의 시각은 n / rate 초 (간격이 정확해서 받는 쪽이 시각을 시험할 수 있다).
+
 FAKE_FDCAN_RATE 를 주면 CAN 이 열려 있는 동안 초당 그만큼 ID 0x200 프레임을 보낸다.
 데이터 앞 4 바이트가 0 부터 1 씩 늘어나는 카운터라, 받는 쪽에서 빠진 프레임을 찾을 수 있다.
 """
@@ -24,7 +28,10 @@ import time
 import tty
 
 STX0, STX1 = 0x02, 0xFD
-T_CMD, T_RESP, T_LOG, T_CAN = 0x00, 0x01, 0x03, 0x05
+T_CMD, T_RESP, T_EVENT, T_LOG, T_CAN = 0x00, 0x01, 0x02, 0x03, 0x05
+DEV_INFO, CAN_RX, CAN_STAT = 0x0120, 0x0121, 0x0122
+V2 = os.environ.get("FAKE_FDCAN_V2", "0") not in ("", "0")
+DLC_TO_LEN = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64]
 BOOT_VERSION, BOOT_LED = 0x0001, 0x0010
 CAN_OPEN, CAN_CLOSE, CAN_DATA = 0x0110, 0x0111, 0x0112
 CAN_SET_FILTER, CAN_GET_FILTER = 0x0114, 0x0115
@@ -45,6 +52,19 @@ def crc16(data):
 def packet(ptype, cmd, err, data=b""):
     b = bytes([STX0, STX1, ptype]) + struct.pack("<HHH", cmd, err, len(data)) + data
     return b + bytes([(-sum(b)) & 0xFF])
+
+
+def dev_info():
+    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80  # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2
+    return (struct.pack("<HBBII", 2, 1, 0, feats, 80_000_000) + bytes(range(12))
+            + b"STM32G4-FDCAN".ljust(32, b"\0") + b"V-FAKE-2".ljust(32, b"\0") + struct.pack("<I", 97280))
+
+
+def record(t_us, can_data):
+    # CAN_DATA(판 1) 몸체 <HBBBIB + data> → RX2 레코드 <IIBB + data>
+    _, frame, id_type, dlc, cid, length = struct.unpack("<HBBBIB", can_data[:10])
+    flags = (1 if id_type else 0) | (2 if frame else 0) | (4 if frame == 2 else 0)
+    return struct.pack("<IIBB", t_us & 0xFFFFFFFF, cid, flags, dlc) + can_data[10:10 + length]
 
 
 def firmver(ver, name, addr):
@@ -90,6 +110,34 @@ def main():
     flood_n, flood_t0 = 0, None
     firm = ("V1.0.0", "STM32G4-FDCAN-FW")
     staging = bytearray()
+    rx2, t0, stat_t, rx_n = False, time.time(), 0.0, 0
+    us = lambda: int((time.time() - t0) * 1e6)
+
+    def send_rx(bodies_with_t):
+        # 판 1 이면 CAN_DATA 하나씩, RX2 면 480 B 까지 묶어서
+        nonlocal rx_n
+        rx_n += len(bodies_with_t)
+        out = bytearray()
+        if not rx2:
+            for _, b in bodies_with_t:
+                out += packet(T_CAN, CAN_DATA, 0, b)
+        else:
+            batch = b""
+            for t, b in bodies_with_t:
+                r = record(t, b)
+                if len(batch) + len(r) > 480:
+                    out += packet(T_CAN, CAN_RX, 0, batch)
+                    batch = b""
+                batch += r
+            if batch:
+                out += packet(T_CAN, CAN_RX, 0, batch)
+        view = memoryview(bytes(out))
+        while view:
+            try:
+                view = view[os.write(master, view):]
+            except BlockingIOError:
+                select.select([], [master], [], 0.01)
+
     while True:
         r, _, _ = select.select([master], [], [], 0.001 if rate and can_open else 0.05)
         if r:
@@ -125,9 +173,13 @@ def main():
                         _, fw_addr, _, _, _ = struct.unpack("<IIIII", bytes(staging[:20]))
                         _, ver, name, _ = struct.unpack("<I32s32sI", bytes(staging[fw_addr + 1024:fw_addr + 1096]))
                         firm = (ver.rstrip(b"\0").decode(), name.rstrip(b"\0").decode())
+                    elif cmd == DEV_INFO and V2:
+                        resp = dev_info()
                     elif cmd == CAN_OPEN:
                         mode = d[0]
                         can_open = True
+                        rx2 = V2 and len(d) >= 5 and bool(d[4] & 0x04)
+                        rx_n, stat_t = 0, 0.0
                     elif cmd == CAN_CLOSE:
                         can_open = False
                     elif cmd == CAN_SET_FILTER:
@@ -140,24 +192,21 @@ def main():
                         err = 0x0023  # ERR_CMD_NO_CMD
                     os.write(master, packet(T_RESP, cmd, err, resp))
                 elif ptype == T_CAN and cmd == CAN_DATA and can_open and mode == 2:
-                    os.write(master, packet(T_CAN, CAN_DATA, 0, d))
+                    send_rx([(us(), d)])
         if rate and can_open:
             # 지금까지 보냈어야 할 개수만큼 한 번에 써서 초당 rate 를 맞춘다.
             if flood_t0 is None:
                 flood_t0 = time.time()
             due = int((time.time() - flood_t0) * rate) - flood_n
             if due > 0:
-                out = bytearray()
+                base = int((flood_t0 - t0) * 1e6)
+                items = []
                 for _ in range(min(due, 2000)):
                     hdr = struct.pack("<HBBBIB", flood_n & 0xFFFF, 0, 0, 8, 0x200, 8)
-                    out += packet(T_CAN, CAN_DATA, 0, hdr + struct.pack("<I", flood_n & 0xFFFFFFFF) + b"\x00" * 4)
+                    body = hdr + struct.pack("<I", flood_n & 0xFFFFFFFF) + b"\x00" * 4
+                    items.append((base + flood_n * 1_000_000 // rate, body))
                     flood_n += 1
-                view = memoryview(out)
-                while view:
-                    try:
-                        view = view[os.write(master, view):]
-                    except BlockingIOError:
-                        select.select([], [master], [], 0.01)
+                send_rx(items)
         if not can_open:
             flood_n, flood_t0 = 0, None
         if can_open and time.time() >= next_rx:
@@ -165,7 +214,10 @@ def main():
             counter = (counter + 1) & 0xFFFFFFFF
             body = struct.pack("<I", counter) + b"\x00" * 4
             hdr = struct.pack("<HBBBIB", counter & 0xFFFF, 0, 0, 8, 0x100, 8)
-            os.write(master, packet(T_CAN, CAN_DATA, 0, hdr + body))
+            send_rx([(us(), hdr + body)])
+        if can_open and rx2 and time.time() >= stat_t:
+            stat_t = time.time() + 1.0
+            os.write(master, packet(T_EVENT, CAN_STAT, 0, struct.pack("<7I", us() & 0xFFFFFFFF, rx_n, 0, 0, 0, 0, 0)))
 
 
 if __name__ == "__main__":

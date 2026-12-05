@@ -160,6 +160,9 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 실제 보드: 혼자 NORMAL 주기 송신 → TEC 104 WARNING → 128 PASSIVE (ack) 를 화면 · 로그로 확인. 이때 자동 재전송이면 송신 FIFO 가 안 비어 펌웨어가 프레임마다 10 ms 기다리며 USB 를 못 읽고, PC 쓰기(20 ms)가 시간 초과로 주기 송신이 멈췄다 → FW V251205R2: PASSIVE · BUS-OFF 면 기다리지 않고 버림, 앱: 쓰기 대기 500 ms (읽기와 따로), 시간 초과 문구
 - [x] (2026-12-05) V251205R2 실제 보드: NORMAL 혼자 ctl 송신 60 개 실패 0, TEC 128 PASSIVE 에서 멈춤, 그 상태에서도 명령(close · open) 응답. 다시 열어도 PASSIVE(TEC 128) 가 남는 것을 찾음 → FW V251205R3: 열 때 FDCAN 주변장치 리셋. 실제 보드 확인: 25 개 → PASSIVE(TEC 128) → 닫고 열기 → ACTIVE · TEC 0
 - [ ] 실제 보드(V251205R1 올림)로 확인: ~~연결 시 DEV_INFO · 모델 보임~~ (됨, ctl status: model STM32G4-FDCAN · proto 2 · LOOPBACK 송수신 · 버스 상태 ACTIVE), 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
+- [x] (2026-12-05) 정밀 수신 RX2 (A1 µs 시각 · A2 놓친 수 · A5 묶음 + F10, 규격 8.1): FW V251205R4 (`studio-v2`, 릴리스 안 함) — TIM3 을 FDCAN 외부 시각으로 SOF µs, TIM2 로 32 비트, `CAN_RX` 레코드 묶음(1 ms · 480 B), `CAN_STAT` 1 초마다 + 놓치면 바로, USB 큐에 자리가 있을 때만 넣기. 앱: `proto::rx2` (레코드 · STAT · u32 이어 붙이기, 바이트 시험), fdcan 이 `Caps::rx2` 면 열 때 옵션 비트 2, 보드 시각 → 앱 시간 축(최소 지연 기준, 10 초마다 고침), 기록은 시각 순(앞선 시각은 마지막 시각으로 올림), 놓친 수는 로그 + 상태 줄 `LOST n` (가리키면 나눔) + ctl status `stat`. 보드 흉내 `FAKE_FDCAN_V2=1`, 시험 `rx2_board_timestamps` (2 만 / s, 빠짐 0, Δt 50 µs 99.9 %). 캡처 `_LOST=n`
+- [ ] 실제 보드에 V251205R4 올려 확인: LOOPBACK 주기 송신 10 ms 의 수신 Δt 가 10.000 ms 근처인지 (SOF 시각, TIM3 이 FDCAN 외부 시각인지), 고부하에서 LOST
+- [ ] 트레이스에 "lost N" 줄 (B7 오류 줄과 같은 방식으로)
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 
 ### S3. ~~RS485 탭~~ — 하지 않음 (2026-11-29). CAN 전용 분석기로 정했다. `proto::rs485` 도 지웠다

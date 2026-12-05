@@ -391,6 +391,7 @@ impl Device for VirtualDev {
             led: true,
             bus_state: true,
             open_flags: true,
+            rx2: false,
         }
     }
 

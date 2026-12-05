@@ -16,6 +16,8 @@ pub mod feature {
     pub const FW_UPDATE: u32 = 1 << 5;
     /// `CAN_OPEN` 다섯째 바이트 (자동 재전송 · bus-off 복구).
     pub const OPEN_FLAGS: u32 = 1 << 6;
+    /// 정밀 수신: µs 시각 · 묶음 `CAN_RX` · `CAN_STAT`.
+    pub const RX2: u32 = 1 << 7;
 }
 
 /// `DEV_INFO` 응답 (92 B 이상, 뒤에 더 붙은 것은 무시).
@@ -166,6 +168,7 @@ mod tests {
             baud_data: Bitrate::M2,
             retransmit: true,
             manual_recovery: false,
+            rx2: false,
         };
         let mut d = [0u8; 5];
         assert_eq!(o.encode_flags(&mut d).unwrap(), 5);

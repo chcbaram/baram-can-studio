@@ -155,6 +155,8 @@ impl ChCfg {
             baud_data: Bitrate::ALL[(self.data as usize).min(7)],
             retransmit: self.retransmit,
             manual_recovery: !self.bus_off_auto,
+            // 정밀 수신은 백엔드가 장치를 보고 켠다
+            rx2: false,
         }
     }
 

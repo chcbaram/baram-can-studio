@@ -104,6 +104,8 @@ struct Channel {
     bus: Option<BusStatus>,
     /// 펌웨어 업데이트 진행 (창을 닫아도 남는다).
     fw: Option<fw_ui::FwRun>,
+    /// 장치가 센 수 · 놓친 수 (`Caps::rx2`, 버스를 연 뒤로).
+    stat: Option<baram_can_proto::rx2::Stat>,
 }
 
 impl Channel {
@@ -407,6 +409,7 @@ impl App {
             led: true,
             bus_state: true,
             open_flags: true,
+            rx2: true,
         };
         // _CHANNELS: 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때)
         let n = self.shot.as_ref().and_then(|s| s.channels).unwrap_or(2).clamp(1, 32);
@@ -469,6 +472,13 @@ impl App {
                 retry_at: None,
                 bus,
                 fw: None,
+                // _LOST=n: CAN2 이 놓친 수
+                stat: self.shot.as_ref().and_then(|s| s.lost).filter(|_| id == 2).map(|n| baram_can_proto::rx2::Stat {
+                    lost_hw: n / 4,
+                    lost_queue: 0,
+                    lost_usb: n - n / 4,
+                    ..Default::default()
+                }),
             });
         }
         // _BUS 면 상태를 바꾼 CAN2 를 골라 둔다 (Channel 메뉴 · 왼쪽 칸이 그 채널을 보인다)
@@ -832,6 +842,7 @@ impl App {
             retry_at: None,
             bus: None,
             fw: None,
+            stat: None,
         });
         self.sel_ch = Some(id);
     }
@@ -948,6 +959,7 @@ impl App {
                         c.info = None;
                         c.hw_filter = None;
                         c.bus = None;
+                        c.stat = None;
                     }
                     if was == Some(ChState::Online) {
                         let more = if waiting { " (reconnects when the device is back)" } else { "" };
@@ -961,6 +973,8 @@ impl App {
                         if !o {
                             c.bus = None;
                         }
+                        // 장치의 수는 열 때 0 부터
+                        c.stat = None;
                     }
                     self.rec.lock().set_bus(id, if o { rates } else { None });
                 }
@@ -968,6 +982,25 @@ impl App {
                     if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
                         rt.on = false;
                         rt.sent = None;
+                    }
+                }
+                // 놓친 것이 늘면 로그에 (몇 개 · 어디서)
+                Event::Stat(st) => {
+                    let before = self.ch(id).and_then(|c| c.stat).map_or(0, |p| p.lost());
+                    if let Some(c) = self.ch_mut(id) {
+                        c.stat = Some(st);
+                    }
+                    if st.lost() > before {
+                        self.logln(
+                            Lvl::Warn,
+                            format!(
+                                "{name}: lost {} frame(s) (controller {}, board queue {}, USB {})",
+                                st.lost() - before,
+                                st.lost_hw,
+                                st.lost_queue,
+                                st.lost_usb
+                            ),
+                        );
                     }
                 }
                 Event::FwProgress { step, done, total } => self.fw_progress(id, step, done, total),
@@ -2469,6 +2502,8 @@ impl App {
                 tip: Option<String>,
                 counts: Option<(String, Tone)>,
                 load: Option<(String, Tone, f32)>,
+                /// 놓친 수 (0 이 아닐 때) · 가리키면 나눈 값
+                lost: Option<(String, String)>,
             }
             let items: Vec<Item> = self
                 .channels
@@ -2485,7 +2520,11 @@ impl App {
                     let load = load.map(|((pct, fps), peak)| {
                         (format!("{pct:.1}%  {fps:.0}/s"), if pct > 70.0 { Tone::Warn } else { Tone::Normal }, peak)
                     });
-                    Item { on, st, tone, alias: c.cfg.alias.clone(), tip: c.bus_tip(t), counts, load }
+                    let lost = c
+                        .stat
+                        .filter(|s| c.can_open && s.lost() > 0)
+                        .map(|s| (format!("LOST {}", s.lost()), (t.lost_tip)(s.lost_hw, s.lost_queue, s.lost_usb)));
+                    Item { on, st, tone, alias: c.cfg.alias.clone(), tip: c.bus_tip(t), counts, load, lost }
                 })
                 .collect();
             let font = egui::TextStyle::Body.resolve(ui.style());
@@ -2493,8 +2532,14 @@ impl App {
             let tw = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE).size().x;
             let gap = ui.spacing().item_spacing.x;
             let short_w = |i: &Item| {
-                let n = if i.counts.is_some() { 5.0 } else { 4.0 };
-                tw("●") + tw(&i.alias) + tw(i.st) + i.counts.as_ref().map_or(0.0, |c| tw(&c.0)) + tw("│") + gap * n
+                let n = 4.0 + i.counts.is_some() as u8 as f32 + i.lost.is_some() as u8 as f32;
+                tw("●")
+                    + tw(&i.alias)
+                    + tw(i.st)
+                    + i.counts.as_ref().map_or(0.0, |c| tw(&c.0))
+                    + i.lost.as_ref().map_or(0.0, |l| tw(&l.0))
+                    + tw("│")
+                    + gap * n
             };
             let full_w = |i: &Item| short_w(i) + i.load.as_ref().map_or(0.0, |l| tw(&l.0) + gap);
             // 오른쪽에 남길 자리: 실제로 뒤에 붙을 RX · TX 와 상태 글자들 (+ 여유)
@@ -2542,6 +2587,9 @@ impl App {
                     let tip = i.tip.as_deref().unwrap_or("");
                     ui.label(theme::text(ui, c, *tone)).on_hover_text(format!("TEC/REC\n{tip}"));
                 }
+                if let Some((l, tip)) = &i.lost {
+                    ui.label(theme::text(ui, l, Tone::Warn)).on_hover_text(tip);
+                }
                 match &i.load {
                     Some((l, tone, peak)) if full => {
                         ui.label(theme::text(ui, l, *tone)).on_hover_text((t.load_tip)(*peak));
@@ -2561,6 +2609,9 @@ impl App {
                         let mut s = format!("{} {}", i.alias, i.st);
                         if let Some((c, _)) = &i.counts {
                             s += &format!(" {c}");
+                        }
+                        if let Some((l, _)) = &i.lost {
+                            s += &format!(" {l}");
                         }
                         if let Some((l, _, _)) = &i.load {
                             s += &format!("  {l}");

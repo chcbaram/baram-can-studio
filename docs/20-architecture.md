@@ -55,6 +55,9 @@ tools/fake_fdcan.py          보드 흉내 (pty)
 - 펌웨어 업데이트 `Job::FwUpdate`: 작업 스레드가 버스를 닫고 규격 7.2 순서로 보낸다 (`Event::FwProgress` 로 진행, `FwDone`).
   보드가 다시 시작하면 연결이 끊기고 자동 다시 연결로 붙는다. 화면(`app/fw_ui.rs`)은 그동안 채널을 UPDATING 으로 두고,
   다시 붙으면 `BOOT_VERSION` 의 판이 파일의 판과 같은지 본다 (30 초 안에 안 붙으면 실패).
+- 정밀 수신 (RX2, `Caps::rx2`): 보드가 프레임 시작 시각(µs)을 찍어 묶어 보내면 수신 스레드가 이어 붙여(u32 → u64) 앱 시간 축으로
+  옮긴다 (`BoardClock`: 받은 시각 − 보드 시각의 최솟값, 10 초마다 고침) → `Recorder::record_rx_at`. 기록은 시각 순이어야 하므로
+  마지막 시각보다 앞선 것은 마지막 시각으로 올린다 (여러 장치 · PC 시각 TX 줄과 섞일 때, 1 ms 안쪽). 놓친 수는 `Event::Stat`.
 - 펌웨어 릴리스 받기 (`release.rs`): 업데이트 창에서 누를 때만 따로 띄운 스레드가 GitHub API 를 부르고, 결과를
   `Arc<Mutex<Fetch>>` 에 넣고 화면을 깨운다. 앱을 켤 때 묻지 않는다 (인터넷 없는 곳에서도 그대로).
 - 버스 상태: `Caps::bus_state` 인 장치는 상태(active · warning · passive · bus-off)와 TEC · REC · 마지막 오류 종류가

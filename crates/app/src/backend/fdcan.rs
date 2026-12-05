@@ -167,6 +167,8 @@ impl Device for Fdcan {
     /// 판 2 보드면 옵션 바이트(자동 재전송 · bus-off 복구)를 붙인다.
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
         let mut b = [0u8; OpenOpt::LEN_FLAGS];
+        // 정밀 수신은 장치가 되면 늘 켠다 (설정할 것이 없다)
+        let opt = OpenOpt { rx2: self.caps.rx2, ..*opt };
         let n = if self.caps.open_flags { opt.encode_flags(&mut b) } else { opt.encode(&mut b) }
             .map_err(|e| format!("{e:?}"))?;
         self.request(cmd::CAN_OPEN, &b[..n], TIMEOUT).map(|_| ())
@@ -266,6 +268,7 @@ const V1_CAPS: Caps = Caps {
     led: true,
     bus_state: false,
     open_flags: false,
+    rx2: false,
 };
 
 fn caps_of(i: &DevInfo) -> Caps {
@@ -277,6 +280,7 @@ fn caps_of(i: &DevInfo) -> Caps {
         led: i.has(feature::LED),
         bus_state: i.has(feature::BUS_STATUS),
         open_flags: i.has(feature::OPEN_FLAGS),
+        rx2: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2),
     }
 }
 
@@ -296,11 +300,58 @@ fn bus_status(b: &dev::BusStatus) -> BusStatus {
     }
 }
 
+/// 보드 시각(µs, u32) → 앱 시간 축(µs). 규격 8.1 의 PC 쪽.
+/// - 기준(offset) = "받은 시각 − 보드 시각" 의 최솟값 (USB 지연이 가장 짧았던 때). 더 작은 값이 오면 바로 고친다.
+/// - 발진기 오차(±50 ppm)로 기준이 조금씩 움직이므로 10 초마다 그동안의 최솟값으로 다시 잡는다.
+/// - 프레임 사이 간격은 보드 시각 그대로라 µs 단위로 정확하다.
+struct BoardClock {
+    unwrap: baram_can_proto::rx2::Unwrap,
+    offset: Option<i64>,
+    win_min: i64,
+    win_start: std::time::Instant,
+}
+
+const CLOCK_WINDOW: Duration = Duration::from_secs(10);
+
+impl BoardClock {
+    fn new() -> Self {
+        Self { unwrap: Default::default(), offset: None, win_min: i64::MAX, win_start: std::time::Instant::now() }
+    }
+
+    /// 보드 시각을 이어 붙인다 (순서대로 넣는다).
+    fn board(&mut self, t: u32) -> u64 {
+        self.unwrap.push(t)
+    }
+
+    /// `board` 시각의 일이 앱 시각 `pc` 에 도착했다.
+    fn observe(&mut self, board: u64, pc: u64) {
+        let c = pc as i64 - board as i64;
+        self.win_min = self.win_min.min(c);
+        match self.offset {
+            Some(o) if c >= o => {
+                if self.win_start.elapsed() >= CLOCK_WINDOW {
+                    self.offset = Some(self.win_min);
+                    self.win_min = i64::MAX;
+                    self.win_start = std::time::Instant::now();
+                }
+            }
+            _ => self.offset = Some(c),
+        }
+    }
+
+    fn to_app(&self, board: u64) -> u64 {
+        (board as i64 + self.offset.unwrap_or(0)).max(0) as u64
+    }
+}
+
 fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em: Emitter, stop: Arc<AtomicBool>) {
     let mut parser: Box<Parser<RX_BUF>> = Box::new(Parser::new());
     let mut buf = [0u8; 4096];
     // 한 번 읽은 묶음의 CAN 프레임. 기록에는 묶음마다 한 번에 넣는다 (잠금 한 번, 같은 시각).
     let mut frames: Vec<Frame> = Vec::with_capacity(64);
+    // RX2: 보드가 찍은 시각과 프레임
+    let mut timed: Vec<(u64, Frame)> = Vec::with_capacity(256);
+    let mut clock = BoardClock::new();
     while !stop.load(Ordering::Relaxed) {
         let n = match port.read(&mut buf) {
             Ok(n) => n,
@@ -313,6 +364,8 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
         };
         let mut woke = false;
         frames.clear();
+        timed.clear();
+        let arrived = em.now_us();
         for &b in &buf[..n] {
             let Some(r) = parser.push(b) else { continue };
             let p = match r {
@@ -332,6 +385,35 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                         frames.push(f);
                     }
                 }
+                // 정밀 수신 (RX2): 레코드 묶음. 보드 시각을 이어 붙이고, 마지막 레코드로 앱 시간 축 기준을 고친다
+                PacketType::Can if p.cmd == cmd::CAN_RX => {
+                    let start = timed.len();
+                    for r in baram_can_proto::rx2::records(p.data) {
+                        match r {
+                            Ok(r) => {
+                                let mut f = r.frame;
+                                // 보드 시각 칸(ms, 16 비트)도 채운다 (표의 HW 시각 열)
+                                f.timestamp = (r.t_us / 1000) as u16;
+                                timed.push((clock.board(r.t_us), f));
+                            }
+                            Err(e) => {
+                                em.send_quiet(Event::Log(Lvl::Warn, format!("rx record {e:?}")));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(&(b, _)) = timed.last().filter(|_| timed.len() > start) {
+                        clock.observe(b, arrived);
+                    }
+                }
+                PacketType::Event if p.cmd == cmd::CAN_STAT => {
+                    if let Ok(s) = baram_can_proto::rx2::Stat::decode(p.data) {
+                        let b = clock.board(s.t_us);
+                        clock.observe(b, arrived);
+                        em.send_quiet(Event::Stat(s));
+                        woke = true;
+                    }
+                }
                 // 버스 상태 알림 (판 2)
                 PacketType::Event if p.cmd == cmd::CAN_ERR_INFO => {
                     if let Ok(b) = dev::BusStatus::decode(p.data) {
@@ -348,6 +430,13 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
         }
         if !frames.is_empty() {
             em.rx(&frames);
+            woke = true;
+        }
+        if !timed.is_empty() {
+            for (t, _) in timed.iter_mut() {
+                *t = clock.to_app(*t);
+            }
+            em.rx_at(&timed);
             woke = true;
         }
         // 한 번 읽은 묶음마다 한 번만 깨운다 (프레임마다 깨우면 화면이 바빠진다).

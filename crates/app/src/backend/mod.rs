@@ -69,6 +69,8 @@ pub struct Caps {
     pub bus_state: bool,
     /// 열 때 자동 재전송 · bus-off 복구를 고를 수 있다 (`OpenOpt::retransmit` · `manual_recovery`).
     pub open_flags: bool,
+    /// 정밀 수신: 장치가 µs 시각을 찍고 묶어 보내며, 놓친 수를 알려 준다 (`Event::Stat`).
+    pub rx2: bool,
 }
 
 /// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
@@ -296,6 +298,8 @@ pub enum Event {
     },
     /// 펌웨어 업데이트가 보드 쪽에서 끝났다 (Ok 면 보드가 다시 시작한다) 또는 실패.
     FwDone(Result<(), String>),
+    /// 장치가 센 수 · 놓친 수 (`Caps::rx2`, 열려 있는 동안 1 초마다). 버스를 연 뒤로 센 값.
+    Stat(baram_can_proto::rx2::Stat),
     /// 버스 상태가 바뀌었다 (`Caps::bus_state` 인 장치만). 버스를 열면 Active 부터.
     BusStatus(BusStatus),
     /// 주기 송신이 멈췄다 (채널을 닫았거나 보내기 실패). 화면은 그 줄의 켜짐을 끈다.
@@ -342,6 +346,14 @@ impl Emitter {
     /// 받은 프레임 묶음을 기록에 넣는다 (같은 시각, 잠금 한 번). 화면은 따로 `wake` 로 깨운다.
     pub fn rx(&self, frames: &[Frame]) {
         self.bus.rec.record_rx(self.ch, frames);
+    }
+    /// 장치가 찍은 시각(앱 시간 축으로 옮긴 것)으로 기록에 넣는다.
+    pub fn rx_at(&self, frames: &[(u64, Frame)]) {
+        self.bus.rec.record_rx_at(self.ch, frames);
+    }
+    /// 앱 시간 축의 지금 (µs).
+    pub fn now_us(&self) -> u64 {
+        self.bus.rec.now_us()
     }
     /// 보낸 프레임을 기록에 넣는다 (보낸 순간의 시각).
     pub fn tx(&self, f: &Frame) {
@@ -652,10 +664,16 @@ mod tests {
 
     /// `rate` 가 0 이 아니면 CAN 이 열린 동안 초당 그만큼 카운터 프레임(ID 0x200)을 보낸다.
     fn fake_with_rate(rate: u32) -> (Fake, String) {
+        fake_opts(rate, false)
+    }
+
+    /// `v2` 면 프로토콜 판 2 보드처럼 (DEV_INFO · RX2).
+    fn fake_opts(rate: u32, v2: bool) -> (Fake, String) {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/fake_fdcan.py");
         let mut child = Command::new("python3")
             .arg(script)
             .env("FAKE_FDCAN_RATE", rate.to_string())
+            .env("FAKE_FDCAN_V2", if v2 { "1" } else { "0" })
             .stdout(Stdio::piped())
             .spawn()
             .expect("python3");
@@ -819,6 +837,50 @@ mod tests {
         jobs.send(Job::Periodic { key: 8, frame, period, count }).unwrap();
         jobs.send(Job::CanClose).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(8)).then_some(0));
+    }
+
+    /// 정밀 수신(RX2): 판 2 보드 흉내가 초당 20000 개를 µs 시각 묶음으로 보낸다. 빠진 것이 없고,
+    /// 기록의 시각 간격이 보드가 찍은 그대로 50 µs 이고(PC 가 받은 시각이 아니라), CAN_STAT 이 온다.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn rx2_board_timestamps() {
+        const RATE: u32 = 20_000;
+        let rec = Shared::new(1_000_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f, port) = fake_opts(RATE, true);
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        let got = wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let caps = got.iter().find_map(|(_, e)| match e {
+            Event::Connected { caps, .. } => Some(*caps),
+            _ => None,
+        });
+        assert!(caps.is_some_and(|c| c.rx2 && c.open_flags), "{caps:?}");
+        jobs.send(Job::CanOpen(crate::settings::ChCfg::default().open_opt(), None)).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
+        std::thread::sleep(Duration::from_millis(2500));
+        let stat = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|(_, e)| match e {
+            Event::Stat(s) => Some(s),
+            _ => None,
+        });
+        assert!(stat.is_some(), "CAN_STAT");
+
+        let r = rec.lock();
+        let rows: Vec<(u64, u32)> = r
+            .msgs
+            .iter()
+            .filter(|e| e.frame.id == 0x200)
+            .map(|e| (e.t_us, u32::from_le_bytes(e.frame.payload()[..4].try_into().unwrap())))
+            .collect();
+        drop(r);
+        let gaps = rows.windows(2).filter(|w| w[1].1 != w[0].1 + 1).count();
+        let dts: Vec<u64> = rows.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        let exact = dts.iter().filter(|&&d| d == 50).count();
+        eprintln!("rx2: {} frames, gaps {gaps}, Δt == 50 µs: {exact} / {}", rows.len(), dts.len());
+        assert!(rows.len() > RATE as usize, "too few: {}", rows.len());
+        assert_eq!(gaps, 0, "frames missing");
+        // 시각은 보드가 찍은 n / rate. 앱 시간 축 기준을 고칠 때(더 짧은 지연을 찾을 때)만 조금 어긋난다
+        assert!(exact * 100 >= dts.len() * 98, "Δt: {exact} of {} are 50 µs", dts.len());
     }
 
     /// 펌웨어 업데이트: 보드 흉내가 받아 두고 CRC 를 검사한 뒤 판이 바뀐다 (다시 붙으면 새 판).

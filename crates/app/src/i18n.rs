@@ -100,6 +100,8 @@ pub struct Tr {
     pub bus_states: [&'static str; 4],
     pub last_error: &'static str,
     pub bus_state_row: &'static str,
+    /// 놓친 수 나눔 (컨트롤러, 보드 큐, USB)
+    pub lost_tip: fn(u32, u32, u32) -> String,
     /// (마지막 오류, bus-off 횟수, 오류 수)
     pub bus_detail: fn(&str, u32, u32) -> String,
     // Trace
@@ -349,6 +351,9 @@ pub const EN: Tr = Tr {
     ],
     last_error: "last error",
     bus_state_row: "State",
+    lost_tip: |hw, q, usb| {
+        format!("Frames the device could not pass on since the bus was opened\ncontroller FIFO {hw} · board queue {q} · USB {usb}")
+    },
     bus_detail: |last, off, n| format!("last error {last}\nbus-off {off} · errors {n}"),
     pause: "Pause",
     resume: "Resume",
@@ -591,6 +596,7 @@ pub const KO: Tr = Tr {
     ],
     last_error: "마지막 오류",
     bus_state_row: "상태",
+    lost_tip: |hw, q, usb| format!("버스를 연 뒤 장치가 넘기지 못한 프레임\n컨트롤러 FIFO {hw} · 보드 큐 {q} · USB {usb}"),
     bus_detail: |last, off, n| format!("마지막 오류 {last}\nbus-off {off} · 오류 {n}"),
     pause: "일시정지",
     resume: "다시 시작",
