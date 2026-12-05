@@ -127,3 +127,24 @@ DEVICE [ Virtual 2 [virtual]               ▼]  2/3  [Scan]
 
 slcan 백엔드(S5)와 같이 한다. 그때 baud 라는 실제 값이 생기고, slcan TCP 는 같은 slcan 코드에 전송 방식만 더하면 된다.
 그 전에 만들면 칸 하나짜리 팝업이 된다.
+
+## 9. 버스 열기 옵션 — 장치마다 (2026-12-05 조사)
+
+| 옵션 | stm32g4-fdcan (판 2) | SocketCAN (`ip link … type can`) | slcan (Lawicel) | slcan (CANable 2.0 FD) | gs_usb (candleLight) |
+|---|---|---|---|---|---|
+| 비트레이트 | 정한 표 | 아무 값 또는 tq · seg · sjw | `S0`–`S8` (S7 = 800K), `sxxyy` BTR | `S0`–`S9` (**S7 = 750K**, S9 83.3K) | 호스트가 tq · seg 계산 |
+| 샘플 포인트 | 없음 | `sample-point`, `dsample-point` | `sxxyy` 로만 | 없음 | 있음 (호스트 계산) |
+| FD data 속도 | 정한 표 | `dbitrate` 등 | FD 없음 | `Y2` · `Y5` 만 | `DATA_BITTIMING` |
+| TDC | 2M 이상 자동 | `tdc-mode`, `tdcv/tdco/tdcf` | 없음 | 없음 | candleLight `FEATURE_TDC` |
+| 듣기 전용 | MONITOR | `listen-only on` | `L` | `M1` | `LISTEN_ONLY` |
+| 루프백 | LOOPBACK (내부) | `loopback on` | 없음 | 없음 | `LOOP_BACK` (FDCAN 은 LISTEN+LOOP = 내부) |
+| one-shot | 옵션 비트 0 | `one-shot on` | 없음 | `A0` / `A1` | `ONE_SHOT` |
+| bus-off 복구 | 자동 / 수동 | `restart-ms N` (0 = 수동), `restart` | 닫고 다시 열기 | 못 찾음 | 펌웨어가 100 ms 뒤 자동 (리눅스에서는 늘) |
+| 상태 · TEC/REC | 0x0113 + EVENT | `ip -details -statistics`: state, berr-counter, 재시작 · 오류 · 중재 패배 수 | `F` 플래그 (경고 · passive · 버스 오류), 카운터 없음 | `E` (펌웨어 내부 오류) | `GET_STATE` + 오류 프레임 |
+| 오류마다 알림 | 마지막 오류만 | `berr-reporting on` → 오류 프레임 | 없음 | 없음 | `BERR_REPORTING` |
+| 종단 저항 | 없음 | `termination 0\|120` | 없음 | 없음 | `SET_TERMINATION` |
+| 그 밖 | | `presume-ack`, `cc-len8-dlc`, `fd-non-iso`, `triple-sampling` | `M`/`m` 필터, `Z` 시각 | 명령 응답 없음 | HW 시각, `IDENTIFY`, 필터 |
+
+- 화면은 옵션마다 `Caps` 비트로 켜고 끈다. slcan 은 펌웨어(Lawicel / CANable)마다 Caps 와 속도 표가 다르다.
+- 출처: iproute2 `ip/iplink_can.c`, 커널 문서 networking/can, 리눅스 `gs_usb.c` · `slcan-core.c`, candleLight_fw `gs_usb.h`, canable2-fw README · `slcan.c`, Lawicel CANUSB 설명서.
+- 확인 못 한 것: Lawicel `L` 외 CAN232 전용 명령, 어느 slcan 펌웨어가 상태(`s…`) 프레임을 보내는지.

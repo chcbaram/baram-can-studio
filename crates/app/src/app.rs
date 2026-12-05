@@ -32,6 +32,7 @@ use std::io::Write as _;
 
 use crate::backend::{self, BusState, BusStatus, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 mod ctl_api;
+mod fw_ui;
 pub mod graph;
 mod graph_view;
 mod replay_ui;
@@ -101,6 +102,8 @@ struct Channel {
     retry_at: Option<std::time::Instant>,
     /// 버스 상태 (`Caps::bus_state` 인 장치가 열려 있을 때만).
     bus: Option<BusStatus>,
+    /// 펌웨어 업데이트 진행 (창을 닫아도 남는다).
+    fw: Option<fw_ui::FwRun>,
 }
 
 impl Channel {
@@ -115,6 +118,10 @@ impl Channel {
 
     /// (장치가 살아 있나, 상태 글자, 색). 열려 있으면 버스 상태가 나쁠 때 그것을 보인다 (OPEN 대신).
     fn status(&self) -> (bool, &'static str, Tone) {
+        // 펌웨어를 올리는 동안은 (보드가 다시 시작하며 끊겨도) UPDATING
+        if self.fw.as_ref().is_some_and(|r| r.busy()) {
+            return (true, "UPDATING", Tone::Info);
+        }
         match (self.state, self.can_open) {
             (ChState::Connecting, _) => (false, "CONNECTING", Tone::Info),
             (ChState::Offline, _) => (false, "OFFLINE", Tone::Err),
@@ -189,6 +196,8 @@ pub struct App {
     last_flush: Instant,
     theme_applied: (String, f32),
     show_about: bool,
+    /// 펌웨어 업데이트 창.
+    fw: Option<fw_ui::FwWin>,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
     shot: Option<dev::Shot>,
     /// 외부 제어 서버 (`baram-can-studio ctl`). 캡처 모드에서는 열지 않는다.
@@ -261,6 +270,7 @@ impl App {
             last_flush: Instant::now(),
             theme_applied: (String::new(), 0.0),
             show_about: false,
+            fw: None,
             shot,
             ctl: None,
             panel_h: HashMap::new(),
@@ -373,6 +383,15 @@ impl App {
                 r.record(t, ch, dir, f);
             }
         }
+        // _FW=파일[:단계]: CAN1 의 펌웨어 업데이트 창
+        if let Some(v) = self.shot.as_ref().and_then(|s| s.fw.clone()) {
+            let (path, stage) = v.split_once(':').map_or((v.as_str(), None), |(p, s)| (p, Some(s)));
+            self.open_fw(1);
+            self.fw_load(path.into());
+            if let Some(stage) = stage {
+                self.fw_demo(1, stage);
+            }
+        }
     }
 
     /// 캡처용: 장치 두 대가 연결되어 열려 있는 모습 (작업 스레드 없이 겉모습만). 송신 목록 · 로그도 채운다.
@@ -444,6 +463,7 @@ impl App {
                 manual_off: false,
                 retry_at: None,
                 bus,
+                fw: None,
             });
         }
         // _BUS 면 상태를 바꾼 CAN2 를 골라 둔다 (Channel 메뉴 · 왼쪽 칸이 그 채널을 보인다)
@@ -806,6 +826,7 @@ impl App {
             manual_off: false,
             retry_at: None,
             bus: None,
+            fw: None,
         });
         self.sel_ch = Some(id);
     }
@@ -893,6 +914,8 @@ impl App {
                             c.job(c.open_job());
                         }
                     }
+                    // 펌웨어를 바꿔 끼우고 다시 붙었으면 판을 확인한다
+                    self.fw_reconnected(id);
                     // 개발용 캡처(_VIRTUAL): 연결되면 바로 연다
                     if self.shot.as_ref().is_some_and(|s| s.virt) {
                         if let Some(c) = self.ch(id) {
@@ -942,6 +965,8 @@ impl App {
                         rt.sent = None;
                     }
                 }
+                Event::FwProgress { step, done, total } => self.fw_progress(id, step, done, total),
+                Event::FwDone(r) => self.fw_sent(id, r),
                 // 상태가 바뀔 때만 로그에 (카운터만 바뀐 것은 가리키면 보인다). 처음 열려 Active 인 것은 조용히.
                 Event::BusStatus(b) => {
                     let before = self.ch(id).and_then(|c| c.bus).map(|p| p.state);
@@ -1335,6 +1360,10 @@ impl App {
                 c.job(Job::Led);
             }
         }
+        // 펌웨어 업데이트는 장치가 지원할 때만 (Caps::firmware_update)
+        if online && self.ch(id).is_some_and(|c| c.caps.firmware_update) && ui.button(l(t.fw_menu)).clicked() {
+            self.open_fw(id);
+        }
         // 지우기는 되돌릴 수 없으니 떼어 둔다
         theme::menu_sep(ui);
         if ui.button(l(t.remove)).clicked() {
@@ -1344,7 +1373,7 @@ impl App {
 
     /// 버스 열기 ↔ 닫기.
     fn toggle_bus(&mut self, id: ChId) {
-        if let Some(c) = self.ch(id) {
+        if let Some(c) = self.ch(id).filter(|c| !c.fw.as_ref().is_some_and(|r| r.busy())) {
             c.job(if c.can_open { Job::CanClose } else { c.open_job() });
         }
     }
@@ -1551,6 +1580,7 @@ impl App {
         ui.add_space(12.0);
         theme::section(ui, t.s_device);
         let mut commit = false;
+        let mut open_fw = false;
         egui::Grid::new("dev_info").num_columns(2).show(ui, |ui| {
             theme::field(ui, t.name);
             let r = ui.add(egui::TextEdit::singleline(&mut self.alias_edit.1).desired_width(120.0));
@@ -1571,13 +1601,24 @@ impl App {
                 ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
                 ui.end_row();
                 theme::field(ui, t.firm);
-                ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
+                    if c.caps.firmware_update
+                        && c.state == ChState::Online
+                        && ui.small_button(t.fw_update_btn).clicked()
+                    {
+                        open_fw = true;
+                    }
+                });
                 ui.end_row();
             }
         });
         if commit {
             let new = self.alias_edit.1.clone();
             self.rename(id, new);
+        }
+        if open_fw {
+            self.open_fw(id);
         }
 
         ui.add_space(12.0);
@@ -2779,6 +2820,7 @@ impl eframe::App for App {
         }
         self.drain_events();
         self.auto_reconnect(ctx);
+        self.fw_tick(ctx);
         if let Some(shot) = &mut self.shot {
             shot.tick(ctx, frame.info().cpu_usage);
         }
@@ -2994,6 +3036,7 @@ impl eframe::App for App {
         let central = theme::central_frame(ui);
         egui::CentralPanel::default().frame(central).show(ui, |ui| self.msg_table(ui));
         self.about(&ui.ctx().clone());
+        self.fw_dialog(&ui.ctx().clone());
         self.signal_editor(&ui.ctx().clone());
         self.graph_window(&ui.ctx().clone());
         // TRACE · 신호 창에서 가리킨 신호를 그래프가 다음 화면에 강조한다

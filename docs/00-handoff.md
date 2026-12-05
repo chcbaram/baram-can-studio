@@ -168,13 +168,16 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 4. `FW_WRITE(1024 + off, 256바이트씩)`
 5. 태그를 주소 0 에: `FirmTag { fw_addr: 1024, fw_size, fw_crc: crc16(파일), tag_crc: 0 }`
 6. `FW_VERIFY` (1 s) → `FW_END` → `FW_UPDATE` (5 s)
-- [ ] 구현하고 실제 보드로 확인. 실패 시 어느 단계에서 멈췄는지 로그에 남긴다.
+- [x] (2026-12-05) 구현: 장치 칸 펌웨어 줄의 `업데이트...` · 채널 메뉴 `펌웨어 업데이트...` → 창 (보드 판, 파일 고르기 → 판 · 크기 · 모델 검사 `proto::boot::check_image`, 단계 줄 지우기 → 쓰기 % → 확인 → 바꿔 끼우기, 얇은 진행 막대, 결과). 작업 스레드 `Job::FwUpdate` (쓰기 256 B, 한 번 다시 시도, 지우기 10 s, FW_VERIFY OK 일 때만 FW_UPDATE). 다시 붙으면 판 비교. 보드 흉내 `fake_fdcan.py` 가 업데이트 명령을 흉내 (시험 `firmware_update`, 80 KB 0.07 s). 캡처 `_FW=파일[:write|installing|done|failed]`
+- [ ] 실제 보드로 확인 (V251205R1 올리기). 실패 시 어느 단계에서 멈췄는지 로그에 남는다
 - 2026-12-05 검토 (`50-firmware.md` 0.1 U1 ~ U5, `15-device-protocol.md` 7 절): 업데이트는 실행 중인 앱이 받아 외부 플래시에 두고, 다시 시작하면 부트로더가 바꿔 끼운다.
   같은 포트 경로로 다시 나타나므로 자동 다시 연결 뒤 `BOOT_VERSION` 으로 판을 확인한다. **FW_VERIFY 가 OK 일 때만 FW_UPDATE**, 97280 B 넘는 파일 거절, 지우기 시간 초과 10 s, 쓰기는 256 B 씩.
 - [ ] (검토 2026-12-05) 펌웨어 저장소 GitHub 릴리스에서 받기: `GET /repos/chcbaram/stm32g4-fdcan/releases` 로 목록 · 릴리스 노트(본문) · 첨부(`stm32g4-fdcan-fw.bin`)를 받아 업데이트 창에 보인다. 누를 때만 (켤 때 자동으로 묻지 않음), 작업 스레드에서. 받은 파일도 이름 · 크기 · CRC 검사는 같다. 릴리스는 태그 = 펌웨어 판(V251205R1), 첨부 이름에 모델을 넣는 규칙으로
 - [ ] 화면 (안, 사용자와 정하기): 장치 칸의 펌웨어 줄 옆 `Update...` + 채널 메뉴 → 업데이트 창 (지금 판 · 파일 판 · 크기 · 이름 확인 → 단계별 진행 막대 → 다시 붙으면 새 판 확인)
 
 ### S5. slcan 백엔드 → `docs/30-backends.md`
+- (2026-12-05 조사, `30-backends.md` 9 절) 버스 열기 옵션은 장치마다 다르다: one-shot 은 SocketCAN · gs_usb · CANable FD slcan(`A0/A1`)만, Lawicel slcan 은 듣기 전용(`L`)과 상태 플래그(`F`)뿐. slcan 은 펌웨어마다 `S7` 이 800K / 750K 로 달라 `Caps` 를 펌웨어별로
+- [ ] 더할 만한 채널 옵션 (조사 결과 순서): 버스 오류 줄(berr-reporting: 오류마다 시각 · 종류, B7) · 샘플 포인트(B2) · 120 Ω 종단(C1) · TDC · bus-off 복구 지연(restart-ms) · 오류 · 중재 패배 · 재시작 카운터 · presume-ack · 내부/외부 루프백 구분
 - [ ] slcan 백엔드 (USB 시리얼 · 진짜 UART). 시리얼 baud 는 기본 115200 + 장치마다 고칠 수 있게 (`30-backends.md` 8절 표)
 - [ ] 장치 연결 값 구조: 백엔드가 받는 값 목록(`params()`)을 내주고 화면은 그대로 그린다 (`Kind` 분기 없이). stm32g4-fdcan 은 baud 600 고정이라 값 없음
 - [ ] Devices 팝업 (빠른 목록 맨 아래 "Devices..."): 찾지 못하는 장치 직접 넣기(네트워크 · 진짜 UART), 장치마다 연결 값 · 저장 · 지우기. 빠른 목록에는 저장한 장치도 같이. 연결 값(팝업)과 버스 설정(BUS 칸)은 나눈다

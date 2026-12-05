@@ -115,6 +115,42 @@ impl FirmTag {
     }
 }
 
+/// 판 1 보드(DEV_INFO 없음)의 모델 이름과 이미지 최대 크기 (앱 자리 0x08006400 ~ 0x0801E000).
+pub const V1_MODEL: &str = "STM32G4-FDCAN";
+pub const V1_FW_MAX: u32 = 97_280;
+
+/// 펌웨어 이미지가 이 보드에 맞지 않는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageError {
+    /// 판 정보(오프셋 1024 의 72 B)도 담지 못할 만큼 작다.
+    TooSmall,
+    /// 판 정보의 magic 이 `"VER "` 가 아니다 (펌웨어 `.bin` 이 아님).
+    NoVersion,
+    /// 이미지 이름이 보드 모델로 시작하지 않는다 (다른 보드의 펌웨어).
+    WrongModel,
+    /// 보드가 받을 수 있는 크기보다 크다.
+    TooBig,
+}
+
+/// 올리기 전에 이미지를 본다: 판 정보가 있고, 이름이 `model` 로 시작하고, `max` 바이트 이하인지.
+/// 맞으면 이미지의 판 정보를 돌려준다. (보드도 받은 뒤 크기 · CRC 를 다시 본다.)
+pub fn check_image(img: &[u8], model: &str, max: u32) -> Result<FirmVer, ImageError> {
+    if img.len() < SIZE_VER + FirmVer::LEN {
+        return Err(ImageError::TooSmall);
+    }
+    let v = FirmVer::decode(&img[SIZE_VER..]).map_err(|_| ImageError::TooSmall)?;
+    if v.magic != VERSION_MAGIC {
+        return Err(ImageError::NoVersion);
+    }
+    if model.is_empty() || !v.name_str().starts_with(model) {
+        return Err(ImageError::WrongModel);
+    }
+    if img.len() as u64 > max as u64 {
+        return Err(ImageError::TooBig);
+    }
+    Ok(v)
+}
+
 fn cstr(b: &[u8]) -> &str {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     core::str::from_utf8(&b[..end]).unwrap_or("?")
@@ -135,6 +171,19 @@ mod tests {
         assert_eq!(v.version_str(), "V1.00");
         assert_eq!(v.name_str(), FW_NAME_MATCH);
         assert_eq!(v.addr, 0x0800_8000);
+    }
+
+    #[test]
+    fn image_checks() {
+        let mut img = [0u8; 2048];
+        assert_eq!(check_image(&img[..1000], V1_MODEL, V1_FW_MAX), Err(ImageError::TooSmall));
+        assert_eq!(check_image(&img, V1_MODEL, V1_FW_MAX), Err(ImageError::NoVersion));
+        img[1024..1028].copy_from_slice(&VERSION_MAGIC.to_le_bytes());
+        img[1028..1037].copy_from_slice(b"V251205R1");
+        img[1060..1076].copy_from_slice(b"STM32G4-FDCAN-FW");
+        assert_eq!(check_image(&img, V1_MODEL, V1_FW_MAX).unwrap().version_str(), "V251205R1");
+        assert_eq!(check_image(&img, "ESP32-CAN", V1_FW_MAX), Err(ImageError::WrongModel));
+        assert_eq!(check_image(&img, V1_MODEL, 2000), Err(ImageError::TooBig));
     }
 
     #[test]

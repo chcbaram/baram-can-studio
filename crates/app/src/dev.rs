@@ -29,6 +29,7 @@
 //! | `BARAM_CAN_SCREENSHOT_LOG` | `0` 이면 로그 창을 끈 모습 (README 화면처럼 그래프 자리를 넓게) |
 //! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_BUS` | `_DEMO` 의 CAN2 버스 상태 `warning` · `passive` · `busoff` |
+//! | `BARAM_CAN_SCREENSHOT_FW` | `파일[:단계]`: CAN1 의 펌웨어 업데이트 창, 단계 `write` · `installing` · `done` · `failed` (`_DEMO` 와 같이) |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
 //! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
@@ -58,6 +59,7 @@ pub struct Shot {
     pub demo: usize,
     pub find: Option<String>,
     pub bus: Option<String>,
+    pub fw: Option<String>,
     pub virt: bool,
     pub open: Option<String>,
     pub signals: bool,
@@ -97,6 +99,7 @@ impl Shot {
             },
             find: var("BARAM_CAN_SCREENSHOT_FIND"),
             bus: var("BARAM_CAN_SCREENSHOT_BUS"),
+            fw: var("BARAM_CAN_SCREENSHOT_FW"),
             virt: var("BARAM_CAN_SCREENSHOT_VIRTUAL").is_some_and(|v| v != "0"),
             open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),

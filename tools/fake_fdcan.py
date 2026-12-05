@@ -5,7 +5,9 @@
     BARAM_CAN_PORT=/dev/ttys012 cargo run  # 장치 목록 맨 아래에 나온다
     BARAM_CAN_PORT=/dev/ttys012,/dev/ttys013 cargo run  # 여러 개 띄워 여러 채널로 시험
 
-응답하는 명령: BOOT_VERSION, BOOT_LED, CAN_OPEN/CLOSE, CAN_SET/GET_FILTER.
+응답하는 명령: BOOT_VERSION, BOOT_LED, CAN_OPEN/CLOSE, CAN_SET/GET_FILTER,
+펌웨어 업데이트 FW_BEGIN/ERASE/WRITE/VERIFY/END/UPDATE (받아 둔 이미지를 검사하고, UPDATE 하면 그 판으로 바뀐다.
+실제 보드처럼 다시 시작하지는 않는다 — 다시 연결하면 BOOT_VERSION 이 새 판을 돌려준다).
 CAN 이 열려 있으면 0.5 초마다 RX 프레임(ID 0x100, 카운터)을 보내고,
 LOOPBACK 모드면 받은 CAN_DATA 를 그대로 돌려준다.
 
@@ -26,6 +28,18 @@ T_CMD, T_RESP, T_LOG, T_CAN = 0x00, 0x01, 0x03, 0x05
 BOOT_VERSION, BOOT_LED = 0x0001, 0x0010
 CAN_OPEN, CAN_CLOSE, CAN_DATA = 0x0110, 0x0111, 0x0112
 CAN_SET_FILTER, CAN_GET_FILTER = 0x0114, 0x0115
+FW_ERASE, FW_WRITE, FW_VERIFY, FW_UPDATE, FW_BEGIN, FW_END = 0x0007, 0x0008, 0x000A, 0x000B, 0x000D, 0x000E
+
+
+def crc16(data):
+    # CRC-16, 다항식 0x8005, 초기값 0, 반사 없음 (보드 utilUpdateCrc 와 같다)
+    crc = 0
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x8005) if crc & 0x8000 else (crc << 1)
+            crc &= 0xFFFF
+    return crc
 
 
 def packet(ptype, cmd, err, data=b""):
@@ -74,6 +88,8 @@ def main():
     counter, next_rx = 0, time.time()
     rate = int(os.environ.get("FAKE_FDCAN_RATE", "0"))
     flood_n, flood_t0 = 0, None
+    firm = ("V1.0.0", "STM32G4-FDCAN-FW")
+    staging = bytearray()
     while True:
         r, _, _ = select.select([master], [], [], 0.001 if rate and can_open else 0.05)
         if r:
@@ -86,8 +102,29 @@ def main():
                     resp, err = b"", 0
                     if cmd == BOOT_VERSION:
                         resp = (firmver("B1.0.0", "STM32G4-FDCAN-BOOT", 0x08000000)
-                                + firmver("V1.0.0", "STM32G4-FDCAN-FW", 0x08008000)
+                                + firmver(firm[0], firm[1], 0x08006400)
                                 + firmver("", "", 0))
+                    elif cmd in (FW_BEGIN, FW_END):
+                        pass
+                    elif cmd == FW_ERASE:
+                        addr, n = struct.unpack("<II", d[:8])
+                        staging = bytearray(b"\xff" * (addr + n))
+                    elif cmd == FW_WRITE:
+                        addr, n = struct.unpack("<II", d[:8])
+                        if n != len(d) - 8 or addr + n > len(staging):
+                            err = 0x000D  # ERR_BOOT_WRONG_RANGE
+                        else:
+                            staging[addr:addr + n] = d[8:]
+                    elif cmd == FW_VERIFY:
+                        magic, fw_addr, size, crc, _ = struct.unpack("<IIIII", bytes(staging[:20]))
+                        if magic != 0x54414720 or size >= 98 * 1024:
+                            err = 0x0010  # ERR_BOOT_INVALID_FW
+                        elif crc16(staging[fw_addr:fw_addr + size]) != crc:
+                            err = 0x0011  # ERR_BOOT_FW_CRC
+                    elif cmd == FW_UPDATE:
+                        _, fw_addr, _, _, _ = struct.unpack("<IIIII", bytes(staging[:20]))
+                        _, ver, name, _ = struct.unpack("<I32s32sI", bytes(staging[fw_addr + 1024:fw_addr + 1096]))
+                        firm = (ver.rstrip(b"\0").decode(), name.rstrip(b"\0").decode())
                     elif cmd == CAN_OPEN:
                         mode = d[0]
                         can_open = True

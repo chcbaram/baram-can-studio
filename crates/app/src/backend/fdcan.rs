@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use baram_can_proto::boot::VersionResp;
+use baram_can_proto::boot::{self, FirmTag, VersionResp};
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
 use baram_can_proto::dev::{self, feature, DevInfo};
 use baram_can_proto::{cmd, err, packet, PacketType, Parser};
 
-use super::{BusState, BusStatus, Caps, Device, Emitter, ErrKind, Event, Kind, Lvl, Target};
+use super::{BusState, BusStatus, Caps, Device, Emitter, ErrKind, Event, FwStep, Kind, Lvl, Target};
 
 /// stm32g4-fdcan USB CDC 의 VID/PID (원본 btnScan 과 같음).
 pub const VID: u16 = 0x0483;
@@ -186,6 +186,58 @@ impl Device for Fdcan {
 
     fn led(&mut self) -> Result<(), String> {
         self.request(cmd::BOOT_LED, &[], TIMEOUT).map(|_| ())
+    }
+
+    /// 규격 7.2 (원본 `down_firm.py` 와 같은 순서). 실행 중인 펌웨어가 받아 두는 곳(외부 플래시)에 쓰고,
+    /// FW_VERIFY 가 OK 일 때만 FW_UPDATE 를 보낸다 — 부트로더는 받아 둔 것을 검사하지 않고 지우기 때문.
+    fn fw_update(
+        &mut self,
+        image: &[u8],
+        name: &str,
+        progress: &mut dyn FnMut(FwStep, usize, usize),
+    ) -> Result<(), String> {
+        let size = image.len() as u32;
+        let step = |what: &str, r: Result<Resp, String>| r.map(|_| ()).map_err(|e| format!("{what}: {e}"));
+        let mut b = [0u8; 8 + boot::WRITE_CHUNK];
+
+        let n = boot::encode_begin(name, size, &mut b[..68]).map_err(|e| format!("{e:?}"))?;
+        step("begin", self.request(cmd::BOOT_FW_BEGIN, &b[..n], TIMEOUT))?;
+
+        progress(FwStep::Erase, 0, 1);
+        let n = boot::encode_erase(0, boot::SIZE_TAG + size, &mut b).map_err(|e| format!("{e:?}"))?;
+        // 외부 플래시 64 KB 블록마다 최대 3 s
+        step("erase", self.request(cmd::BOOT_FW_ERASE, &b[..n], Duration::from_secs(10)))?;
+        progress(FwStep::Erase, 1, 1);
+
+        for (i, chunk) in image.chunks(boot::WRITE_CHUNK).enumerate() {
+            let off = i * boot::WRITE_CHUNK;
+            progress(FwStep::Write, off, image.len());
+            let n = boot::encode_write(boot::SIZE_TAG + off as u32, chunk, &mut b).map_err(|e| format!("{e:?}"))?;
+            // 한 번은 다시 시도한다 (USB 가 잠깐 늦을 때)
+            let r = self.request(cmd::BOOT_FW_WRITE, &b[..n], TIMEOUT);
+            let r = if r.is_err() { self.request(cmd::BOOT_FW_WRITE, &b[..n], TIMEOUT) } else { r };
+            step(&format!("write at {off}"), r)?;
+        }
+        progress(FwStep::Write, image.len(), image.len());
+
+        let tag = FirmTag {
+            fw_addr: boot::SIZE_TAG,
+            fw_size: size,
+            fw_crc: baram_can_proto::crc::crc16(image) as u32,
+            tag_crc: 0,
+        };
+        let mut t = [0u8; FirmTag::LEN];
+        tag.encode(&mut t).map_err(|e| format!("{e:?}"))?;
+        let n = boot::encode_write(0, &t, &mut b).map_err(|e| format!("{e:?}"))?;
+        step("write tag", self.request(cmd::BOOT_FW_WRITE, &b[..n], TIMEOUT))?;
+
+        progress(FwStep::Verify, 0, 1);
+        step("verify", self.request(cmd::BOOT_FW_VERIFY, &[], Duration::from_secs(2)))?;
+        step("end", self.request(cmd::BOOT_FW_END, &[], TIMEOUT))?;
+        progress(FwStep::Verify, 1, 1);
+
+        progress(FwStep::Install, 0, 1);
+        step("update", self.request(cmd::BOOT_FW_UPDATE, &[], Duration::from_secs(1)))
     }
 
     fn close(mut self: Box<Self>) {

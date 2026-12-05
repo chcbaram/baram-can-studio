@@ -157,6 +157,20 @@ pub struct BusStatus {
     pub errors: u32,
 }
 
+/// 펌웨어 업데이트 단계 (규격 7.2). 화면은 진행 막대 옆에 보인다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FwStep {
+    Erase,
+    Write,
+    Verify,
+    /// 보드가 다시 시작하며 바꿔 끼운다. 다시 붙으면 끝.
+    Install,
+}
+
+impl FwStep {
+    pub const ALL: [FwStep; 4] = [FwStep::Erase, FwStep::Write, FwStep::Verify, FwStep::Install];
+}
+
 /// 가상 장치에 거는 고장 (버스 상태 화면 시험용, `ctl fault`). 실제 장치는 받지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fault {
@@ -237,6 +251,12 @@ pub enum Job {
     Led,
     /// 고장을 건다 (가상 장치만, 시험용).
     Fault(Fault),
+    /// 펌웨어 이미지를 보내고 바꿔 끼우게 한다 (`Caps::firmware_update`). 버스는 먼저 닫는다.
+    /// 끝나면 보드가 다시 시작해 연결이 끊긴다 → 자동 다시 연결.
+    FwUpdate {
+        image: Arc<Vec<u8>>,
+        name: String,
+    },
 }
 
 /// 로그 한 줄의 종류. 화면이 색으로 구분한다.
@@ -268,6 +288,14 @@ pub enum Event {
     Disconnected,
     CanOpened(bool),
     CanFilter(Filter),
+    /// 펌웨어 업데이트 진행 (`done` / `total`, Write 단계에서 바이트).
+    FwProgress {
+        step: FwStep,
+        done: usize,
+        total: usize,
+    },
+    /// 펌웨어 업데이트가 보드 쪽에서 끝났다 (Ok 면 보드가 다시 시작한다) 또는 실패.
+    FwDone(Result<(), String>),
     /// 버스 상태가 바뀌었다 (`Caps::bus_state` 인 장치만). 버스를 열면 Active 부터.
     BusStatus(BusStatus),
     /// 주기 송신이 멈췄다 (채널을 닫았거나 보내기 실패). 화면은 그 줄의 켜짐을 끈다.
@@ -357,6 +385,16 @@ pub trait Device: Send {
     }
     fn fault(&mut self, _f: Fault) -> Result<(), String> {
         Err("fault injection is for virtual devices only".into())
+    }
+    /// 펌웨어 이미지를 보내고 확인한 뒤 바꿔 끼우게 한다. `progress(단계, 한 것, 전체)`.
+    /// 검사(FW_VERIFY)가 통과해야만 바꿔 끼우기를 보낸다.
+    fn fw_update(
+        &mut self,
+        _image: &[u8],
+        _name: &str,
+        _progress: &mut dyn FnMut(FwStep, usize, usize),
+    ) -> Result<(), String> {
+        Err("firmware update not supported".into())
     }
     /// 수신 스레드를 멈추고 포트를 닫는다.
     fn close(self: Box<Self>);
@@ -478,7 +516,7 @@ fn apply_filter(d: &mut Box<dyn Device>, f: &Filter, em: &Emitter) -> Result<(),
 
 fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Periodic>, em: &Emitter) {
     // 장치를 닫는 일이면 주기 송신도 모두 멈춘다.
-    if matches!(job, Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::CanClose) {
+    if matches!(job, Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::CanClose | Job::FwUpdate { .. }) {
         for k in periodic.drain().map(|(k, _)| k) {
             em.send_quiet(Event::PeriodicStopped(k));
         }
@@ -555,6 +593,25 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
                 Job::Fault(f) => {
                     let r = d.fault(f);
                     em.result(&format!("fault {f:?}"), &r);
+                }
+                Job::FwUpdate { image, name } => {
+                    // 버스를 닫고 보낸다 (받는 프레임이 USB 를 차지하지 않게)
+                    let _ = d.can_close();
+                    em.send(Event::CanOpened(false));
+                    em.log(Lvl::Step, format!("firmware update: {name} ({} bytes)", image.len()));
+                    let mut last = std::time::Instant::now();
+                    let r = d.fw_update(&image, &name, &mut |step, done, total| {
+                        // 진행은 50 ms 에 한 번까지 (쓰기마다 보내면 화면이 바쁘다)
+                        if done == 0 || done >= total || last.elapsed() >= Duration::from_millis(50) {
+                            last = std::time::Instant::now();
+                            em.send(Event::FwProgress { step, done, total });
+                        }
+                    });
+                    match &r {
+                        Ok(()) => em.log(Lvl::Ok, "firmware sent and verified; the board restarts to install it"),
+                        Err(e) => em.log(Lvl::Err, format!("firmware update failed: {e}")),
+                    }
+                    em.send(Event::FwDone(r));
                 }
                 Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::Periodic { .. } | Job::StopPeriodic(_) => {
                     unreachable!()
@@ -762,6 +819,50 @@ mod tests {
         jobs.send(Job::Periodic { key: 8, frame, period, count }).unwrap();
         jobs.send(Job::CanClose).unwrap();
         wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(8)).then_some(0));
+    }
+
+    /// 펌웨어 업데이트: 보드 흉내가 받아 두고 CRC 를 검사한 뒤 판이 바뀐다 (다시 붙으면 새 판).
+    /// 망가진 이미지(CRC 틀림)는 보드 흉내가 아니라 PC 가 다르게 계산하게 할 수 없으므로, 판 바뀜만 본다.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn firmware_update() {
+        let rec = Shared::new(1000);
+        let (bus, rx) = event_bus(rec, || {});
+        let (_f, port) = fake();
+        let jobs = spawn_worker(&bus, 1);
+        let target = Target { kind: Kind::Fdcan, name: port, desc: String::new() };
+        jobs.send(Job::Connect(target.clone())).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+
+        // 80 KB 이미지: 오프셋 1024 에 판 정보
+        let mut img = vec![0x5Au8; 80 * 1024 + 123];
+        img[1024..1096].fill(0);
+        img[1024..1028].copy_from_slice(&baram_can_proto::boot::VERSION_MAGIC.to_le_bytes());
+        img[1028..1037].copy_from_slice(b"V251205R1");
+        img[1060..1076].copy_from_slice(b"STM32G4-FDCAN-FW");
+        let t0 = Instant::now();
+        jobs.send(Job::FwUpdate { image: Arc::new(img), name: "fw.bin".into() }).unwrap();
+        let mut steps = Vec::new();
+        let end = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("fw events") {
+                (_, Event::FwProgress { step, .. }) if steps.last() != Some(&step) => steps.push(step),
+                (_, Event::FwDone(r)) => break r,
+                _ => {}
+            }
+        };
+        eprintln!("firmware update took {:.2} s, steps {steps:?}", t0.elapsed().as_secs_f64());
+        assert_eq!(done, Ok(()));
+        assert_eq!(steps, FwStep::ALL.to_vec());
+
+        // 다시 붙으면 새 판
+        jobs.send(Job::Connect(target)).unwrap();
+        let got = wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let ver = got.iter().rev().find_map(|(_, e)| match e {
+            Event::Connected { version, .. } => version.as_ref().map(|v| v.firm.version_str().to_string()),
+            _ => None,
+        });
+        assert_eq!(ver.as_deref(), Some("V251205R1"));
     }
 
     /// 버스 부하: 초당 2000 개 · 8 바이트 표준 프레임 · 1 Mbit/s → 프레임당 약 111 ~ 130 비트 → 22 ~ 26 %.

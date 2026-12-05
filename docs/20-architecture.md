@@ -52,6 +52,9 @@ tools/fake_fdcan.py          보드 흉내 (pty)
 - 버스 열기 `Job::CanOpen(opt, filter)`: 연 뒤에 하드웨어 필터를 보낸다 (펌웨어는 열려 있을 때만 받고, 보드를 다시 꽂으면 잊는다).
 - 자동 다시 연결: 장치가 뜻하지 않게 끊기면(뽑힘) 화면이 1 초마다 `Job::Reconnect` 를 보낸다. 작업 스레드가 조용히 붙어 보고,
   붙으면 `Event::Connected` → 화면이 끊기기 전 상태(버스 열림)를 되살린다. 화면 스레드는 기다리지 않는다.
+- 펌웨어 업데이트 `Job::FwUpdate`: 작업 스레드가 버스를 닫고 규격 7.2 순서로 보낸다 (`Event::FwProgress` 로 진행, `FwDone`).
+  보드가 다시 시작하면 연결이 끊기고 자동 다시 연결로 붙는다. 화면(`app/fw_ui.rs`)은 그동안 채널을 UPDATING 으로 두고,
+  다시 붙으면 `BOOT_VERSION` 의 판이 파일의 판과 같은지 본다 (30 초 안에 안 붙으면 실패).
 - 버스 상태: `Caps::bus_state` 인 장치는 상태(active · warning · passive · bus-off)와 TEC · REC · 마지막 오류 종류가
   바뀌면 `Event::BusStatus` 를 보낸다 (열면 Active 부터). 화면은 채널 줄 · 상태 줄의 OPEN 자리에 나쁜 상태를 보이고
   (WARNING · PASSIVE 는 Warn, BUS-OFF 는 Err), 상태가 바뀔 때만 로그에 남긴다. Bus-off 면 채널 메뉴에 "다시 열기"
