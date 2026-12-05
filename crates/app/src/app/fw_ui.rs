@@ -194,24 +194,35 @@ impl App {
 
     fn fw_start(&mut self) {
         let Some(w) = &self.fw else { return };
-        if !self.ch(w.ch).is_some_and(|c| c.state == ChState::Online && !c.fw.as_ref().is_some_and(|r| r.busy())) {
-            return;
+        let (id, Some(file), Some(Ok(_))) = (w.ch, w.file.clone(), w.check) else { return };
+        let _ = self.fw_begin(id, file.name, file.bytes);
+    }
+
+    /// 이미지를 검사하고 업데이트를 시작한다 (업데이트 창 · `ctl update`). (지금 판, 올릴 판).
+    pub(super) fn fw_begin(&mut self, id: ChId, name: String, img: Arc<Vec<u8>>) -> Result<(String, String), String> {
+        let (model, max) = self.fw_limits(id);
+        let v = boot::check_image(&img, &model, max).map_err(|e| format!("{e:?}"))?;
+        let c = self.ch_mut(id).ok_or("no channel")?;
+        if c.state != ChState::Online {
+            return Err("not connected".into());
         }
-        let (id, Some(file), Some(Ok(v))) = (w.ch, w.file.clone(), w.check) else { return };
-        let (name, img) = (file.name, file.bytes);
-        let Some(c) = self.ch_mut(id) else { return };
+        if c.fw.as_ref().is_some_and(|r| r.busy()) {
+            return Err("an update is already running".into());
+        }
         let from = c.version.as_ref().map(|v| v.firm.version_str().to_string()).unwrap_or_default();
+        let to = v.version_str().to_string();
         c.fw = Some(FwRun {
             step: FwStep::Erase,
             done: 0,
             total: 1,
             state: FwState::Sending,
-            to: v.version_str().to_string(),
-            from,
+            to: to.clone(),
+            from: from.clone(),
         });
         // 다시 붙을 때 버스를 다시 열지 않는다 (펌웨어가 바뀌면 설정을 다시 보고 사용자가 연다)
         c.reopen = false;
         c.job(Job::FwUpdate { image: img, name });
+        Ok((from, to))
     }
 
     /// 작업 스레드의 진행.

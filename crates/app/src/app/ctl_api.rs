@@ -6,7 +6,7 @@
 
 use baram_can_core::log::{Dir, Entry};
 use baram_can_core::signal::Db;
-use baram_can_core::txlist::parse_hex;
+use baram_can_core::txlist::{parse_hex, TxLine};
 use baram_can_core::{dbc, fmt};
 use baram_can_proto::can::{Bitrate, Frame, FrameFormat, IdType};
 use serde_json::{json, Map, Value};
@@ -105,6 +105,8 @@ impl App {
             "signals" => self.ctl_signals(req),
             "open" | "close" => self.ctl_bus(req, cmd == "open"),
             "fault" => self.ctl_fault(req),
+            "periodic" => self.ctl_periodic(req),
+            "update" => self.ctl_update(req),
             "devices" => {
                 if req["scan"].as_bool().unwrap_or(false) {
                     self.scan();
@@ -225,20 +227,7 @@ impl App {
         if c.state != ChState::Online || !c.can_open {
             return Err(("not_open", format!("{ch} is not open (ctl open {ch})")));
         }
-        let fid = parse_id(&req["id"]).ok_or(bad("bad id"))?;
-        let ext = req["ext"].as_bool().unwrap_or(fid > 0x7FF);
-        let (max, idt) = if ext { (0x1FFF_FFFF, IdType::Ext) } else { (0x7FF, IdType::Std) };
-        if fid > max {
-            return Err(bad(format!("id {fid:X} too big")));
-        }
-        let fd = req["fd"].as_bool().unwrap_or(false);
-        let format = match (fd, req["brs"].as_bool().unwrap_or(false)) {
-            (false, _) => FrameFormat::Classic,
-            (true, false) => FrameFormat::FdNoBrs,
-            (true, true) => FrameFormat::FdBrs,
-        };
-        let data = parse_hex(req["data"].as_str().unwrap_or("")).ok_or(bad("bad data hex"))?;
-        let f = Frame::new(fid, idt, format, &data).map_err(|e| bad(format!("frame: {e:?}")))?;
+        let f = req_frame(req)?;
         let mark = self.rec.lock().msgs.next_seq();
         c.job(Job::CanSend(f, None));
         let mut sent = frame_json(&f, &self.s.signals, false);
@@ -400,19 +389,128 @@ impl App {
         Ok(json!({"signals": out}))
     }
 
+    /// 버스 열기 · 닫기. 열 때 `mode` · `nominal` · `data` · `fd` · `brs` 를 주면 채널 설정을 바꾸고(화면과 같이 저장된다),
+    /// 이미 열려 있으면 닫았다 다시 연다.
     fn ctl_bus(&mut self, req: &Value, open: bool) -> Res {
         let ch = req["ch"].as_str().ok_or(bad("needs ch"))?;
         let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
-        let c = self.ch(id).ok_or(("no_channel", ch.to_string()))?;
+        let rate = |k: &str, max: Bitrate| -> Result<Option<u8>, (&'static str, String)> {
+            let Some(v) = req[k].as_str() else { return Ok(None) };
+            Bitrate::ALL
+                .iter()
+                .find(|b| b.label().eq_ignore_ascii_case(v) && **b as u8 <= max as u8)
+                .map(|b| Some(*b as u8))
+                .ok_or(bad(format!(
+                    "{k} {v}: one of 100K 125K 250K 500K 1M{}",
+                    if k == "data" { " 2M 4M 5M" } else { "" }
+                )))
+        };
+        let mode = match req["mode"].as_str() {
+            None => None,
+            Some("normal") => Some(0),
+            Some("listen" | "monitor") => Some(1),
+            Some("loopback") => Some(2),
+            Some(m) => return Err(bad(format!("mode {m}: normal | listen | loopback"))),
+        };
+        let (nominal, data) = (rate("nominal", Bitrate::M1)?, rate("data", Bitrate::M5)?);
+        let (fd, brs) = (req["fd"].as_bool(), req["brs"].as_bool());
+        let c = self.ch_mut(id).ok_or(("no_channel", ch.to_string()))?;
         if c.state != ChState::Online {
             return Err(("not_connected", format!("{ch} is not connected")));
         }
-        if c.can_open != open {
+        let before = (c.cfg.mode, c.cfg.nominal, c.cfg.data, c.cfg.fd, c.cfg.brs);
+        if open {
+            c.cfg.mode = mode.unwrap_or(c.cfg.mode);
+            c.cfg.nominal = nominal.unwrap_or(c.cfg.nominal);
+            c.cfg.data = data.unwrap_or(c.cfg.data);
+            c.cfg.fd = fd.unwrap_or(c.cfg.fd);
+            c.cfg.brs = brs.unwrap_or(c.cfg.brs) && c.cfg.fd;
+        }
+        let changed = (c.cfg.mode, c.cfg.nominal, c.cfg.data, c.cfg.fd, c.cfg.brs) != before;
+        if c.can_open != open || (open && changed) {
+            if c.can_open && open {
+                c.job(Job::CanClose);
+            }
             c.job(if open { c.open_job() } else { Job::CanClose });
         }
-        self.logln(Lvl::Info, format!("ctl: {} {ch}", if open { "open" } else { "close" }));
+        let mode = super::MODES[c.cfg.mode as usize % 3];
+        self.logln(
+            Lvl::Info,
+            format!(
+                "ctl: {} {ch}{}",
+                if open { "open" } else { "close" },
+                if open { format!(" {mode}") } else { String::new() }
+            ),
+        );
         // 열고 닫기는 장치가 답해야 끝난다: status 로 확인
-        Ok(json!({"ch": ch, "requested": if open { "open" } else { "close" }}))
+        Ok(json!({"ch": ch, "requested": if open { "open" } else { "close" }, "mode": mode, "changed": changed}))
+    }
+
+    /// 주기 송신: 송신 표에 줄을 두고 켠다 (같은 채널 · ID · 데이터 줄이 있으면 그 줄을). `stop` 이면 켜진 줄을 끈다
+    /// (`all` 또는 줄 번호). 화면의 송신 표에 그대로 보이고, 사용자가 끌 수도 있다.
+    fn ctl_periodic(&mut self, req: &Value) -> Res {
+        if let Some(which) = req.get("stop").filter(|v| !v.is_null()) {
+            let only = which.as_u64().map(|n| n as usize);
+            let mut stopped = Vec::new();
+            for (i, rt) in self.tx_rt.iter_mut().enumerate() {
+                if rt.on && only.is_none_or(|n| n == i) {
+                    rt.on = false;
+                    stopped.push(i);
+                }
+            }
+            return Ok(json!({"stopped": stopped}));
+        }
+        let ch = req["ch"].as_str().ok_or(bad("periodic needs ch"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        let c = self.ch(id).ok_or(("no_channel", ch.to_string()))?;
+        if c.state != ChState::Online || !c.can_open {
+            return Err(("not_open", format!("{ch} is not open (ctl open {ch})")));
+        }
+        let alias = c.cfg.alias.clone();
+        let ms = req["ms"]
+            .as_u64()
+            .filter(|&m| (1..=3_600_000).contains(&m))
+            .ok_or(bad("periodic needs --ms 1..3600000"))?;
+        let f = req_frame(req)?;
+        let line = TxLine {
+            selected: false,
+            ch: alias,
+            id_hex: fmt::id(&f),
+            ext: f.id_type == IdType::Ext,
+            fd: f.format != FrameFormat::Classic,
+            brs: f.format == FrameFormat::FdBrs,
+            dlc: f.dlc,
+            data_hex: fmt::data_hex(&f),
+            cycle_ms: ms as u32,
+        };
+        let same = |l: &TxLine| {
+            l.ch == line.ch && l.to_frame().ok() == Some(f) && (l.ext, l.fd, l.brs) == (line.ext, line.fd, line.brs)
+        };
+        let i = match self.s.tx_lines.iter().position(same) {
+            Some(i) => {
+                self.s.tx_lines[i].cycle_ms = ms as u32;
+                i
+            }
+            None => {
+                self.s.tx_lines.push(line);
+                self.s.tx_lines.len() - 1
+            }
+        };
+        self.sync_tx_rt();
+        self.tx_rt[i].on = true;
+        Ok(json!({"line": i, "ch": ch, "ms": ms}))
+    }
+
+    /// 펌웨어 업데이트 (업데이트 창의 파일 올리기와 같다). 끝은 status 의 `updating` 으로 본다.
+    fn ctl_update(&mut self, req: &Value) -> Res {
+        let ch = req["ch"].as_str().ok_or(bad("update needs ch"))?;
+        let path = req["path"].as_str().ok_or(bad("update needs FILE"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        let img = std::fs::read(path).map_err(|e| ("io", format!("{path}: {e}")))?;
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (from, to) = self.fw_begin(id, name, std::sync::Arc::new(img)).map_err(|e| ("update", e))?;
+        self.logln(Lvl::Info, format!("ctl: update {ch} {from} -> {to}"));
+        Ok(json!({"ch": ch, "from": from, "to": to}))
     }
 
     /// 가상 장치에 고장을 건다 (버스 상태 화면 시험). 실제 장치는 작업 스레드가 거절을 로그에 남긴다.
@@ -532,6 +630,24 @@ impl App {
             "playing": rp.playing, "speed": rp.speed, "frames": rp.len(), "mark": mark,
         }))
     }
+}
+
+/// 요청의 `id` · `ext` · `fd` · `brs` · `data` → 프레임 (send · periodic).
+fn req_frame(req: &Value) -> Result<Frame, (&'static str, String)> {
+    let fid = parse_id(&req["id"]).ok_or(bad("bad id"))?;
+    let ext = req["ext"].as_bool().unwrap_or(fid > 0x7FF);
+    let (max, idt) = if ext { (0x1FFF_FFFF, IdType::Ext) } else { (0x7FF, IdType::Std) };
+    if fid > max {
+        return Err(bad(format!("id {fid:X} too big")));
+    }
+    let fd = req["fd"].as_bool().unwrap_or(false);
+    let format = match (fd, req["brs"].as_bool().unwrap_or(false)) {
+        (false, _) => FrameFormat::Classic,
+        (true, false) => FrameFormat::FdNoBrs,
+        (true, true) => FrameFormat::FdBrs,
+    };
+    let data = parse_hex(req["data"].as_str().unwrap_or("")).ok_or(bad("bad data hex"))?;
+    Frame::new(fid, idt, format, &data).map_err(|e| bad(format!("frame: {e:?}")))
 }
 
 #[cfg(test)]

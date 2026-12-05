@@ -354,10 +354,15 @@ baram-can-studio ctl — control a running baram-can-studio window
   ctl wait [--id ID] [--ch CH] [--since MARK] [--timeout S] [--decode]
   ctl ids [--decode]                        one line per ID (By ID view)
   ctl log [--last N] [--level warn|err]     the app log (last 30 lines; warn = warnings and errors)
+  ctl periodic CH ID#DATA --ms N            send every N ms (a line in the send list, switched on)
+  ctl periodic stop [all | LINE]            switch periodic lines off
+  ctl update CH FILE                        firmware update from a file; waits until the board is back
   ctl signals [--id ID] [--ch CH]           decoded signal values (needs a DBC)
   ctl devices [--scan]                      devices that can be added (Virtual 1 · 2 always)
   ctl add PORT | remove CH                  add a device as a channel / remove a channel
   ctl open CH | close CH                    open / close the bus
+      [--mode normal|listen|loopback] [--nominal 500K] [--data 2M] [--fd on|off] [--brs on|off]
+                                            change the channel settings (reopens if open)
   ctl fault CH noack|noise|off              virtual device only: make bus errors (test the bus state display)
   ctl pause | resume | clear                trace
   ctl dbc FILE [--replace]                  load signal definitions
@@ -437,6 +442,11 @@ pub fn cli(args: &[String]) -> i32 {
     }
     let (mut c, st) = chosen.remove(0);
     let resp = if cmd == "status" { Ok(st) } else { c.call(req) };
+    // update: 보드가 받아 두고 다시 시작해 새 판으로 다시 붙을 때까지 기다린다 (status 의 updating)
+    let resp = match resp {
+        Ok(r) if cmd == "update" && r["ok"] == json!(true) => wait_update(&mut c, &r),
+        r => r,
+    };
     let resp = match resp {
         Ok(r) => r,
         Err(e) => {
@@ -457,13 +467,60 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
+/// `update` 가 끝날 때까지 (최대 90 s) status 를 본다. 끝나면 결과를 붙여 돌려준다.
+fn wait_update(c: &mut Conn, r: &Value) -> Result<Value, String> {
+    let ch = r["ch"].as_str().unwrap_or("").to_string();
+    let until = std::time::Instant::now() + Duration::from_secs(90);
+    let mut last = String::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let st = c.call(json!({"cmd": "status"}))?;
+        let chan = st["channels"].as_array().and_then(|a| a.iter().find(|x| x["name"] == json!(ch))).cloned();
+        let up = chan.as_ref().and_then(|x| x["updating"].as_str()).unwrap_or("").to_string();
+        if up != last {
+            eprintln!("  {up}");
+            last = up.clone();
+        }
+        let done = up.ends_with("Done");
+        if done || up.contains("Failed") {
+            let mut out = r.clone();
+            out["result"] = json!(up);
+            out["firmware"] = chan.map(|x| x["firmware"].clone()).unwrap_or(Value::Null);
+            if !done {
+                out["ok"] = json!(false);
+                out["error"] = json!("update");
+                out["message"] = json!(up);
+            }
+            return Ok(out);
+        }
+        if std::time::Instant::now() > until {
+            return Ok(json!({"ok": false, "error": "timeout", "message": format!("update still '{up}' after 90 s")}));
+        }
+    }
+}
+
 /// 인자 → 요청 JSON.
 fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
     let flag = |name: &str| a.iter().any(|x| x == name);
     let opt = |name: &str| a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).cloned();
     let pos: Vec<&String> = {
         // 값을 받는 옵션의 값은 위치 인자에서 뺀다
-        let takes = ["--last", "--since", "--id", "--ch", "--dir", "--timeout", "--reply", "--level"];
+        let takes = [
+            "--last",
+            "--since",
+            "--id",
+            "--ch",
+            "--dir",
+            "--timeout",
+            "--reply",
+            "--level",
+            "--mode",
+            "--nominal",
+            "--data",
+            "--fd",
+            "--brs",
+            "--ms",
+        ];
         let mut out = Vec::new();
         let mut skip = false;
         for x in a {
@@ -512,7 +569,41 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
         "remove" => json!({"cmd": "remove", "ch": pos.first().ok_or("remove needs CH")?}),
         "open" | "close" => {
             let ch = pos.first().ok_or(format!("{cmd} needs CH"))?;
-            json!({"cmd": cmd, "ch": ch})
+            let onoff = |k: &str| -> Result<Option<bool>, String> {
+                match opt(k).as_deref() {
+                    None => Ok(None),
+                    Some("on") => Ok(Some(true)),
+                    Some("off") => Ok(Some(false)),
+                    Some(v) => Err(format!("{k} {v}: on | off")),
+                }
+            };
+            json!({
+                "cmd": cmd, "ch": ch, "mode": opt("--mode"), "nominal": opt("--nominal"), "data": opt("--data"),
+                "fd": onoff("--fd")?, "brs": onoff("--brs")?,
+            })
+        }
+        "periodic" => match pos.first().map(|s| s.as_str()) {
+            Some("stop") => match pos.get(1).map(|s| s.as_str()) {
+                None | Some("all") => json!({"cmd": "periodic", "stop": "all"}),
+                Some(n) => {
+                    json!({"cmd": "periodic", "stop": n.parse::<u64>().map_err(|_| "periodic stop [all | LINE]")?})
+                }
+            },
+            Some(ch) => {
+                let fr = pos.get(1).ok_or("periodic needs CH ID#DATA --ms N")?;
+                let mut r = parse_cansend(fr)?;
+                r["cmd"] = json!("periodic");
+                r["ch"] = json!(ch);
+                r["ms"] = json!(int(opt("--ms")).ok_or("periodic needs --ms N")?);
+                r
+            }
+            None => return Err("periodic needs CH ID#DATA --ms N, or stop".into()),
+        },
+        "update" => {
+            let (Some(ch), Some(f)) = (pos.first(), pos.get(1)) else {
+                return Err("update needs CH FILE".into());
+            };
+            json!({"cmd": "update", "ch": ch, "path": abs(f)})
         }
         "fault" => {
             let (Some(ch), Some(f)) = (pos.first(), pos.get(1)) else {

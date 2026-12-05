@@ -16,6 +16,11 @@ baram-can-studio ctl devices [--scan]              # 붙일 수 있는 장치
 baram-can-studio ctl add "Virtual 1"               # 장치를 채널로
 baram-can-studio ctl remove CAN1
 baram-can-studio ctl open CAN1 | close CAN1        # 버스 열기 · 닫기
+baram-can-studio ctl open CAN1 --mode loopback [--nominal 1M --data 5M --fd on --brs on]
+                                                   # 채널 설정을 바꿔 열기 (화면 설정과 같이 저장, 열려 있으면 닫았다 다시 연다)
+baram-can-studio ctl periodic CAN1 123#112233 --ms 10   # 주기 송신 (송신 표의 줄로 두고 켬, 같은 줄이 있으면 그 줄)
+baram-can-studio ctl periodic stop [all | LINE]    # 켜진 주기 송신 끄기
+baram-can-studio ctl update CAN1 FILE              # 펌웨어 업데이트 (업데이트 창과 같음). 새 판으로 다시 붙을 때까지 기다린다 (90 s)
 baram-can-studio ctl fault CAN1 noack|noise|off    # 가상 장치에 고장 걸기 (버스 상태 시험)
 baram-can-studio ctl send CAN1 7DF#02010D --reply 7E8 --timeout 1
 baram-can-studio ctl read --last 20 [--id 210] [--ch CAN1] [--dir rx|tx|err|lost] [--decode]   # err · lost 는 표시 줄 (JSON `err`:{kind,phase,tec,rec} · `lost`:n)
