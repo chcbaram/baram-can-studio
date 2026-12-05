@@ -228,8 +228,11 @@ mod tests {
             {
                 let mut r = sh.lock();
                 r.paused = true; // 일시정지 중에도 파일에는 쓴다
+                                 // 시각은 기록을 시작한 뒤로 (기록 파일은 시작 순간을 0 으로 쓰고 그 앞은 0 으로 자른다.
+                                 // 고정 시각 1 ms 를 쓰면 시험 스레드가 늦게 돌 때 시작이 그보다 늦어 간격이 어긋났다)
+                let t0 = sh.now_us() + 1_000;
                 for (i, (ch, dir, f)) in frames.iter().enumerate() {
-                    r.record(1_000 + i as u64 * 500, *ch, *dir, *f);
+                    r.record(t0 + i as u64 * 500, *ch, *dir, *f);
                 }
             }
             let (p, n, err) = sh.lock().stop_logging().unwrap();
