@@ -2590,9 +2590,10 @@ impl App {
                         .filter(|b| c.can_open && (b.tec > 0 || b.rec > 0))
                         .map(|b| (format!("{}/{}", b.tec, b.rec), bus_tone(b.state)));
                     // 열린 채널: 최근 1 초 버스 부하 · 초당 프레임 수. 70 % 를 넘으면 노랑 (흔히 쓰는 설계 상한).
+                    // 폭을 고정해(고정폭 글꼴) 자릿수가 바뀌어도 뒤 글자가 좌우로 흔들리지 않게 한다.
                     let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
                     let load = load.map(|((pct, fps), peak)| {
-                        (format!("{pct:.1}%  {fps:.0}/s"), if pct > 70.0 { Tone::Warn } else { Tone::Normal }, peak)
+                        (format!("{pct:>5.1}%  {fps:>5.0}/s"), if pct > 70.0 { Tone::Warn } else { Tone::Normal }, peak)
                     });
                     let lost = c
                         .stat
