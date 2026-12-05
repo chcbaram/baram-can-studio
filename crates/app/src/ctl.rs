@@ -616,6 +616,25 @@ fn print_human(cmd: &str, r: &Value) {
         return;
     }
     let frame_line = |f: &Value| {
+        let head = format!(
+            "{:>12}  {:<6} {}",
+            f["t"].as_f64().map_or(String::new(), |t| format!("{t:.6}")),
+            f["ch"].as_str().unwrap_or("?"),
+            f["dir"].as_str().unwrap_or("").to_uppercase(),
+        );
+        // 표시 줄: 버스 오류 · 장치가 놓친 수 (프레임 칸이 없다)
+        if let Some(e) = f["err"].as_object() {
+            return format!(
+                "{head}  {} {} TEC {} REC {}",
+                e["kind"].as_str().unwrap_or("?"),
+                e["phase"].as_str().unwrap_or("?"),
+                e["tec"],
+                e["rec"]
+            );
+        }
+        if let Some(n) = f["lost"].as_u64() {
+            return format!("{head}  lost {n}");
+        }
         let mut s = format!(
             "{:>12}  {:<6} {}  {:>8}  [{:>2}]  {}",
             f["t"].as_f64().map_or(String::new(), |t| format!("{t:.6}")),

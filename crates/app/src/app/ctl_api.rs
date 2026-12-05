@@ -173,6 +173,7 @@ impl App {
                     "stat": c.stat.filter(|_| c.can_open).map(|s| json!({
                         "rx": s.rx, "tx": s.tx, "lost": s.lost(), "lost_hw": s.lost_hw,
                         "lost_queue": s.lost_queue, "lost_usb": s.lost_usb, "tx_drop": s.tx_drop,
+                        "err_dropped": s.err_dropped,
                     })),
                     "updating": c.fw.as_ref().map(|r| format!("{:?} {:?}", r.step, r.state)),
                     "bus": c.bus.filter(|_| c.can_open).map(|b| json!({
