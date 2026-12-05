@@ -155,6 +155,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 펌웨어 문제 고치기 F1 ~ F9 · F11 (`50-firmware.md` 0.1): 펌웨어 저장소 `studio-v2` 브랜치 (푸시 안 함), FW V251205R1, 빌드 통과
 - [x] (2026-12-05) 판 2 첫 단계: 펌웨어 `DEV_INFO`(0x0120) · 버스 상태(0x0113 요청 + EVENT) · `CAN_OPEN` 옵션 바이트. `proto::dev` (바이트 예시 시험), fdcan 백엔드가 DEV_INFO 로 `Caps` 를 켜고(판 1 은 그대로) EVENT 를 `Event::BusStatus` 로. 장치 칸에 모델(가리키면 프로토콜 판 · UID)
 - [x] (2026-12-05) BUS 칸 옵션: 자동 재전송(기본 켬, 끄면 one-shot) · Bus-off 자동 복구(기본 켬). `Caps::open_flags` 장치만. 가상 장치도 따른다 (시험)
+- [x] (2026-12-05) 실제 보드: 혼자 NORMAL 주기 송신 → TEC 104 WARNING → 128 PASSIVE (ack) 를 화면 · 로그로 확인. 이때 자동 재전송이면 송신 FIFO 가 안 비어 펌웨어가 프레임마다 10 ms 기다리며 USB 를 못 읽고, PC 쓰기(20 ms)가 시간 초과로 주기 송신이 멈췄다 → FW V251205R2: PASSIVE · BUS-OFF 면 기다리지 않고 버림, 앱: 쓰기 대기 500 ms (읽기와 따로), 시간 초과 문구
 - [ ] 실제 보드(V251205R1 올림)로 확인: ~~연결 시 DEV_INFO · 모델 보임~~ (됨, ctl status: model STM32G4-FDCAN · proto 2 · LOOPBACK 송수신 · 버스 상태 ACTIVE), 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 

@@ -1602,16 +1602,18 @@ impl App {
                 ui.label(v.boot.version_str()).on_hover_text(v.boot.name_str());
                 ui.end_row();
                 theme::field(ui, t.firm);
-                ui.label(v.firm.version_str()).on_hover_text(v.firm.name_str());
-                ui.end_row();
-                // 업데이트 단추는 다음 줄에 (판 옆에 두면 왼쪽 패널이 넓어져 트레이스 자리를 먹는다)
-                if c.caps.firmware_update && c.state == ChState::Online {
-                    ui.label("");
-                    if ui.button(t.fw_update_btn).clicked() {
-                        open_fw = true;
+                // 판 · 오른쪽 끝에 업데이트 단추 (모두 받기 단추처럼). 판만 보이므로 패널을 넓히지 않는다
+                ui.horizontal(|ui| {
+                    ui.label(v.firm.version_str()).on_hover_text(v.firm.name_str());
+                    if c.caps.firmware_update && c.state == ChState::Online {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(t.fw_update_btn).clicked() {
+                                open_fw = true;
+                            }
+                        });
                     }
-                    ui.end_row();
-                }
+                });
+                ui.end_row();
             }
         });
         if commit {

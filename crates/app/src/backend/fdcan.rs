@@ -23,6 +23,9 @@ const RX_BUF: usize = 4096;
 const TIMEOUT: Duration = Duration::from_millis(500);
 /// 패킷(명령) 통신용 baud. 펌웨어는 이 값을 보고 USB 를 패킷으로 쓴다 (115200 은 CLI 모드에서 CLI 터미널).
 const PACKET_BAUD: u32 = 600;
+/// 보내기(쓰기) 대기 시간. 읽기(20 ms, 수신 스레드가 멈춤 신호를 보려고 짧게)와 따로 둔다:
+/// 보드가 잠깐 USB 를 읽지 못하면(송신 FIFO 가 차서 기다리는 등) 20 ms 로는 보내기가 실패했다.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// `all_ports` 면 VID/PID 가 달라도 USB 시리얼 전부를 fdcan 후보로 보여 준다 (원본의 "모든 포트" 동작).
 pub fn scan(all_ports: bool) -> Vec<Target> {
@@ -85,6 +88,9 @@ impl Fdcan {
         .map_err(|e| e.to_string())?;
         let _ = port.clear(serialport::ClearBuffer::All);
         let reader = port.try_clone().map_err(|e| e.to_string())?;
+        // 복제한 읽기 쪽은 20 ms 그대로, 이 쪽(쓰기)만 길게
+        let mut port = port;
+        port.set_timeout(WRITE_TIMEOUT).map_err(|e| e.to_string())?;
         let (resp_tx, resp_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
@@ -121,7 +127,10 @@ impl Fdcan {
     fn send(&mut self, ptype: PacketType, cmd: u16, data: &[u8]) -> Result<(), String> {
         let mut buf = vec![0u8; packet::encoded_len(data.len())];
         let n = packet::encode(&mut buf, ptype, cmd, err::OK, data).map_err(|e| format!("{e:?}"))?;
-        self.port.write_all(&buf[..n]).map_err(|e| e.to_string())
+        self.port.write_all(&buf[..n]).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => "the board is not reading (busy or stuck)".to_string(),
+            _ => e.to_string(),
+        })
     }
 
     /// 원본 `sendCmdRxResp`. 남아 있던 응답을 버리고, 보내고, 기다린다.
