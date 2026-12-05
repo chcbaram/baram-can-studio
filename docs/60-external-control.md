@@ -22,6 +22,7 @@ baram-can-studio ctl read --last 20 [--id 210] [--ch CAN1] [--dir rx|tx|err|lost
 baram-can-studio ctl read --since 18231            # mark 뒤에 온 것
 baram-can-studio ctl wait --id 7E8 --timeout 2
 baram-can-studio ctl ids [--decode]                # By ID: ID 마다 한 줄
+baram-can-studio ctl log [--last 30] [--level warn|err]   # 로그 칸 (PC 시각, 최근 2000 줄). warn = 주의 · 실패만
 baram-can-studio ctl signals [--id 210] [--ch CAN1]
 baram-can-studio ctl pause | resume | clear
 baram-can-studio ctl dbc FILE [--replace]

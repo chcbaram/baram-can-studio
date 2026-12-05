@@ -353,6 +353,7 @@ baram-can-studio ctl — control a running baram-can-studio window
   ctl read [--last N | --since MARK] [--id ID] [--ch CH] [--dir rx|tx] [--decode]
   ctl wait [--id ID] [--ch CH] [--since MARK] [--timeout S] [--decode]
   ctl ids [--decode]                        one line per ID (By ID view)
+  ctl log [--last N] [--level warn|err]     the app log (last 30 lines; warn = warnings and errors)
   ctl signals [--id ID] [--ch CH]           decoded signal values (needs a DBC)
   ctl devices [--scan]                      devices that can be added (Virtual 1 · 2 always)
   ctl add PORT | remove CH                  add a device as a channel / remove a channel
@@ -462,7 +463,7 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
     let opt = |name: &str| a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).cloned();
     let pos: Vec<&String> = {
         // 값을 받는 옵션의 값은 위치 인자에서 뺀다
-        let takes = ["--last", "--since", "--id", "--ch", "--dir", "--timeout", "--reply"];
+        let takes = ["--last", "--since", "--id", "--ch", "--dir", "--timeout", "--reply", "--level"];
         let mut out = Vec::new();
         let mut skip = false;
         for x in a {
@@ -479,6 +480,7 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
     let num = |s: Option<String>| s.and_then(|v| v.parse::<f64>().ok());
     let int = |s: Option<String>| s.and_then(|v| v.parse::<u64>().ok());
     Ok(match cmd {
+        "log" => json!({"cmd": "log", "last": int(opt("--last")), "level": opt("--level")}),
         "list" | "status" | "pause" | "resume" | "clear" | "ids" => {
             json!({"cmd": cmd, "decode": flag("--decode")})
         }
@@ -676,6 +678,15 @@ fn print_human(cmd: &str, r: &Value) {
                 println!("{}", frame_line(f));
             }
             eprintln!("[mark {}]", r["mark"]);
+        }
+        "log" => {
+            for l in r["lines"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<4} {}",
+                    l["level"].as_str().unwrap_or("").to_uppercase(),
+                    l["text"].as_str().unwrap_or("")
+                );
+            }
         }
         "ids" => {
             for x in r["ids"].as_array().into_iter().flatten() {

@@ -101,6 +101,7 @@ impl App {
             "send" => self.ctl_send(req),
             "read" => self.ctl_read(req),
             "ids" => Ok(self.ctl_ids(req["decode"].as_bool().unwrap_or(false))),
+            "log" => Ok(self.ctl_log(req)),
             "signals" => self.ctl_signals(req),
             "open" | "close" => self.ctl_bus(req, cmd == "open"),
             "fault" => self.ctl_fault(req),
@@ -307,6 +308,34 @@ impl App {
             out["truncated"] = json!(true);
         }
         Ok(out)
+    }
+
+    /// 로그 칸의 마지막 줄들 (`last` 기본 30). `level` 을 주면 그 등급 이상만 (warn: 주의 · 실패, err: 실패).
+    fn ctl_log(&self, req: &Value) -> Value {
+        let min = match req["level"].as_str() {
+            Some("err") => 2,
+            Some("warn") => 1,
+            _ => 0,
+        };
+        let rank = |l: Lvl| match l {
+            Lvl::Err => 2,
+            Lvl::Warn => 1,
+            _ => 0,
+        };
+        let name = |l: Lvl| match l {
+            Lvl::Info => "info",
+            Lvl::Step => "step",
+            Lvl::Ok => "ok",
+            Lvl::Warn => "warn",
+            Lvl::Err => "err",
+        };
+        let last = req["last"].as_u64().unwrap_or(30) as usize;
+        let lines: Vec<&(Lvl, String)> = self.log.iter().filter(|(l, _)| rank(*l) >= min).collect();
+        let lines: Vec<Value> = lines[lines.len().saturating_sub(last)..]
+            .iter()
+            .map(|(l, t)| json!({"level": name(*l), "text": t}))
+            .collect();
+        json!({"lines": lines})
     }
 
     fn ctl_ids(&mut self, decode: bool) -> Value {
