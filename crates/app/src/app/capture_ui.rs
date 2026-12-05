@@ -118,7 +118,9 @@ impl App {
                     if bad {
                         r.on_hover_text(t.cap_bad_id);
                     }
-                    if ui.small_button("×").clicked() {
+                    // ID 칸과 같은 높이의 정사각 단추
+                    let h = ui.spacing().interact_size.y;
+                    if ui.add_sized([h, h], egui::Button::new("×")).clicked() {
                         remove = Some(i);
                     }
                     ui.end_row();
