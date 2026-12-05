@@ -62,8 +62,10 @@ pub(super) struct FwWin {
     download: Arc<Mutex<Fetch<FwFile>>>,
     /// 받으면 바로 업데이트한다 (릴리스로 업데이트를 눌렀다).
     start_after: bool,
-    /// 열 때마다 바뀌는 번호: 창이 늘 가운데 · 처음 크기로 열린다 (위치를 기억하지 않는다).
-    opened: u64,
+    /// 연 뒤 첫 프레임에 창을 가운데 위쪽 자리로 옮겼다 (위치를 기억하지 않는다).
+    placed: bool,
+    /// 릴리스 노트 칸 높이 (점). 창 아래 가장자리를 끌어 바꾼다 (열 때마다 처음 값).
+    notes_h: Option<f32>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -113,10 +115,8 @@ impl App {
             sel: 0,
             download: Arc::new(Mutex::new(Fetch::Idle)),
             start_after: false,
-            opened: {
-                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            },
+            placed: false,
+            notes_h: None,
         });
     }
 
@@ -373,11 +373,15 @@ impl App {
         // 신호 편집기와 같은 창: 옮기고 크기를 바꾼다 (모달 아님 — 업데이트 중에도 로그 · 트레이스를 본다).
         // 릴리스 노트는 남는 높이를 채운다.
         let size = [FW_WIN_W, FW_WIN_H];
-        theme::window_centered(ctx, &title, &mut w.open, size, w.opened, [true, false], |ui| {
+        let place = !std::mem::replace(&mut w.placed, true);
+        let mut notes_h = w.notes_h;
+        let mut grip = false;
+        theme::window_centered(ctx, &title, &mut w.open, size, place, [true, false], |ui| {
             // 너무 좁게는 못 줄인다 (안내 줄 · 파일 이름). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
-            ui.set_min_width(cw * FW_MIN_CHARS);
+            // 처음 폭(높이를 내용에 맞추면 처음 폭이 안 먹어서 최소 폭으로 준다). 더 넓게는 끌어서
+            ui.set_min_width((cw * FW_MIN_CHARS).max(FW_WIN_W - 44.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             let line = ui.text_style_height(&egui::TextStyle::Body);
             let mut notes: Option<(String, String)> = None;
@@ -498,7 +502,10 @@ impl App {
             if let Some((text, page)) = notes.filter(|_| !w.from_file) {
                 if !text.is_empty() {
                     // 아래 줄(링크 · 업데이트 · 단계 · 막대 · 결과) 자리는 늘 남긴다: 업데이트를 시작해도 노트 칸이 줄지 않게
-                    let h = line * FW_NOTES_LINES;
+                    // 처음은 FW_NOTES_LINES 줄, 창 아래 가장자리를 끌면 바뀐다 (화면 높이의 절반까지)
+                    let max_h = (ui.ctx().content_rect().height() * 0.5).max(line * 4.0);
+                    let h = notes_h.get_or_insert(line * FW_NOTES_LINES).clamp(line * 3.0, max_h);
+                    grip = true;
                     ui.add_space(4.0);
                     theme::well(ui, |ui| {
                         egui::ScrollArea::vertical().id_salt("fw_notes").max_height(h).min_scrolled_height(h).show(
@@ -583,8 +590,22 @@ impl App {
             }
             // 폭은 창 폭 그대로 (높이는 내용대로)
             ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+            // 창 아래 가장자리: 끌면 노트 칸 높이가 바뀐다 (높이는 내용대로라 늘어날 곳이 노트뿐)
+            if grip {
+                // 내용 맨 아래 한 줄(창 아래 가장자리 바로 안)을 끄는 자리로
+                let (_, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::drag());
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if resp.dragged() {
+                    if let Some(h) = notes_h.as_mut() {
+                        *h += resp.drag_delta().y;
+                    }
+                }
+            }
         });
 
+        w.notes_h = notes_h;
         let id = w.ch;
         let keep = w.open;
         if source_changed {

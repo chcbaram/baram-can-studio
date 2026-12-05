@@ -650,19 +650,20 @@ pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2],
     window_at(ctx, title, open, size, None, [true, true], add);
 }
 
-/// `window` 와 같고 화면 가운데 연다 (펌웨어 업데이트처럼 그 일만 하는 창). 위치 · 크기는 기억하지 않는다:
-/// 열 때마다 `opened` 를 바꿔 주면(창 상태의 id 가 바뀌어) 다시 가운데 · 처음 크기로 열린다.
+/// `window` 와 같고 화면 가운데 위쪽에 연다 (펌웨어 업데이트처럼 그 일만 하는 창). 위치는 기억하지 않는다:
+/// `place` 인 프레임(연 뒤 처음)에 가로 가운데 · 위 가장자리 자리로 옮긴다 (egui 가 저장해 둔 지난 위치와 상관없이).
+/// 위 가장자리가 고정이라 높이가 바뀌면 아래쪽만 늘고 준다.
 /// `resizable` 의 [가로, 세로] 중 끌 수 없는 쪽은 내용 크기에 맞는다 (예: [true, false] = 폭만 끌고 높이는 내용대로).
 pub fn window_centered(
     ctx: &egui::Context,
     title: &str,
     open: &mut bool,
     size: [f32; 2],
-    opened: u64,
+    place: bool,
     resizable: [bool; 2],
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    window_at(ctx, title, open, size, Some(opened), resizable, add);
+    window_at(ctx, title, open, size, Some(place), resizable, add);
 }
 
 fn window_at(
@@ -670,8 +671,8 @@ fn window_at(
     title: &str,
     open: &mut bool,
     size: [f32; 2],
-    // Some 이면 가운데에 열고, 그 값으로 창 상태를 나눈다 (열 때마다 새로)
-    center: Option<u64>,
+    // Some 이면 가운데 위쪽 창, Some(true) 인 프레임에 그 자리로 옮긴다
+    center: Option<bool>,
     resizable: [bool; 2],
     add: impl FnOnce(&mut egui::Ui),
 ) {
@@ -685,16 +686,21 @@ fn window_at(
     let frame =
         egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin { left: 22, right: 22, top: 32, bottom: 18 });
     let r = egui::Window::new(title)
-        .id(egui::Id::unique(("window", title, center)))
+        .id(egui::Id::unique(("window", title)))
         .title_bar(false)
         .frame(frame)
         .resizable(resizable)
         .default_size(size);
-    let r = if center.is_some() {
-        // 가로는 가운데, 위 가장자리는 화면 위에서 조금 아래에 고정: 높이가 바뀌면 아래쪽만 줄고 는다
+    let r = if let Some(place) = center {
+        // 가로는 가운데, 위 가장자리는 화면 위에서 조금 아래: 높이가 바뀌면 아래쪽만 줄고 는다
         // (가운데 기준이면 높이가 바뀔 때 위 가장자리도 움직였다)
         let top = screen.top() + (screen.height() * 0.14).max(60.0);
-        r.pivot(egui::Align2::CENTER_TOP).default_pos([screen.center().x, top])
+        let r = r.pivot(egui::Align2::CENTER_TOP).default_pos([screen.center().x, top]);
+        if place {
+            r.current_pos([screen.center().x, top])
+        } else {
+            r
+        }
     } else {
         // 메뉴 막대 · 장치 줄을 가리지 않게 그 아래에서 연다
         r.default_pos([60.0, 100.0])
