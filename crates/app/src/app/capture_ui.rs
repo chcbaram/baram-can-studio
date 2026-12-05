@@ -28,6 +28,12 @@ impl App {
         Some(v)
     }
 
+    /// 창을 연다: 열 때마다 가운데 위쪽에 (업데이트 창처럼).
+    pub(super) fn open_capture_win(&mut self) {
+        self.cap_place = !self.cap_win;
+        self.cap_win = true;
+    }
+
     pub(super) fn capture_dialog(&mut self, ctx: &egui::Context) {
         if !self.cap_win {
             return;
@@ -36,7 +42,8 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let dropped = self.capture_dropped();
-        theme::window(ctx, t.cap_title, &mut open, [520.0, 300.0], |ui| {
+        let place = std::mem::take(&mut self.cap_place);
+        theme::window_centered(ctx, t.cap_title, &mut open, [520.0, 300.0], place, [true, false], |ui| {
             ui.horizontal(|ui| {
                 changed |= ui.checkbox(&mut self.s.capture_on, t.cap_on).changed();
                 let edit = egui::TextEdit::singleline(&mut self.s.capture_filter)

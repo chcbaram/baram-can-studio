@@ -205,8 +205,9 @@ pub struct App {
     show_about: bool,
     /// 펌웨어 업데이트 창.
     fw: Option<fw_ui::FwWin>,
-    /// 기록 필터 창 열림.
+    /// 기록 필터 창 열림 · 연 뒤 첫 프레임 (가운데 위쪽에 놓는다).
     cap_win: bool,
+    cap_place: bool,
     /// 개발용 캡처 (`BARAM_CAN_SCREENSHOT`). 있으면 화면을 저장하고 끝난다.
     shot: Option<dev::Shot>,
     /// 외부 제어 서버 (`baram-can-studio ctl`). 캡처 모드에서는 열지 않는다.
@@ -281,6 +282,7 @@ impl App {
             show_about: false,
             fw: None,
             cap_win: false,
+            cap_place: false,
             shot,
             ctl: None,
             panel_h: HashMap::new(),
@@ -418,7 +420,8 @@ impl App {
         }
         // _CAPTURE: 기록 필터를 걸고 창을 연다 (데모 기록을 만든 뒤라 버린 수는 예로)
         if let Some(rules) = self.shot.as_ref().and_then(|s| s.capture.clone()) {
-            (self.s.capture_filter, self.s.capture_on, self.cap_win) = (rules, true, true);
+            (self.s.capture_filter, self.s.capture_on) = (rules, true);
+            self.open_capture_win();
             let _ = self.apply_capture_filter();
             let mut r = self.rec.lock();
             r.dropped.insert(1, 1234);
@@ -1359,6 +1362,10 @@ impl App {
                 if ui.button(m.item(t.clear)).clicked() {
                     self.clear_trace();
                 }
+                // 창을 여는 항목 (켜고 끄는 항목들과 섞지 않는다)
+                if ui.button(m.item(t.cap_menu)).clicked() {
+                    self.open_capture_win();
+                }
                 theme::menu_sep(ui);
                 m.radio(ui, &mut self.s.by_id, false, t.by_time);
                 m.radio(ui, &mut self.s.by_id, true, t.by_id);
@@ -1366,9 +1373,6 @@ impl App {
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
                 m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
                 m.check(ui, &mut self.s.show_marks, t.marks_rows).on_hover_text(t.marks_rows_tip);
-                if ui.button(m.item(t.cap_menu)).clicked() {
-                    self.cap_win = true;
-                }
                 m.check(ui, &mut self.s.show_seq, t.seq_column).on_hover_text(t.seq_column_tip);
                 let before = self.s.trace_rows;
                 m.sub(ui, t.max_rows, true, |ui, m| {
@@ -2890,7 +2894,7 @@ impl App {
                     egui::Label::new(theme::text(ui, format!("FILTER {n}"), Tone::Info)).sense(egui::Sense::click()),
                 );
                 if r.on_hover_text(tip).clicked() {
-                    self.cap_win = true;
+                    self.open_capture_win();
                 }
             }
             let periodic = self.tx_rt.iter().filter(|r| r.on).count();
