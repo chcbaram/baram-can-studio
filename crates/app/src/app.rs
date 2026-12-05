@@ -1752,6 +1752,50 @@ impl App {
         let online = c.state == ChState::Online;
         let caps = c.caps;
         let editable = online && !c.can_open;
+        // 비트 타이밍 줄: 열려 있으면 장치에서 되읽은 값, 닫혀 있으면 직접 정했을 때 계산한 값 (못 만들면 Err).
+        // (이름, 한 줄 값, 가리키면 자세히). 표 안에 두어 다른 줄과 같은 세로줄에 (한국어처럼 이름이 길어도)
+        let timing_row: Option<Result<(&str, String, String), String>> = caps.timing.and_then(|tc| {
+            let fd_brs = c.cfg.fd && c.cfg.brs;
+            let shown = match (c.can_open, c.timing) {
+                (true, Some(tm)) => Some(Ok((t.timing_dev, tm))),
+                (true, None) => None,
+                (false, _) => c.cfg.timing(Some(&tc)).transpose().map(|r| r.map(|tm| (t.timing_calc, tm))),
+            };
+            shown.map(|r| {
+                r.map(|(what, tm)| {
+                    // 한 줄: 속도 · 샘플 포인트 (data 도). 자세한 값(tq · prescaler · SJW · TDC)은 가리키면
+                    let short = |p: &baram_can_proto::timing::Phase| {
+                        format!(
+                            "{} {:.1}%",
+                            crate::settings::rate_label(p.bitrate(tc.clock)),
+                            p.sample_point() as f32 / 10.0
+                        )
+                    };
+                    let detail = |name: &str, p: &baram_can_proto::timing::Phase| {
+                        format!(
+                            "{name}: {} · {} tq ÷{} (1 + {} + {}) · SJW {}",
+                            short(p),
+                            p.tq(),
+                            p.brp,
+                            p.seg1,
+                            p.seg2,
+                            p.sjw
+                        )
+                    };
+                    let mut text = short(&tm.nominal);
+                    let mut tip = detail(t.nominal, &tm.nominal);
+                    if fd_brs {
+                        text += &format!(" / {}", short(&tm.data));
+                        tip += &format!("\n{}", detail(t.data_rate, &tm.data));
+                        if let baram_can_proto::timing::Tdc::Manual { offset, filter } = tm.tdc {
+                            tip += &format!(" · TDC {offset} / {filter}");
+                        }
+                    }
+                    tip += &format!("\n\n{}", t.timing_tip);
+                    (what, text, tip)
+                })
+            })
+        });
         let locked = ui.add_enabled_ui(editable, |ui| {
             egui::Grid::new("open").num_columns(2).show(ui, |ui| {
                 if caps.modes || !online {
@@ -1797,58 +1841,20 @@ impl App {
                     });
                     ui.end_row();
                 }
+                if let Some(Ok((what, text, tip))) = &timing_row {
+                    theme::field(ui, what);
+                    ui.label(theme::text(ui, text, Tone::Dim)).on_hover_text(tip).on_disabled_hover_text(tip);
+                    ui.end_row();
+                }
             });
         });
         // 열려 있으면 칸이 흐려진다: 가리키면 왜인지 (열고 닫기는 채널 줄의 Open/Close)
         if c.can_open {
             locked.response.on_disabled_hover_text(t.bus_locked);
         }
-        // 비트 타이밍: 열려 있으면 장치에서 되읽은 값, 닫혀 있으면 직접 정했을 때 계산한 값 (못 만들면 빨갛게)
-        if let Some(tc) = caps.timing {
-            let fd_brs = c.cfg.fd && c.cfg.brs;
-            let shown = match (c.can_open, c.timing) {
-                (true, Some(tm)) => Some(Ok((t.timing_dev, tm))),
-                (true, None) => None,
-                (false, _) => c.cfg.timing(Some(&tc)).transpose().map(|r| r.map(|tm| (t.timing_calc, tm))),
-            };
-            match shown {
-                Some(Ok((what, tm))) => {
-                    // 한 줄: 속도 · 샘플 포인트 (data 도). 자세한 값(tq · prescaler · SJW · TDC)은 가리키면
-                    let short = |p: &baram_can_proto::timing::Phase| {
-                        format!(
-                            "{} {:.1}%",
-                            crate::settings::rate_label(p.bitrate(tc.clock)),
-                            p.sample_point() as f32 / 10.0
-                        )
-                    };
-                    let detail = |name: &str, p: &baram_can_proto::timing::Phase| {
-                        format!(
-                            "{name}: {} · {} tq ÷{} (1 + {} + {}) · SJW {}",
-                            short(p),
-                            p.tq(),
-                            p.brp,
-                            p.seg1,
-                            p.seg2,
-                            p.sjw
-                        )
-                    };
-                    let mut text = format!("{what}: {}", short(&tm.nominal));
-                    let mut tip = detail(t.nominal, &tm.nominal);
-                    if fd_brs {
-                        text += &format!(" / {}", short(&tm.data));
-                        tip += &format!("\n{}", detail(t.data_rate, &tm.data));
-                        if let baram_can_proto::timing::Tdc::Manual { offset, filter } = tm.tdc {
-                            tip += &format!(" · TDC {offset} / {filter}");
-                        }
-                    }
-                    tip += &format!("\n\n{}", t.timing_tip);
-                    theme::inset(ui, |ui| ui.label(theme::text(ui, text, Tone::Dim)).on_hover_text(tip));
-                }
-                Some(Err(e)) => {
-                    theme::inset(ui, |ui| ui.label(theme::text(ui, e, Tone::Err)));
-                }
-                None => {}
-            }
+        // 비트 타이밍이 틀렸으면(못 만듦) 표 아래에 빨갛게
+        if let Some(Err(e)) = &timing_row {
+            theme::inset(ui, |ui| ui.label(theme::text(ui, e, Tone::Err)));
         }
         // 버스 상태 (장치가 알려 줄 때, 열려 있는 동안): 상태 · TEC · REC, 다음 줄에 마지막 오류 · bus-off 횟수 · 오류 수
         if let Some(b) = c.bus.filter(|_| c.can_open) {
