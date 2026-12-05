@@ -35,6 +35,23 @@ STX0, STX1 = 0x02, 0xFD
 T_CMD, T_RESP, T_EVENT, T_LOG, T_CAN = 0x00, 0x01, 0x02, 0x03, 0x05
 DEV_INFO, CAN_RX, CAN_STAT = 0x0120, 0x0121, 0x0122
 P_SET, P_STOP, P_STAT = 0x0123, 0x0124, 0x0125
+T_SET, T_GET, T_CONST = 0x0126, 0x0127, 0x0128
+# 비트 타이밍 (규격 8.5): STM32G4 FDCAN 범위 · 80 MHz, 펌웨어 표와 같은 값
+T_CONST_BODY = struct.pack("<I22H", 80_000_000, 2, 256, 2, 128, 128, 1, 512, 1,
+                           1, 32, 1, 16, 16, 1, 32, 1, 0, 127, 0, 127, 0, 0)
+NOMINAL_TBL = [(50, 13, 2, 2), (40, 13, 2, 2), (20, 13, 2, 2), (10, 13, 2, 2), (5, 13, 2, 2)]  # brp seg1 seg2 sjw
+DATA_TBL = [(40, 14, 5, 5), (32, 14, 5, 5), (16, 14, 5, 5), (8, 14, 5, 5), (4, 14, 5, 5), (2, 14, 5, 5),
+            (1, 13, 6, 6), (1, 10, 5, 5)]
+
+
+def timing_rec(n, d, tdc=(1, 0, 0)):
+    return struct.pack("<HHBBBBBBBBB3x", n[0], n[1], n[2], n[3], d[0], d[1], d[2], d[3], *tdc)
+
+
+def timing_ok(b):
+    nb, n1, n2, nj, db, d1, d2, dj, tm, to, tf = struct.unpack("<HHBBBBBBBBB", b[:13])
+    return (1 <= nb <= 512 and 2 <= n1 <= 256 and 2 <= n2 <= 128 and 1 <= nj <= n2 and 1 <= db <= 32
+            and 1 <= d1 <= 32 and 1 <= d2 <= 16 and 1 <= dj <= d2 and tm <= 2 and to <= 127 and tf <= 127)
 V2 = os.environ.get("FAKE_FDCAN_V2", "0") not in ("", "0")
 DLC_TO_LEN = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64]
 BOOT_VERSION, BOOT_LED = 0x0001, 0x0010
@@ -60,8 +77,8 @@ def packet(ptype, cmd, err, data=b""):
 
 
 def dev_info():
-    # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2 PERIODIC TX_CONFIRM
-    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200
+    # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2 PERIODIC TX_CONFIRM BIT_TIMING
+    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400
     return (struct.pack("<HBBII", 2, 1, 8, feats, 80_000_000) + bytes(range(12))
             + b"STM32G4-FDCAN".ljust(32, b"\0") + b"V-FAKE-2".ljust(32, b"\0") + struct.pack("<I", 97280))
 
@@ -122,6 +139,7 @@ def main():
     rx2, t0, stat_t, rx_n = False, time.time(), 0.0, 0
     us = lambda: int((time.time() - t0) * 1e6)
     slots = {}  # slot -> dict(period, count, sent, next, body, active, report)
+    timing_set, timing_now = None, None  # CAN_TIMING_SET 으로 맡긴 것 · 지금 들어간 것 (16 B)
     pstat_t = 0.0
 
     def send_rx(bodies_with_t, tx=False, slot=None):
@@ -207,9 +225,34 @@ def main():
                         for k, v in slots.items():
                             if d[0] in (0xFF, k):
                                 v["active"] = False
+                    elif cmd == T_CONST and V2:
+                        resp = T_CONST_BODY
+                    elif cmd == T_SET and V2:
+                        if len(d) < 13 or not timing_ok(d):
+                            err = 0x0041  # ERR_CAN_BAD_PARAM
+                        else:
+                            timing_set = bytes(d[:13]) + b"\0\0\0"
+                            resp = timing_set
+                    elif cmd == T_GET and V2:
+                        if not can_open:
+                            err = 0x0040
+                        else:
+                            # 되읽기: TDC 를 켰으면 직접(2) + 실제 offset (펌웨어와 같게)
+                            t = bytearray(timing_now)
+                            if t[10] == 1 and t[6] <= 2:
+                                t[10], t[11] = 2, t[6] * t[7]
+                            elif t[10] == 1:
+                                t[10] = 0
+                            resp = bytes(t)
+                    elif cmd == CAN_OPEN and V2 and len(d) >= 5 and d[4] & 0x08 and timing_set is None:
+                        err = 0x0041
                     elif cmd == CAN_OPEN:
                         mode = d[0]
                         can_open = True
+                        if V2 and len(d) >= 5 and d[4] & 0x08:
+                            timing_now = timing_set
+                        else:
+                            timing_now = timing_rec(NOMINAL_TBL[min(d[2], 4)], DATA_TBL[min(d[3], 7)])
                         rx2 = V2 and len(d) >= 5 and bool(d[4] & 0x04)
                         rx_n, stat_t = 0, 0.0
                     elif cmd == CAN_CLOSE:

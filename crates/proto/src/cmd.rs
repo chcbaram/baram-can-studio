@@ -45,3 +45,9 @@ pub const CAN_PERIODIC_SET: u16 = 0x0123;
 pub const CAN_PERIODIC_STOP: u16 = 0x0124;
 /// 슬롯 보낸 수 · 멈춤 (TYPE=EVENT).
 pub const CAN_PERIODIC_STAT: u16 = 0x0125;
+/// 비트 타이밍 맡기기 (다음 `CAN_OPEN` 옵션 bit3 으로 쓴다, BIT_TIMING).
+pub const CAN_TIMING_SET: u16 = 0x0126;
+/// 지금 들어간 비트 타이밍 (열려 있을 때).
+pub const CAN_TIMING_GET: u16 = 0x0127;
+/// 클럭 · 비트 타이밍 범위.
+pub const CAN_TIMING_CONST: u16 = 0x0128;

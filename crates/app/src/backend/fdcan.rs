@@ -12,6 +12,7 @@ use baram_can_core::log::Dir;
 use baram_can_proto::boot::{self, FirmTag, VersionResp};
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
 use baram_can_proto::dev::{self, feature, DevInfo};
+use baram_can_proto::timing::{Timing, TimingConst};
 use baram_can_proto::{cmd, err, packet, PacketType, Parser};
 
 use super::{BusState, BusStatus, Caps, Device, Emitter, ErrKind, Event, FwStep, Kind, Lvl, Target};
@@ -138,6 +139,13 @@ impl Fdcan {
                 d.caps = caps_of(&info);
                 d.info = Some(info);
                 confirm.store(d.caps.tx_confirm, Ordering::Relaxed);
+                // 비트 타이밍 범위 (리눅스 can_bittiming_const 와 같은 항목)
+                if info.has(feature::BIT_TIMING) {
+                    d.caps.timing = d
+                        .request(cmd::CAN_TIMING_CONST, &[], Duration::from_millis(200))
+                        .ok()
+                        .and_then(|p| TimingConst::decode(&p.data).ok());
+                }
                 lock(&d.slots).resize_with(d.caps.periodic_slots as usize, || None);
             }
         }
@@ -188,7 +196,13 @@ impl Device for Fdcan {
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
         let mut b = [0u8; OpenOpt::LEN_FLAGS];
         // 정밀 수신은 장치가 되면 늘 켠다 (설정할 것이 없다)
-        let opt = OpenOpt { rx2: self.caps.rx2, ..*opt };
+        let opt = OpenOpt { rx2: self.caps.rx2, timing: opt.timing.filter(|_| self.caps.timing.is_some()), ..*opt };
+        // 직접 정한 비트 타이밍은 먼저 맡기고, 열 때 옵션 bit3 으로 쓴다
+        if let Some(t) = opt.timing {
+            let mut tb = [0u8; Timing::LEN];
+            t.encode(&mut tb).map_err(|e| format!("{e:?}"))?;
+            self.request(cmd::CAN_TIMING_SET, &tb, TIMEOUT).map_err(|e| format!("bit timing: {e}"))?;
+        }
         let n = if self.caps.open_flags { opt.encode_flags(&mut b) } else { opt.encode(&mut b) }
             .map_err(|e| format!("{e:?}"))?;
         self.request(cmd::CAN_OPEN, &b[..n], TIMEOUT).map(|_| ())
@@ -208,6 +222,11 @@ impl Device for Fdcan {
         let mut b = [0u8; Filter::LEN];
         f.encode(&mut b).map_err(|e| format!("{e:?}"))?;
         self.request(cmd::CAN_SET_FILTER, &b, TIMEOUT).map(|_| ())
+    }
+
+    fn get_timing(&mut self) -> Result<Timing, String> {
+        let p = self.request(cmd::CAN_TIMING_GET, &[], TIMEOUT)?;
+        Timing::decode(&p.data).map_err(|e| format!("{e:?}"))
     }
 
     fn get_filter(&mut self) -> Result<Filter, String> {
@@ -333,6 +352,7 @@ const V1_CAPS: Caps = Caps {
     rx2: false,
     periodic_slots: 0,
     tx_confirm: false,
+    timing: None,
 };
 
 fn caps_of(i: &DevInfo) -> Caps {
@@ -347,6 +367,8 @@ fn caps_of(i: &DevInfo) -> Caps {
         rx2: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2),
         periodic_slots: if i.has(feature::PERIODIC) { i.periodic_slots } else { 0 },
         tx_confirm: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2) && i.has(feature::TX_CONFIRM),
+        // 연결할 때 CAN_TIMING_CONST 로 채운다
+        timing: None,
     }
 }
 

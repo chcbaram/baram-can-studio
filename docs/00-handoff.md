@@ -111,7 +111,9 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
   - [ ] 저장은 채널 이름으로 (다시 붙여도 이름이 같으면 그대로)
   - [ ] 나중: 신호 값 조건(`rpm > 3000`)은 필터가 아니라 트리거(조건이 되면 기록 시작 · 멈춤)로 따로
   - [ ] 펌웨어 후 (`50-firmware.md`): 앱 쪽은 펌웨어가 되면 한다
-    - [ ] B2 → BUS 칸에 "Custom" 속도: prescaler · seg1 · seg2 · SJW 또는 비트레이트 + 샘플 포인트 (nominal · data), TDC. 표에 없는 비트레이트, 다른 노드와 샘플 포인트 맞추기
+    - [x] (2026-12-06) B2 비트 타이밍 (규격 8.5, 기능 비트 10): 장치는 클럭 · 범위(리눅스 can_bittiming_const 와 같은 항목)를 알리고 날값을 받으며 되읽어 준다, 계산은 core `bittiming` (다른 컨트롤러 범위로도 시험). BUS 칸: 속도 목록에 장치 표 + 추가 속도(10K · 20K · 50K · 83.333K · 800K, data 8M) + 직접 입력, 샘플 포인트(자동 · 60 ~ 90 %), 아래에 쓸 값 · 장치에서 되읽은 값 한 줄 (가리키면 tq · prescaler · SJW · TDC). ctl `open --nominal 800K@80`, status `timing`. FW V261206R3 (`studio-b2`, 푸시 · 릴리스 안 함): CAN_TIMING_SET · GET · CONST, 열기 옵션 bit3, data 기본 샘플 포인트 60 % → 75 % (4M 70 %, 5M 68.75 %), nominal SJW 8 → 2 (seg2 이하). 보드 흉내 · 시험 `bit_timing`
+      - [ ] 실제 보드 V261206R3: 표 · 직접 값으로 열어 되읽기, LOOPBACK 연달아 보내 간격으로 비트레이트 확인, 범위 밖 거절
+    - [ ] (예전 줄) B2 → BUS 칸에 "Custom" 속도: prescaler · seg1 · seg2 · SJW 또는 비트레이트 + 샘플 포인트 (nominal · data), TDC. 표에 없는 비트레이트, 다른 노드와 샘플 포인트 맞추기
     - [x] (2026-12-06) B7 → 트레이스에 오류 줄 (시각 + 종류: stuff · form · ack · bit · CRC, 다른 도구처럼 Err 색 줄). 보기 · 숨기기, 거르기 (`45-reference-tools.md` R1)
     - [x] (2026-12-06) A4 → 송신 확인 (규격 8.4, 기능 비트 9): FW V261206R2 (`studio-a4`, 푸시 · 릴리스 안 함) 가 TX 이벤트로 실제로 나간 프레임만 SOF 시각 TX 레코드로 (PC 가 보낸 것 포함, 슬롯은 flags bit6 + id bit 29..31 에 번호). 데이터는 넣을 때 둔 사본 4 개에서(MessageMarker). 못 나간 것(취소 · one-shot 실패 · bus-off · FIFO 참)은 tx_drop, 이전에는 PASSIVE 주기 송신 실패를 두 번 셌다. 앱: `Caps::tx_confirm` 이면 보낸 순간을 기록하지 않고 TX 레코드로만, 슬롯 개수는 슬롯 번호로(예전 펌웨어는 ID 로), 묶음 안을 시각 순으로, tx_drop 이 늘면 로그(10 초에 한 번). 보드 흉내 · 시험 `tx_confirm`, proto 바이트 시험
       - [x] (2026-12-06) 실제 보드 V261206R2 (ctl 로 끝까지: `update` 4.9 s → `open --mode normal` → `periodic … --ms 10` → `stop` → `open --mode loopback` → `periodic` → `close`): NORMAL 혼자 TX 줄 0 · tx_drop 로그 · 끄면 오류 멈춤, LOOPBACK 10 ms TX 500 · RX 500, RX − TX 0 µs (예전 6 ~ 7 µs), 간격 9.979 ~ 10.007 ms · 표준편차 1.3 µs

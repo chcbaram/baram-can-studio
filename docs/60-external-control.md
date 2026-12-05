@@ -17,6 +17,7 @@ baram-can-studio ctl add "Virtual 1"               # 장치를 채널로
 baram-can-studio ctl remove CAN1
 baram-can-studio ctl open CAN1 | close CAN1        # 버스 열기 · 닫기
 baram-can-studio ctl open CAN1 --mode loopback [--nominal 1M --data 5M --fd on --brs on]
+                                                   # 비트 타이밍 장치: --nominal 800K@80 · 83.333K · 500K@75 (속도@샘플포인트%, 없으면 자동)
                                                    # 채널 설정을 바꿔 열기 (화면 설정과 같이 저장, 열려 있으면 닫았다 다시 연다)
 baram-can-studio ctl periodic CAN1 123#112233 --ms 10   # 주기 송신 (송신 표의 줄로 두고 켬, 같은 줄이 있으면 그 줄)
 baram-can-studio ctl periodic stop [all | LINE]    # 켜진 주기 송신 끄기
@@ -36,7 +37,7 @@ baram-can-studio ctl record FILE | record stop
 baram-can-studio ctl replay open FILE | seek SEC | play | stop | speed X | close
 ```
 
-- `status` 에는 채널마다 버스 상태 · 장치 통계(`stat`)와, 켜진 주기 송신 줄 `periodic` (채널 · 주기 · `by` board/pc · 보낸 수)이 있다.
+- `status` 에는 채널마다 버스 상태 · 장치 통계(`stat`) · 되읽은 비트 타이밍(`timing`: 속도 · 샘플 포인트 · tq · prescaler · SJW · TDC)과, 켜진 주기 송신 줄 `periodic` (채널 · 주기 · `by` board/pc · 보낸 수)이 있다.
 - 공통 옵션: `--json` (응답 그대로), `--pid N`, `--match 글자` (채널 이름 · 포트 · 리플레이 파일에서 찾는다).
 - 송신은 cansend 표기: `123#1122`, 확장 ID 는 4 자리 이상(`18DAF110#…`), FD 는 `123##<플래그><데이터>` (플래그 1 = BRS).
 - **mark**: 기록 순번 (다음에 들어올 프레임의 `seq`). 순번은 1 부터, 앱이 켜져 있는 동안 늘 커진다 (Clear 해도 이어진다). 트레이스의 Seq 열과 같은 번호. `read --since mark` 로 그 뒤에 온 것만 이어 읽는다.

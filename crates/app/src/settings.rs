@@ -1,9 +1,11 @@
 //! 저장하는 설정. eframe persistence 로 앱 종료 시 저장된다.
 //! 원본은 config.ini 와 송신 목록 파일을 따로 썼다.
 
+use baram_can_core::bittiming;
 use baram_can_core::signal::Db;
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::can::{Bitrate, Filter, FilterType, FrameFormat, IdType, Mode, OpenOpt};
+use baram_can_proto::timing::{Phase, Tdc, Timing, TimingConst};
 use serde::{Deserialize, Serialize};
 
 pub const KEY: &str = "baram-can-studio";
@@ -119,6 +121,12 @@ pub struct ChCfg {
     pub retransmit: bool,
     /// bus-off 가 되면 알아서 다시 버스로 돌아온다. 끄면 버스를 다시 열 때까지 빠져 있다.
     pub bus_off_auto: bool,
+    /// 표에 없는 비트레이트 (bit/s, 0 이면 `nominal` 표 값) · 샘플 포인트 (‰, 0 이면 기본).
+    /// 장치가 비트 타이밍을 받을 때만 (`Caps::timing`). 하나라도 정하면 앱이 계산해 보낸다
+    pub nominal_bps: u32,
+    pub nominal_sp: u16,
+    pub data_bps: u32,
+    pub data_sp: u16,
 }
 
 impl Default for ChCfg {
@@ -137,6 +145,10 @@ impl Default for ChCfg {
             filter_id2: "0".into(),
             retransmit: true,
             bus_off_auto: true,
+            nominal_bps: 0,
+            nominal_sp: 0,
+            data_bps: 0,
+            data_sp: 0,
         }
     }
 }
@@ -160,14 +172,62 @@ impl ChCfg {
             manual_recovery: !self.bus_off_auto,
             // 정밀 수신은 백엔드가 장치를 보고 켠다
             rx2: false,
+            timing: None,
         }
     }
 
+    /// 쓸 비트레이트 (bit/s): 직접 넣은 값, 없으면 표 값.
+    pub fn bitrate(&self, data: bool) -> u32 {
+        let (bps, i) = if data { (self.data_bps, self.data) } else { (self.nominal_bps, self.nominal) };
+        if bps > 0 {
+            bps
+        } else {
+            Bitrate::ALL[(i as usize).min(7)].bps()
+        }
+    }
+
+    /// 비트레이트나 샘플 포인트를 직접 정했다 (표 그대로가 아님).
+    pub fn custom_timing(&self) -> bool {
+        self.nominal_bps > 0 || self.nominal_sp > 0 || (self.fd && self.brs && (self.data_bps > 0 || self.data_sp > 0))
+    }
+
+    /// 장치 범위로 계산한 비트 타이밍 (직접 정했을 때만, 아니면 None = 장치의 표로 연다).
+    /// 못 만들면 Err (어느 구간 · 무엇을 원했는지).
+    pub fn timing(&self, tc: Option<&TimingConst>) -> Result<Option<Timing>, String> {
+        let Some(tc) = tc.filter(|_| self.custom_timing()) else { return Ok(None) };
+        let phase = |data: bool, sp: u16| {
+            let br = self.bitrate(data);
+            let lim = if data { &tc.data } else { &tc.nominal };
+            bittiming::calc(tc.clock, br, sp, data, lim).map(|c| c.phase).ok_or_else(|| {
+                let sp = if sp == 0 { "auto".to_string() } else { format!("{:.1}%", sp as f32 / 10.0) };
+                format!(
+                    "{} {} @ {sp}: not possible with this device",
+                    if data { "data" } else { "nominal" },
+                    rate_label(br)
+                )
+            })
+        };
+        let nominal = phase(false, self.nominal_sp)?;
+        // data 구간을 쓰지 않으면(FD+BRS 가 아님) 장치가 받는 아무 값이나 (nominal 과 같은 속도로 시도, 안 되면 최소값)
+        let data = if self.fd && self.brs {
+            phase(true, self.data_sp)?
+        } else {
+            let l = &tc.data;
+            bittiming::calc(tc.clock, self.bitrate(true), 0, true, l).map(|c| c.phase).unwrap_or(Phase {
+                brp: l.brp_min.max(1),
+                seg1: l.tseg1_min.max(1),
+                seg2: l.tseg2_min.max(1),
+                sjw: 1,
+            })
+        };
+        Ok(Some(Timing { nominal, data, tdc: Tdc::Auto }))
+    }
+
     /// (기본 속도, 데이터 속도) bps. BRS 가 아니면 데이터 속도도 기본 속도.
+    /// 버스 부하 계산용 (nominal, data) bit/s: 직접 넣은 비트레이트도.
     pub fn rates_bps(&self) -> (u32, u32) {
-        let o = self.open_opt();
-        let data = if o.frame == FrameFormat::FdBrs { o.baud_data.bps() } else { o.baud.bps() };
-        (o.baud.bps(), data)
+        let n = self.bitrate(false);
+        (n, if self.fd && self.brs { self.bitrate(true) } else { n })
     }
 
     pub fn filter(&self) -> Option<Filter> {
@@ -256,6 +316,28 @@ pub fn filter_summary(f: &Filter, t: &crate::i18n::Tr) -> String {
     format!("{main}{}", (t.flt_other)(other))
 }
 
+/// 비트레이트 글자: 표에 있는 값이면 그 이름(500K), 아니면 k · M 으로 (83.333K, 800K).
+pub fn rate_label(bps: u32) -> String {
+    if let Some(b) = Bitrate::ALL.iter().find(|b| b.bps() == bps) {
+        return b.label().to_string();
+    }
+    let (v, u) = if bps >= 1_000_000 { (bps as f64 / 1e6, "M") } else { (bps as f64 / 1e3, "K") };
+    let s = format!("{v:.3}");
+    format!("{}{u}", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// `800K` · `1M` · `83.333K` · `500000` → bit/s.
+pub fn parse_rate(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let (num, mul) = match s.char_indices().last()? {
+        (i, 'k' | 'K') => (&s[..i], 1e3),
+        (i, 'm' | 'M') => (&s[..i], 1e6),
+        _ => (s, 1.0),
+    };
+    let v = num.trim().parse::<f64>().ok()? * mul;
+    (1.0..=20e6).contains(&v).then_some(v.round() as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +373,16 @@ mod tests {
         let all_ext = f(FilterType::Mask, true, 5, 0);
         assert!(same_filter(&all_std, &all_ext));
         assert!(!same_filter(&all_std, &f(FilterType::Mask, false, 0x100, 0x700)));
+    }
+
+    #[test]
+    fn rate_text() {
+        assert_eq!(rate_label(500_000), "500K");
+        assert_eq!(rate_label(83_333), "83.333K");
+        assert_eq!(rate_label(8_000_000), "8M");
+        assert_eq!(parse_rate("800K"), Some(800_000));
+        assert_eq!(parse_rate("83.333k"), Some(83_333));
+        assert_eq!(parse_rate("1M"), Some(1_000_000));
+        assert_eq!(parse_rate("x"), None);
     }
 }

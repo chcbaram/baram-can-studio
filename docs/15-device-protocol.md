@@ -113,7 +113,10 @@ offset  0     1     2     3..4     5..6     7..8     9..9+N-1   9+N
 | 0x0123 | CAN_PERIODIC_SET | | `PERIODIC` | 8.2 |
 | 0x0124 | CAN_PERIODIC_STOP | | `PERIODIC` | 8.2 |
 | 0x0125 | CAN_PERIODIC_STAT (TYPE=EVENT) | | `PERIODIC` | 8.2 |
-| 0x0126 ~ 0x012F | 판 2 확장 (B2 비트 타이밍 …) | | 예약 | 8 |
+| 0x0126 | CAN_TIMING_SET | | `BIT_TIMING` | 8.5 |
+| 0x0127 | CAN_TIMING_GET | | `BIT_TIMING` | 8.5 |
+| 0x0128 | CAN_TIMING_CONST | | `BIT_TIMING` | 8.5 |
+| 0x0129 ~ 0x012F | 판 2 확장 | | 예약 | 8 |
 
 쓰지 않는 번호(0x0000 · 0x0003 ~ 0x0006 · 0x0009 · 0x000C · 0x0100 ~ 0x0102)는 판 1 에서 왔거나 버린 것이다. 새 보드는 구현하지 않아도 된다 (`ERR_CMD_NO_CMD`).
 
@@ -147,7 +150,8 @@ offset  0     1     2     3..4     5..6     7..8     9..9+N-1   9+N
 | 7 | RX2 | 정밀 수신: µs 시각 · 묶음 `CAN_RX` · 상태 `CAN_STAT` (8.1) |
 | 8 | PERIODIC | 보드 주기 송신 (8.2). 슬롯 수는 `DEV_INFO` 오프셋 3 |
 | 9 | TX_CONFIRM | 송신 확인 (8.4): RX2 로 열면 실제로 나간 프레임만 TX 레코드로 |
-| 10 ~ 15 | 예약 | 판 2 확장이 정해지면 차례로: 비트 타이밍(B2) · 필터 여러 개(B3) |
+| 10 | BIT_TIMING | 비트 타이밍 직접 정하기 · 되읽기 · 범위 (8.5), `CAN_OPEN` 옵션 bit3 |
+| 11 ~ 15 | 예약 | 판 2 확장이 정해지면 차례로: 필터 여러 개(B3) |
 | 16 ~ 31 | 보드 전용 | 앱은 보지 않는다 |
 
 **판 1 보드 (DEV_INFO 응답 없음 · `ERR_CMD_NO_CMD`)**: 앱은 원본 stm32g4-fdcan 으로 보고 `FD · MODES · HW_FILTER · LED · FW_UPDATE` 를 켠다.
@@ -382,7 +386,52 @@ RX2 로 열었고 `TX_CONFIRM` 을 알리는 보드는, 보낸 프레임을 **�
 - 예: 슬롯 5 가 보낸 확장 ID `1ABCDEF`, 데이터 `AA BB`, 시각 1000 µs →
   `E8 03 00 00` `EF CD AB A1` (0x1ABCDEF | 5 << 29) `51` (EXT · TX · SLOT) `02` `AA BB`
 
-### 8.5 앞으로 (예약)
+### 8.5 비트 타이밍 `BIT_TIMING` (B2)
+
+장치는 **날값만 받고 계산은 PC 가 한다** (리눅스 SocketCAN · gs_usb 와 같은 방식). 장치는 자기 클럭과 범위를 알려 주므로
+PC 에 컨트롤러별 숫자가 없다 — 어느 MCU 의 CAN 컨트롤러든 이 절대로 구현하면 붙는다.
+
+**`CAN_TIMING_CONST`** (0x0128) 응답 48 B. 범위는 리눅스 `struct can_bittiming_const` · `can_tdc_const` 와 같은 항목:
+
+| off | 크기 | 필드 |
+|---|---|---|
+| 0 | 4 | clock: CAN 커널 클럭 Hz (`DEV_INFO.can_clock` 과 같다) |
+| 4 | 16 | nominal: u16 × 8 = tseg1_min, tseg1_max, tseg2_min, tseg2_max, sjw_max, brp_min, brp_max, brp_inc |
+| 20 | 16 | data: 같은 순서 (FD 가 없으면 모두 0) |
+| 36 | 12 | TDC: u16 × 6 = offset_min, offset_max, filter_min, filter_max, 0, 0 (offset_max 0 = TDC 없음) |
+
+tseg1 = prop_seg + phase_seg1 (tq), 동기 1 tq 는 빼고. STM32G4 FDCAN: nominal 2 ~ 256 · 2 ~ 128 · 128 · 1 ~ 512 · 1, data 1 ~ 32 · 1 ~ 16 · 16 · 1 ~ 32 · 1, TDC 0 ~ 127.
+
+**타이밍 레코드** (16 B, `SET` · `GET` 공통):
+
+| off | 크기 | 필드 |
+|---|---|---|
+| 0 | 2 | nominal prescaler |
+| 2 | 2 | nominal seg1 |
+| 4 | 1 | nominal seg2 |
+| 5 | 1 | nominal SJW (≤ seg2) |
+| 6 | 1 | data prescaler |
+| 7 | 1 | data seg1 |
+| 8 | 1 | data seg2 |
+| 9 | 1 | data SJW (≤ seg2) |
+| 10 | 1 | TDC: 0 끔, 1 자동 (장치가 정함), 2 직접 |
+| 11 | 1 | TDC offset (직접일 때) |
+| 12 | 1 | TDC filter (직접일 때) |
+| 13 | 3 | 0 |
+
+비트레이트 = clock ÷ (prescaler × (1 + seg1 + seg2)), 샘플 포인트 = (1 + seg1) ÷ (1 + seg1 + seg2).
+
+- **`CAN_TIMING_SET`** (0x0126): 범위를 검사해 맡아 둔다 (지금 열린 버스에는 영향 없음). 넘으면 `CAN_BAD_PARAM`. 응답은 맡은 레코드.
+- **`CAN_OPEN`** 옵션 bit3: 속도 바이트 대신 맡긴 값으로 연다. 맡긴 것이 없으면 `CAN_BAD_PARAM`. bit3 이 없으면 장치의 표로.
+- **`CAN_TIMING_GET`** (0x0127): 지금 들어간 값 (레지스터). 표로 열었어도. TDC 가 켜져 있으면 2 (직접) + 실제 offset 으로 알린다. 닫혀 있으면 `CAN_NOT_OPEN`.
+- 예: 1M 87.5 % (÷5, 1 + 13 + 2, SJW 2) · data 2M 75 % (÷2, 1 + 14 + 5, SJW 5) · TDC 자동 →
+  `05 00 0D 00 02 02 02 0E 05 05 01 00 00 00 00 00`
+
+**PC 쪽** (참고): 비트레이트 + 샘플 포인트(비우면 nominal 87.5 %, data 75 % · 4M 부터 70 %)로 받아, 범위 안에서
+비트레이트 오차 → 샘플 포인트 오차 → tq 가 많은 쪽 순으로 고른다 (오차 1 % 를 넘으면 못 만듦). 장치 표에 없는 흔한 속도
+(10K · 20K · 50K · 83.333K · 800K, data 8M)도 이 계산으로 연다.
+
+### 8.6 앞으로 (예약)
 
 `50-firmware.md` 의 A · B 항목을 정하면 이 절에 명령 번호 · 형식 · 기능 비트를 적는다. 정하는 규칙:
 

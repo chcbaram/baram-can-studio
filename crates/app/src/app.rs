@@ -24,7 +24,7 @@ use baram_can_core::logfile::{Format, LogWriter};
 use baram_can_core::stats::{IdStat, Key};
 use baram_can_core::txlist::TxLine;
 use baram_can_proto::boot::VersionResp;
-use baram_can_proto::can::{dlc_to_len, Bitrate, Filter, FilterType, Frame, IdType};
+use baram_can_proto::can::{dlc_to_len, Bitrate, Filter, FilterType, Frame, IdType, OpenOpt};
 use baram_can_proto::dev::DevInfo;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -106,6 +106,8 @@ struct Channel {
     fw: Option<fw_ui::FwRun>,
     /// 장치가 센 수 · 놓친 수 (`Caps::rx2`, 버스를 연 뒤로).
     stat: Option<baram_can_proto::rx2::Stat>,
+    /// 연 뒤 장치에서 되읽은 비트 타이밍 (`Caps::timing`).
+    timing: Option<baram_can_proto::timing::Timing>,
 }
 
 impl Channel {
@@ -114,8 +116,10 @@ impl Channel {
     }
 
     /// 버스 열기: 저장된 하드웨어 필터도 같이 (장치가 필터를 지원하면 연 뒤에 보낸다).
-    fn open_job(&self) -> Job {
-        Job::CanOpen(self.cfg.open_opt(), self.cfg.filter())
+    /// 비트레이트 · 샘플 포인트를 직접 정했으면 장치 범위로 계산한다 (못 만들면 Err).
+    fn open_job(&self) -> Result<Job, String> {
+        let timing = self.cfg.timing(self.caps.timing.as_ref())?;
+        Ok(Job::CanOpen(OpenOpt { timing, ..self.cfg.open_opt() }, self.cfg.filter()))
     }
 
     /// (장치가 살아 있나, 상태 글자, 색). 열려 있으면 버스 상태가 나쁠 때 그것을 보인다 (OPEN 대신).
@@ -421,6 +425,32 @@ impl App {
             rx2: true,
             periodic_slots: 8,
             tx_confirm: false,
+            // STM32G4 FDCAN 80 MHz 범위 (비트 타이밍 화면)
+            timing: Some(baram_can_proto::timing::TimingConst {
+                clock: 80_000_000,
+                nominal: baram_can_proto::timing::Limits {
+                    tseg1_min: 2,
+                    tseg1_max: 256,
+                    tseg2_min: 2,
+                    tseg2_max: 128,
+                    sjw_max: 128,
+                    brp_min: 1,
+                    brp_max: 512,
+                    brp_inc: 1,
+                },
+                data: baram_can_proto::timing::Limits {
+                    tseg1_min: 1,
+                    tseg1_max: 32,
+                    tseg2_min: 1,
+                    tseg2_max: 16,
+                    sjw_max: 16,
+                    brp_min: 1,
+                    brp_max: 32,
+                    brp_inc: 1,
+                },
+                tdc_offset: (0, 127),
+                tdc_filter: (0, 127),
+            }),
         };
         // _CHANNELS: 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때)
         let n = self.shot.as_ref().and_then(|s| s.channels).unwrap_or(2).clamp(1, 32);
@@ -489,6 +519,13 @@ impl App {
                     lost_queue: 0,
                     lost_usb: n - n / 4,
                     ..Default::default()
+                }),
+                // 되읽은 비트 타이밍
+                // (CAN1: 데모 설정 500K · 2M 의 펌웨어 표 값)
+                timing: (id == 1).then_some(baram_can_proto::timing::Timing {
+                    nominal: baram_can_proto::timing::Phase { brp: 10, seg1: 13, seg2: 2, sjw: 2 },
+                    data: baram_can_proto::timing::Phase { brp: 2, seg1: 14, seg2: 5, sjw: 5 },
+                    tdc: baram_can_proto::timing::Tdc::Manual { offset: 28, filter: 0 },
                 }),
             });
         }
@@ -856,6 +893,7 @@ impl App {
             bus: None,
             fw: None,
             stat: None,
+            timing: None,
         });
         self.sel_ch = Some(id);
     }
@@ -929,6 +967,7 @@ impl App {
                     let again = self.ch(id).is_some_and(|c| c.auto);
                     let what = if again { "reconnected" } else { "connected" };
                     self.logln(Lvl::Ok, format!("{name}: {what} {} ({})", target.name, target.kind.label()));
+                    let mut reopen = false;
                     if let Some(c) = self.ch_mut(id) {
                         c.state = ChState::Online;
                         c.caps = caps;
@@ -939,17 +978,16 @@ impl App {
                         c.manual_off = false;
                         c.retry_at = None;
                         // 뽑히기 전에 열려 있었으면 같은 설정(필터 포함)으로 다시 연다
-                        if std::mem::take(&mut c.reopen) {
-                            c.job(c.open_job());
-                        }
+                        reopen = std::mem::take(&mut c.reopen);
+                    }
+                    if reopen {
+                        self.open_now(id);
                     }
                     // 펌웨어를 바꿔 끼우고 다시 붙었으면 판을 확인한다
                     self.fw_reconnected(id);
                     // 개발용 캡처(_VIRTUAL): 연결되면 바로 연다
                     if self.shot.as_ref().is_some_and(|s| s.virt) {
-                        if let Some(c) = self.ch(id) {
-                            c.job(c.open_job());
-                        }
+                        self.open_now(id);
                     }
                 }
                 Event::Disconnected => {
@@ -985,11 +1023,17 @@ impl App {
                         c.can_open = o;
                         if !o {
                             c.bus = None;
+                            c.timing = None;
                         }
                         // 장치의 수는 열 때 0 부터
                         c.stat = None;
                     }
                     self.rec.lock().set_bus(id, if o { rates } else { None });
+                }
+                Event::Timing(t) => {
+                    if let Some(c) = self.ch_mut(id) {
+                        c.timing = Some(t);
+                    }
                 }
                 Event::PeriodicStopped(key) => {
                     if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
@@ -1431,8 +1475,28 @@ impl App {
 
     /// 버스 열기 ↔ 닫기.
     fn toggle_bus(&mut self, id: ChId) {
-        if let Some(c) = self.ch(id).filter(|c| !c.fw.as_ref().is_some_and(|r| r.busy())) {
-            c.job(if c.can_open { Job::CanClose } else { c.open_job() });
+        match self.ch(id).filter(|c| !c.fw.as_ref().is_some_and(|r| r.busy())) {
+            Some(c) if c.can_open => c.job(Job::CanClose),
+            Some(_) => {
+                self.open_now(id);
+            }
+            None => {}
+        }
+    }
+
+    /// 버스를 연다 (설정 그대로). 비트 타이밍을 못 만들면 열지 않고 로그에 남긴다.
+    pub(crate) fn open_now(&mut self, id: ChId) -> bool {
+        let Some(c) = self.ch(id) else { return false };
+        match c.open_job() {
+            Ok(j) => {
+                c.job(j);
+                true
+            }
+            Err(e) => {
+                let name = self.name(id);
+                self.logln(Lvl::Err, format!("{name}: cannot open: {e}"));
+                false
+            }
         }
     }
 
@@ -1440,8 +1504,8 @@ impl App {
     fn reopen_bus(&mut self, id: ChId) {
         if let Some(c) = self.ch(id) {
             c.job(Job::CanClose);
-            c.job(c.open_job());
         }
+        self.open_now(id);
         let name = self.name(id);
         self.logln(Lvl::Info, format!("{name}: reopen bus"));
     }
@@ -1702,8 +1766,13 @@ impl App {
                     );
                     ui.end_row();
                 }
+                // 비트 타이밍을 받는 장치면 표에 없는 속도 · 샘플 포인트도 (앱이 장치 범위로 계산)
+                let bt = caps.timing.is_some();
                 theme::field(ui, t.nominal);
-                rate_combo(ui, "nom", &mut c.cfg.nominal, true);
+                ui.horizontal(|ui| {
+                    let cfg = &mut c.cfg;
+                    rate_row(ui, t, "nom", (&mut cfg.nominal, &mut cfg.nominal_bps, &mut cfg.nominal_sp), false, bt)
+                });
                 ui.end_row();
                 theme::field(ui, "FD");
                 ui.horizontal(|ui| {
@@ -1712,7 +1781,12 @@ impl App {
                 });
                 ui.end_row();
                 theme::field(ui, t.data_rate);
-                ui.add_enabled_ui(c.cfg.fd && c.cfg.brs, |ui| rate_combo(ui, "data", &mut c.cfg.data, false));
+                ui.add_enabled_ui(c.cfg.fd && c.cfg.brs, |ui| {
+                    ui.horizontal(|ui| {
+                        let cfg = &mut c.cfg;
+                        rate_row(ui, t, "data", (&mut cfg.data, &mut cfg.data_bps, &mut cfg.data_sp), true, bt)
+                    })
+                });
                 ui.end_row();
                 // 자동 재전송 · bus-off 복구 (장치가 고를 수 있을 때만)
                 if caps.open_flags {
@@ -1725,6 +1799,53 @@ impl App {
                 }
             });
         });
+        // 비트 타이밍: 열려 있으면 장치에서 되읽은 값, 닫혀 있으면 직접 정했을 때 계산한 값 (못 만들면 빨갛게)
+        if let Some(tc) = caps.timing {
+            let fd_brs = c.cfg.fd && c.cfg.brs;
+            let shown = match (c.can_open, c.timing) {
+                (true, Some(tm)) => Some(Ok((t.timing_dev, tm))),
+                (true, None) => None,
+                (false, _) => c.cfg.timing(Some(&tc)).transpose().map(|r| r.map(|tm| (t.timing_calc, tm))),
+            };
+            match shown {
+                Some(Ok((what, tm))) => {
+                    // 한 줄: 속도 · 샘플 포인트 (data 도). 자세한 값(tq · prescaler · SJW · TDC)은 가리키면
+                    let short = |p: &baram_can_proto::timing::Phase| {
+                        format!(
+                            "{} {:.1}%",
+                            crate::settings::rate_label(p.bitrate(tc.clock)),
+                            p.sample_point() as f32 / 10.0
+                        )
+                    };
+                    let detail = |name: &str, p: &baram_can_proto::timing::Phase| {
+                        format!(
+                            "{name}: {} · {} tq ÷{} (1 + {} + {}) · SJW {}",
+                            short(p),
+                            p.tq(),
+                            p.brp,
+                            p.seg1,
+                            p.seg2,
+                            p.sjw
+                        )
+                    };
+                    let mut text = format!("{what}: {}", short(&tm.nominal));
+                    let mut tip = detail(t.nominal, &tm.nominal);
+                    if fd_brs {
+                        text += &format!(" / {}", short(&tm.data));
+                        tip += &format!("\n{}", detail(t.data_rate, &tm.data));
+                        if let baram_can_proto::timing::Tdc::Manual { offset, filter } = tm.tdc {
+                            tip += &format!(" · TDC {offset} / {filter}");
+                        }
+                    }
+                    tip += &format!("\n\n{}", t.timing_tip);
+                    theme::inset(ui, |ui| ui.label(theme::text(ui, text, Tone::Dim)).on_hover_text(tip));
+                }
+                Some(Err(e)) => {
+                    theme::inset(ui, |ui| ui.label(theme::text(ui, e, Tone::Err)));
+                }
+                None => {}
+            }
+        }
         // 열고 닫기는 채널 줄의 Open/Close 버튼으로 (상태도 거기에). 열려 있으면 설정을 못 바꾼다는 것만 알린다.
         if c.can_open {
             theme::inset(ui, |ui| ui.label(theme::text(ui, t.bus_locked, Tone::Dim)));
@@ -2809,12 +2930,71 @@ fn bus_tone(s: BusState) -> Tone {
     }
 }
 
-fn rate_combo(ui: &mut egui::Ui, id: &str, v: &mut u8, nominal: bool) {
-    egui::ComboBox::from_id_salt(id).selected_text(Bitrate::ALL[(*v as usize).min(7)].label()).show_ui(ui, |ui| {
-        for b in Bitrate::ALL.iter().filter(|b| !nominal || b.nominal_ok()) {
-            ui.selectable_value(v, *b as u8, b.label());
+/// 속도 줄: 표 속도 (+ 비트 타이밍 장치면 `Custom` 과 kbit/s 칸, 샘플 포인트).
+/// `v` = (표 번호, 직접 넣은 bit/s (0 = 표), 샘플 포인트 ‰ (0 = 자동)).
+fn rate_row(ui: &mut egui::Ui, t: &i18n::Tr, id: &str, v: (&mut u8, &mut u32, &mut u16), data: bool, bt: bool) {
+    let (idx, bps, sp) = v;
+    // 장치 표(프로토콜 번호)에 없는 흔한 속도: CiA 301 · 다른 도구의 목록. 비트 타이밍 장치면 앱이 계산해 보낸다
+    const EXTRA_NOMINAL: [u32; 5] = [10_000, 20_000, 50_000, 83_333, 800_000];
+    const EXTRA_DATA: [u32; 1] = [8_000_000];
+    let extra: &[u32] = if !bt {
+        &[]
+    } else if data {
+        &EXTRA_DATA
+    } else {
+        &EXTRA_NOMINAL
+    };
+    let custom = bt && *bps > 0;
+    let shown =
+        if custom { crate::settings::rate_label(*bps) } else { Bitrate::ALL[(*idx as usize).min(7)].label().into() };
+    // 표 속도와 추가 속도를 빠른 순으로 섞어서
+    let mut list: Vec<(u32, Option<u8>)> = Bitrate::ALL
+        .iter()
+        .filter(|b| data || b.nominal_ok())
+        .map(|b| (b.bps(), Some(*b as u8)))
+        .chain(extra.iter().map(|&r| (r, None)))
+        .collect();
+    list.sort_by_key(|(r, _)| *r);
+    egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
+        for (r, i) in &list {
+            let on = match i {
+                Some(i) => !custom && *idx == *i,
+                None => custom && *bps == *r,
+            };
+            if ui.selectable_label(on, crate::settings::rate_label(*r)).clicked() {
+                (*idx, *bps) = match i {
+                    Some(i) => (*i, 0),
+                    None => (*idx, *r),
+                };
+            }
+        }
+        // 직접 넣기: 지금 속도에서 시작 (옆 숫자 칸으로 고친다)
+        if bt && ui.selectable_label(custom && !extra.contains(bps), t.rate_custom).clicked() && !custom {
+            *bps = Bitrate::ALL[(*idx as usize).min(7)].bps();
         }
     });
+    // 앱이 계산하는 속도면 숫자 칸 (추가 속도도 여기서 고칠 수 있다)
+    if custom {
+        let mut k = *bps as f64 / 1000.0;
+        let max = if data { 10_000.0 } else { 1_000.0 };
+        if ui.add(egui::DragValue::new(&mut k).range(10.0..=max).speed(1.0).max_decimals(3).suffix(" k")).changed() {
+            *bps = (k * 1000.0).round() as u32;
+        }
+    }
+    if bt {
+        const SPS: [u16; 8] = [600, 625, 700, 750, 800, 850, 875, 900];
+        let label = |v: u16| if v == 0 { t.sp_auto.to_string() } else { format!("SP {:.1}%", v as f32 / 10.0) };
+        egui::ComboBox::from_id_salt((id, "sp"))
+            .selected_text(label(*sp))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(sp, 0, label(0));
+                for v in SPS {
+                    ui.selectable_value(sp, v, label(v));
+                }
+            })
+            .response
+            .on_hover_text(t.sp_tip);
+    }
 }
 
 /// By ID 표의 한 줄: 메시지 줄이면 신호 칸이 None, 신호 줄이면 (신호 이름, 값).

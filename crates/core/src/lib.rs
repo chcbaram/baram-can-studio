@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod bittiming;
 pub mod busload;
 pub mod dbc;
 pub mod fmt;

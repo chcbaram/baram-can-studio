@@ -129,6 +129,8 @@ pub struct OpenOpt {
     pub manual_recovery: bool,
     /// 받은 프레임을 `CAN_RX`(µs 시각 · 묶음)로, `CAN_STAT` 도. 판 2 `RX2` 보드만.
     pub rx2: bool,
+    /// 속도 바이트 대신 이 비트 타이밍으로 연다 (먼저 `CAN_TIMING_SET`, 옵션 bit3). 판 2 `BIT_TIMING` 보드만.
+    pub timing: Option<crate::timing::Timing>,
 }
 
 impl OpenOpt {
@@ -139,6 +141,7 @@ impl OpenOpt {
     pub const FLAG_RETRANSMIT: u8 = 0x01;
     pub const FLAG_MANUAL_RECOVERY: u8 = 0x02;
     pub const FLAG_RX2: u8 = 0x04;
+    pub const FLAG_CUSTOM_TIMING: u8 = 0x08;
 
     /// 판 1 형식 4 B. 옵션은 보드 기본값 (stm32g4-fdcan: 재전송 끔, bus-off 자동 복구).
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, CodecError> {
@@ -156,7 +159,8 @@ impl OpenOpt {
         self.encode(out)?;
         out[4] = (if self.retransmit { Self::FLAG_RETRANSMIT } else { 0 })
             | (if self.manual_recovery { Self::FLAG_MANUAL_RECOVERY } else { 0 })
-            | (if self.rx2 { Self::FLAG_RX2 } else { 0 });
+            | (if self.rx2 { Self::FLAG_RX2 } else { 0 })
+            | (if self.timing.is_some() { Self::FLAG_CUSTOM_TIMING } else { 0 });
         Ok(Self::LEN_FLAGS)
     }
 }

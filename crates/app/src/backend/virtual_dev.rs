@@ -410,6 +410,7 @@ impl Device for VirtualDev {
             rx2: false,
             periodic_slots: 0,
             tx_confirm: false,
+            timing: None,
         }
     }
 

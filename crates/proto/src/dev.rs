@@ -22,6 +22,8 @@ pub mod feature {
     pub const PERIODIC: u32 = 1 << 8;
     /// 송신 확인: RX2 로 열면 실제로 나간 프레임만 TX 레코드로 (PC 가 보낸 것 포함, 8.4).
     pub const TX_CONFIRM: u32 = 1 << 9;
+    /// 비트 타이밍 직접 정하기 · 되읽기 · 범위 (`CAN_TIMING_*`, 8.5).
+    pub const BIT_TIMING: u32 = 1 << 10;
 }
 
 /// `DEV_INFO` 응답 (92 B 이상, 뒤에 더 붙은 것은 무시).
@@ -176,6 +178,7 @@ mod tests {
             retransmit: true,
             manual_recovery: false,
             rx2: false,
+            timing: None,
         };
         let mut d = [0u8; 5];
         assert_eq!(o.encode_flags(&mut d).unwrap(), 5);
@@ -184,6 +187,10 @@ mod tests {
         assert_eq!(&buf[..n], &hex("02 FD 00 10 01 00 00 05 00 00 02 03 05 01 E0")[..n]);
         // 판 1 은 4 B 그대로
         assert_eq!(o.encode(&mut d).unwrap(), 4);
+        // 맡긴 비트 타이밍으로 (bit3)
+        let o = OpenOpt { timing: Some(Default::default()), rx2: true, ..o };
+        o.encode_flags(&mut d).unwrap();
+        assert_eq!(d[4], 0x01 | 0x04 | 0x08);
     }
 
     #[test]

@@ -162,11 +162,22 @@ impl App {
             .map(|c| {
                 let (_, st, _) = c.status();
                 let load = self.rec.lock().bus.get_mut(&c.id).map(|b| b.meter.now(now));
-                let rate = |v: u8| Bitrate::ALL[(v as usize).min(7)].label();
                 json!({
                     "name": c.cfg.alias, "port": c.cfg.port, "kind": c.target.kind.label(), "state": st,
-                    "nominal": rate(c.cfg.nominal), "fd": c.cfg.fd, "brs": c.cfg.brs,
-                    "data": if c.cfg.fd && c.cfg.brs { json!(rate(c.cfg.data)) } else { Value::Null },
+                    "nominal": rate_sp(c.cfg.bitrate(false), c.cfg.nominal_sp), "fd": c.cfg.fd, "brs": c.cfg.brs,
+                    "data": if c.cfg.fd && c.cfg.brs { json!(rate_sp(c.cfg.bitrate(true), c.cfg.data_sp)) } else { Value::Null },
+                    // 열린 뒤 장치에서 되읽은 비트 타이밍
+                    "timing": c.timing.zip(c.caps.timing).map(|(tm, tc)| {
+                        let ph = |p: &baram_can_proto::timing::Phase| json!({
+                            "bitrate": p.bitrate(tc.clock), "sp": p.sample_point() as f32 / 10.0,
+                            "brp": p.brp, "seg1": p.seg1, "seg2": p.seg2, "sjw": p.sjw, "tq": p.tq(),
+                        });
+                        let tdc = match tm.tdc {
+                            baram_can_proto::timing::Tdc::Manual { offset, filter } => json!({"offset": offset, "filter": filter}),
+                            _ => Value::Null,
+                        };
+                        json!({"clock": tc.clock, "nominal": ph(&tm.nominal), "data": ph(&tm.data), "tdc": tdc})
+                    }),
                     "mode": super::MODES[c.cfg.mode as usize % 3],
                     "load_pct": load.map(|l| (l.0 * 10.0).round() / 10.0), "fps": load.map(|l| l.1.round()),
                     "firmware": c.version.as_ref().map(|v| v.firm.version_str().to_string()),
@@ -403,16 +414,33 @@ impl App {
     fn ctl_bus(&mut self, req: &Value, open: bool) -> Res {
         let ch = req["ch"].as_str().ok_or(bad("needs ch"))?;
         let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
-        let rate = |k: &str, max: Bitrate| -> Result<Option<u8>, (&'static str, String)> {
+        // `1M` · `500K@80` · `800K` · `83.333K@87.5`: 표 속도면 표 번호, 아니면 직접 (비트 타이밍 장치만).
+        // @ 뒤는 샘플 포인트 %, 없으면 자동. → (표 번호, 직접 bit/s 0 = 표, 샘플 포인트 ‰ 0 = 자동)
+        let bt = self.ch(id).is_some_and(|c| c.caps.timing.is_some());
+        let rate = |k: &str, max: Bitrate| -> Result<Option<RateSel>, (&'static str, String)> {
             let Some(v) = req[k].as_str() else { return Ok(None) };
-            Bitrate::ALL
-                .iter()
-                .find(|b| b.label().eq_ignore_ascii_case(v) && **b as u8 <= max as u8)
-                .map(|b| Some(*b as u8))
-                .ok_or(bad(format!(
-                    "{k} {v}: one of 100K 125K 250K 500K 1M{}",
-                    if k == "data" { " 2M 4M 5M" } else { "" }
-                )))
+            let (r, sp) = v.split_once('@').map_or((v, None), |(r, s)| (r, Some(s)));
+            let sp = match sp {
+                None | Some("auto") => 0,
+                Some(s) => match s.trim_end_matches('%').parse::<f32>() {
+                    Ok(p) if (50.0..=95.0).contains(&p) => (p * 10.0).round() as u16,
+                    _ => return Err(bad(format!("{k} {v}: sample point 50 .. 95 %"))),
+                },
+            };
+            if sp > 0 && !bt {
+                return Err(bad(format!("{k} {v}: this device cannot set the sample point")));
+            }
+            if let Some(b) = Bitrate::ALL.iter().find(|b| b.label().eq_ignore_ascii_case(r) && **b as u8 <= max as u8) {
+                return Ok(Some((*b as u8, 0, sp)));
+            }
+            match crate::settings::parse_rate(r) {
+                Some(bps) if bt => Ok(Some((0, bps, sp))),
+                _ => Err(bad(format!(
+                    "{k} {v}: one of 100K 125K 250K 500K 1M{}{}",
+                    if k == "data" { " 2M 4M 5M" } else { "" },
+                    if bt { ", or any rate like 800K, with @SP% (500K@80)" } else { "" }
+                ))),
+            }
         };
         let mode = match req["mode"].as_str() {
             None => None,
@@ -427,20 +455,32 @@ impl App {
         if c.state != ChState::Online {
             return Err(("not_connected", format!("{ch} is not connected")));
         }
-        let before = (c.cfg.mode, c.cfg.nominal, c.cfg.data, c.cfg.fd, c.cfg.brs);
+        let key = |c: &crate::settings::ChCfg| {
+            (c.mode, c.nominal, c.nominal_bps, c.nominal_sp, c.data, c.data_bps, c.data_sp, c.fd, c.brs)
+        };
+        let before = key(&c.cfg);
         if open {
             c.cfg.mode = mode.unwrap_or(c.cfg.mode);
-            c.cfg.nominal = nominal.unwrap_or(c.cfg.nominal);
-            c.cfg.data = data.unwrap_or(c.cfg.data);
+            if let Some((i, bps, sp)) = nominal {
+                (c.cfg.nominal, c.cfg.nominal_bps, c.cfg.nominal_sp) = (i, bps, sp);
+            }
+            if let Some((i, bps, sp)) = data {
+                (c.cfg.data, c.cfg.data_bps, c.cfg.data_sp) = (i, bps, sp);
+            }
             c.cfg.fd = fd.unwrap_or(c.cfg.fd);
             c.cfg.brs = brs.unwrap_or(c.cfg.brs) && c.cfg.fd;
         }
-        let changed = (c.cfg.mode, c.cfg.nominal, c.cfg.data, c.cfg.fd, c.cfg.brs) != before;
+        let changed = key(&c.cfg) != before;
         if c.can_open != open || (open && changed) {
             if c.can_open && open {
                 c.job(Job::CanClose);
             }
-            c.job(if open { c.open_job() } else { Job::CanClose });
+            if open {
+                let j = c.open_job().map_err(|e| ("timing", e))?;
+                c.job(j);
+            } else {
+                c.job(Job::CanClose);
+            }
         }
         let mode = super::MODES[c.cfg.mode as usize % 3];
         self.logln(
@@ -638,6 +678,19 @@ impl App {
             "file": rp.path.display().to_string(), "at": rp.cur_us as f64 / 1e6, "end": rp.end_us() as f64 / 1e6,
             "playing": rp.playing, "speed": rp.speed, "frames": rp.len(), "mark": mark,
         }))
+    }
+}
+
+/// 속도 고르기: (표 번호, 직접 bit/s (0 = 표), 샘플 포인트 ‰ (0 = 자동)).
+type RateSel = (u8, u32, u16);
+
+/// `500K` · `800K@80%` (샘플 포인트를 정했을 때만 @).
+fn rate_sp(bps: u32, sp: u16) -> String {
+    let r = crate::settings::rate_label(bps);
+    if sp == 0 {
+        r
+    } else {
+        format!("{r}@{}%", sp as f32 / 10.0)
     }
 }
 

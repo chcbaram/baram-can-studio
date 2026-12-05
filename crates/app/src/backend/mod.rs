@@ -75,6 +75,8 @@ pub struct Caps {
     pub periodic_slots: u8,
     /// 송신 확인: 실제로 나간 프레임만 장치가 TX 레코드로 알려 준다 (나간 시각). 이때 앱은 보낸 순간을 기록하지 않는다.
     pub tx_confirm: bool,
+    /// 비트 타이밍을 직접 정할 수 있다: 장치의 클럭 · 범위 (앱이 그 안에서 계산한다).
+    pub timing: Option<baram_can_proto::timing::TimingConst>,
 }
 
 /// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
@@ -293,6 +295,8 @@ pub enum Event {
     },
     Disconnected,
     CanOpened(bool),
+    /// 연 뒤 장치에서 되읽은 비트 타이밍 (`Caps::timing` 장치).
+    Timing(baram_can_proto::timing::Timing),
     CanFilter(Filter),
     /// 펌웨어 업데이트 진행 (`done` / `total`, Write 단계에서 바이트).
     FwProgress {
@@ -400,6 +404,10 @@ pub trait Device: Send {
     }
     fn get_filter(&mut self) -> Result<Filter, String> {
         Err("filter not supported".into())
+    }
+    /// 지금 들어간 비트 타이밍 (열려 있을 때, `Caps::timing` 장치).
+    fn get_timing(&mut self) -> Result<baram_can_proto::timing::Timing, String> {
+        Err("bit timing not supported".into())
     }
     fn led(&mut self) -> Result<(), String> {
         Err("LED not supported".into())
@@ -638,6 +646,13 @@ fn handle(
                     let r = d.can_open(&opt);
                     em.result("CAN open", &r);
                     em.send(Event::CanOpened(r.is_ok()));
+                    // 실제로 들어간 비트 타이밍 (표로 열었어도 샘플 포인트를 보이려고)
+                    if r.is_ok() && d.caps().timing.is_some() {
+                        match d.get_timing() {
+                            Ok(t) => em.send(Event::Timing(t)),
+                            Err(e) => em.log(Lvl::Warn, format!("bit timing: {e}")),
+                        }
+                    }
                     // 저장된 필터를 연 뒤에 보낸다 (화면에 보이는 필터 = 보드에 걸린 필터)
                     if let (true, true, Some(f)) = (r.is_ok(), d.caps().hw_filter, filter) {
                         if let Err(e) = apply_filter(d, &f, em) {
@@ -1060,6 +1075,60 @@ mod tests {
         // 섞였다면 개수가 줄보다 많아진다
         let n = slot_count.load(Ordering::Relaxed);
         assert!(n <= slot_rows && slot_rows - n <= 1, "slot count {n} vs slot rows {slot_rows}");
+    }
+
+    /// 비트 타이밍(B2): 판 2 보드 흉내가 범위를 알리고, 표로 열면 표 값(1M 87.5 % · data 5M 68.75 %)을,
+    /// 직접 정해 열면 앱이 계산한 값을 그대로 되읽는다.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn bit_timing() {
+        use baram_can_proto::timing::{Phase, Tdc};
+        let rec = Shared::new(1000);
+        let (bus, rx) = event_bus(rec, || {});
+        let (_f, port) = fake_opts(0, true);
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        let got = wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let tc = got
+            .iter()
+            .find_map(|(_, e)| match e {
+                Event::Connected { caps, .. } => caps.timing,
+                _ => None,
+            })
+            .expect("timing const");
+        assert_eq!((tc.clock, tc.nominal.tseg1_max, tc.data.brp_max), (80_000_000, 256, 32));
+        let timing_of = |rx: &mpsc::Receiver<(ChId, Event)>| {
+            let got = wait(rx, 1, |(_, e)| matches!(e, Event::Timing(_)).then_some(0));
+            got.iter().find_map(|(_, e)| if let Event::Timing(t) = e { Some(*t) } else { None }).unwrap()
+        };
+
+        // 표로 (1M · 5M)
+        let cfg = crate::settings::ChCfg::default();
+        assert_eq!(cfg.timing(Some(&tc)), Ok(None), "table rates need no timing");
+        jobs.send(Job::CanOpen(cfg.open_opt(), None)).unwrap();
+        let t = timing_of(&rx);
+        assert_eq!(t.nominal, Phase { brp: 5, seg1: 13, seg2: 2, sjw: 2 });
+        assert_eq!((t.nominal.sample_point(), t.data.sample_point(), t.data.bitrate(tc.clock)), (875, 688, 5_000_000));
+        assert_eq!(t.tdc, Tdc::Manual { offset: 10, filter: 0 });
+
+        // 직접: 800K 자동 · data 2M 80 %
+        jobs.send(Job::CanClose).unwrap();
+        let cfg = crate::settings::ChCfg { nominal_bps: 800_000, data: 5, data_sp: 800, ..Default::default() };
+        let want = cfg.timing(Some(&tc)).unwrap().unwrap();
+        jobs.send(Job::CanOpen(OpenOpt { timing: Some(want), ..cfg.open_opt() }, None)).unwrap();
+        let t = timing_of(&rx);
+        assert_eq!((t.nominal, t.data), (want.nominal, want.data));
+        assert_eq!(
+            (t.nominal.bitrate(tc.clock), t.data.bitrate(tc.clock), t.data.sample_point()),
+            (800_000, 2_000_000, 800)
+        );
+        eprintln!("bit timing: table {:?}, custom {t:?}", Phase { brp: 5, seg1: 13, seg2: 2, sjw: 2 });
+
+        // 범위를 넘는 값은 장치가 거절 (앱 계산을 거치지 않은 값)
+        jobs.send(Job::CanClose).unwrap();
+        let bad = baram_can_proto::timing::Timing { nominal: Phase { brp: 600, seg1: 13, seg2: 2, sjw: 2 }, ..want };
+        jobs.send(Job::CanOpen(OpenOpt { timing: Some(bad), ..cfg.open_opt() }, None)).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(false)).then_some(0));
     }
 
     /// 펌웨어 업데이트: 보드 흉내가 받아 두고 CRC 를 검사한 뒤 판이 바뀐다 (다시 붙으면 새 판).
