@@ -647,19 +647,19 @@ fn close_tag_paint(painter: &egui::Painter, rect: egui::Rect, hovered: bool, sty
 /// 움직이고 크기를 바꿀 수 있는 창 (모달 아님). 모양은 대화상자와 같다. Esc 로 닫힌다.
 /// 처음에는 메뉴 막대 · 장치 줄 아래 왼쪽에 연다 (신호 편집기처럼 옆 화면과 같이 보는 창).
 pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
-    window_at(ctx, title, open, size, None, true, add);
+    window_at(ctx, title, open, size, None, [true, true], add);
 }
 
 /// `window` 와 같고 화면 가운데 연다 (펌웨어 업데이트처럼 그 일만 하는 창). 위치 · 크기는 기억하지 않는다:
 /// 열 때마다 `opened` 를 바꿔 주면(창 상태의 id 가 바뀌어) 다시 가운데 · 처음 크기로 열린다.
-/// `resizable` 이 아니면 창이 내용 크기에 맞는다 (늘어날 내용이 없을 때).
+/// `resizable` 의 [가로, 세로] 중 끌 수 없는 쪽은 내용 크기에 맞는다 (예: [true, false] = 폭만 끌고 높이는 내용대로).
 pub fn window_centered(
     ctx: &egui::Context,
     title: &str,
     open: &mut bool,
     size: [f32; 2],
     opened: u64,
-    resizable: bool,
+    resizable: [bool; 2],
     add: impl FnOnce(&mut egui::Ui),
 ) {
     window_at(ctx, title, open, size, Some(opened), resizable, add);
@@ -672,7 +672,7 @@ fn window_at(
     size: [f32; 2],
     // Some 이면 가운데에 열고, 그 값으로 창 상태를 나눈다 (열 때마다 새로)
     center: Option<u64>,
-    resizable: bool,
+    resizable: [bool; 2],
     add: impl FnOnce(&mut egui::Ui),
 ) {
     if !*open {
@@ -691,7 +691,10 @@ fn window_at(
         .resizable(resizable)
         .default_size(size);
     let r = if center.is_some() {
-        r.pivot(egui::Align2::CENTER_CENTER).default_pos(screen.center())
+        // 가로는 가운데, 위 가장자리는 화면 위에서 조금 아래에 고정: 높이가 바뀌면 아래쪽만 줄고 는다
+        // (가운데 기준이면 높이가 바뀔 때 위 가장자리도 움직였다)
+        let top = screen.top() + (screen.height() * 0.14).max(60.0);
+        r.pivot(egui::Align2::CENTER_TOP).default_pos([screen.center().x, top])
     } else {
         // 메뉴 막대 · 장치 줄을 가리지 않게 그 아래에서 연다
         r.default_pos([60.0, 100.0])

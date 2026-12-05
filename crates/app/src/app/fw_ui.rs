@@ -20,9 +20,11 @@ use crate::theme::{self, Tone};
 
 /// 보드가 다시 시작해 다시 붙을 때까지 기다리는 시간 (내부 플래시에 바꿔 끼우는 데 1 ~ 2 s).
 const INSTALL_WAIT: Duration = Duration::from_secs(30);
-/// 창 크기 (점). 가져오기 · 진행에 따라 바뀌지 않는다 (바뀌면 정신없다). 사용자는 끌어 바꿀 수 있다.
+/// 창 폭 (점, 사용자가 끌어 바꿀 수 있다). 높이는 내용대로 (노트 칸은 높이가 정해져 있다).
 const FW_WIN_W: f32 = 660.0;
-const FW_WIN_H: f32 = 460.0;
+const FW_WIN_H: f32 = 300.0;
+/// 릴리스 노트 칸 높이 (줄). 길면 칸 안에서 스크롤, 아주 길면 GitHub 페이지로.
+const FW_NOTES_LINES: f32 = 10.0;
 /// 이보다 좁게는 못 줄인다 (글자 칸): 한국어 안내 줄 · 파일 이름.
 const FW_MIN_CHARS: f32 = 50.0;
 
@@ -371,7 +373,7 @@ impl App {
         // 신호 편집기와 같은 창: 옮기고 크기를 바꾼다 (모달 아님 — 업데이트 중에도 로그 · 트레이스를 본다).
         // 릴리스 노트는 남는 높이를 채운다.
         let size = [FW_WIN_W, FW_WIN_H];
-        theme::window_centered(ctx, &title, &mut w.open, size, w.opened, true, |ui| {
+        theme::window_centered(ctx, &title, &mut w.open, size, w.opened, [true, false], |ui| {
             // 너무 좁게는 못 줄인다 (안내 줄 · 파일 이름). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
@@ -491,14 +493,12 @@ impl App {
                 }
             });
 
-            // 릴리스 노트: 창 폭, 남는 높이를 채운다 (아래 업데이트 줄 · 진행 줄 자리는 남기고). 길면 칸 안에서 스크롤,
+            // 릴리스 노트: 창 폭, 높이는 FW_NOTES_LINES 줄. 길면 칸 안에서 스크롤,
             // 아주 길면 GitHub 페이지로
             if let Some((text, page)) = notes.filter(|_| !w.from_file) {
                 if !text.is_empty() {
                     // 아래 줄(링크 · 업데이트 · 단계 · 막대 · 결과) 자리는 늘 남긴다: 업데이트를 시작해도 노트 칸이 줄지 않게
-                    // 넉넉히: 모자라면 내용이 창을 넘쳐 창이 커지고, 커진 만큼 노트가 다시 늘어나 계속 커진다
-                    let below = line * 10.0 + 40.0;
-                    let h = (ui.available_height() - below).max(line * 3.0);
+                    let h = line * FW_NOTES_LINES;
                     ui.add_space(4.0);
                     theme::well(ui, |ui| {
                         egui::ScrollArea::vertical().id_salt("fw_notes").max_height(h).min_scrolled_height(h).show(
@@ -581,8 +581,8 @@ impl App {
                     }
                 }
             }
-            // 남는 자리를 차지해 창 크기가 내용에 따라 바뀌지 않게
-            ui.allocate_space(ui.available_size());
+            // 폭은 창 폭 그대로 (높이는 내용대로)
+            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
         });
 
         let id = w.ch;
