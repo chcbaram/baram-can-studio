@@ -12,6 +12,21 @@ use serde_json::Value;
 /// 모델 → GitHub 저장소 (`owner/repo`).
 const REPOS: &[(&str, &str)] = &[("STM32G4-FDCAN", "chcbaram/stm32g4-fdcan")];
 
+/// 오류 대신 돌려주는 말: 인터넷에 닿지 않음 (이름 찾기 · 연결 · 시간 초과). 화면이 알아듣기 쉬운 글로 바꾼다.
+pub const OFFLINE: &str = "offline";
+/// GitHub 요청 한도에 걸림 (인증 없이 시간당 60 번).
+pub const LIMIT: &str = "limit";
+
+fn net_err(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::Io(_) => {
+            OFFLINE.into()
+        }
+        ureq::Error::StatusCode(403 | 429) => LIMIT.into(),
+        other => other.to_string(),
+    }
+}
+
 /// 펌웨어 이미지 최대 크기보다 넉넉히 (이보다 크면 받지 않는다).
 const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024;
 
@@ -45,6 +60,8 @@ fn agent() -> ureq::Agent {
     let _ = rustls::crypto::ring::default_provider().install_default();
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
+        // 인터넷이 없으면 빨리 포기한다
+        .timeout_connect(Some(Duration::from_secs(5)))
         .user_agent("baram-can-studio")
         .build()
         .into()
@@ -57,10 +74,10 @@ pub fn fetch(repo: &str, model: &str) -> Result<Vec<Release>, String> {
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(net_err)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| e.to_string())?;
+        .map_err(net_err)?;
     parse(&body, model)
 }
 
@@ -70,12 +87,12 @@ pub fn download(url: &str) -> Result<Vec<u8>, String> {
         .get(url)
         .header("Accept", "application/octet-stream")
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(net_err)?
         .body_mut()
         .with_config()
         .limit(MAX_DOWNLOAD)
         .read_to_vec()
-        .map_err(|e| e.to_string())
+        .map_err(net_err)
 }
 
 /// GitHub 응답(JSON 배열) → 릴리스 목록. 초안은 뺀다.

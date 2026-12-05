@@ -29,7 +29,7 @@
 //! | `BARAM_CAN_SCREENSHOT_LOG` | `0` 이면 로그 창을 끈 모습 (README 화면처럼 그래프 자리를 넓게) |
 //! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
 //! | `BARAM_CAN_SCREENSHOT_BUS` | `_DEMO` 의 CAN2 버스 상태 `warning` · `passive` · `busoff` |
-//! | `BARAM_CAN_SCREENSHOT_FW` | `파일[:단계]`: CAN1 의 펌웨어 업데이트 창, 단계 `write` · `installing` · `done` · `failed` (`_DEMO` 와 같이). `releases` 면 저장소 릴리스를 확인, `releases:get` 이면 받기까지 (네트워크) |
+//! | `BARAM_CAN_SCREENSHOT_FW` | `파일[:단계]`: CAN1 의 펌웨어 업데이트 창, 단계 `write` · `installing` · `done` · `failed` (`_DEMO` 와 같이). `releases` 면 저장소 릴리스를 확인 (네트워크), `releases:get` 이면 맨 위 릴리스로 업데이트를 누른 것처럼, `releases:offline` 이면 인터넷 없음 |
 //! | `BARAM_CAN_SCREENSHOT_CHANNELS` | `_DEMO` 의 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때) |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!

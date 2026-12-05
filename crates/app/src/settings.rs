@@ -49,6 +49,8 @@ pub struct Settings {
     pub graph_window: f64,
     /// 외부 제어(`baram-can-studio ctl`) 허용.
     pub control: bool,
+    /// 펌웨어 업데이트를 파일에서 (아니면 GitHub 릴리스). 지난번 고른 것을 기억한다 (인터넷 없는 곳).
+    pub fw_from_file: bool,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             graph_detached: false,
             graph_window: 10.0,
             control: true,
+            fw_from_file: false,
         }
     }
 }
