@@ -60,6 +60,8 @@ pub(super) struct FwWin {
     download: Arc<Mutex<Fetch<FwFile>>>,
     /// 받으면 바로 업데이트한다 (릴리스로 업데이트를 눌렀다).
     start_after: bool,
+    /// 열 때마다 바뀌는 번호: 창이 늘 가운데 · 처음 크기로 열린다 (위치를 기억하지 않는다).
+    opened: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -109,6 +111,10 @@ impl App {
             sel: 0,
             download: Arc::new(Mutex::new(Fetch::Idle)),
             start_after: false,
+            opened: {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         });
     }
 
@@ -367,7 +373,7 @@ impl App {
         let size = [FW_WIN_W, FW_WIN_H];
         // 릴리스 노트가 있으면 크기를 바꿀 수 있는 창(노트가 남는 높이를 채움), 아니면 내용에 맞는 창
         let has_notes = !w.from_file && sel_rel.as_ref().is_some_and(|r| !r.notes.trim().is_empty());
-        theme::window_centered(ctx, &title, &mut w.open, size, has_notes, |ui| {
+        theme::window_centered(ctx, &title, &mut w.open, size, w.opened, has_notes, |ui| {
             // 너무 좁게는 못 줄인다 (안내 줄 · 파일 이름). 긴 글은 줄을 바꾼다
             let font = egui::TextStyle::Body.resolve(ui.style());
             let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
