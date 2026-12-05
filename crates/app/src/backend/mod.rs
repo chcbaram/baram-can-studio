@@ -71,6 +71,8 @@ pub struct Caps {
     pub open_flags: bool,
     /// 정밀 수신: 장치가 µs 시각을 찍고 묶어 보내며, 놓친 수를 알려 준다 (`Event::Stat`).
     pub rx2: bool,
+    /// 장치가 자기 시계로 주기 송신하는 슬롯 수 (0 이면 PC 가 보낸다).
+    pub periodic_slots: u8,
 }
 
 /// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
@@ -304,6 +306,11 @@ pub enum Event {
     BusStatus(BusStatus),
     /// 주기 송신이 멈췄다 (채널을 닫았거나 보내기 실패). 화면은 그 줄의 켜짐을 끈다.
     PeriodicStopped(u64),
+    /// 주기 송신을 누가 보내나: 장치 슬롯이면 true, PC 타이머면 false.
+    PeriodicBy {
+        key: u64,
+        board: bool,
+    },
     /// 장치가 보낸 로그 문자열.
     DeviceLog(String),
 }
@@ -348,8 +355,8 @@ impl Emitter {
         self.bus.rec.record_rx(self.ch, frames);
     }
     /// 장치가 찍은 시각(앱 시간 축으로 옮긴 것)으로 기록에 넣는다.
-    pub fn rx_at(&self, frames: &[(u64, Frame)]) {
-        self.bus.rec.record_rx_at(self.ch, frames);
+    pub fn rx_at(&self, frames: &[(u64, baram_can_core::log::Dir, Frame)]) {
+        self.bus.rec.record_at(self.ch, frames);
     }
     /// 앱 시간 축의 지금 (µs).
     pub fn now_us(&self) -> u64 {
@@ -395,6 +402,23 @@ pub trait Device: Send {
     fn led(&mut self) -> Result<(), String> {
         Err("LED not supported".into())
     }
+    /// 장치 슬롯에 주기 송신을 맡긴다 (같은 key 면 데이터 · 주기만 바꾼다). 슬롯이 없거나 못 하면 Ok(false) → PC 가 보낸다.
+    /// `count` 는 장치가 보낸 수로 고쳐 준다.
+    fn periodic_start(
+        &mut self,
+        _key: u64,
+        _frame: &Frame,
+        _period: Duration,
+        _count: &Arc<AtomicU64>,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// 장치 슬롯의 주기 송신을 멈춘다. 그 key 가 장치에 없었으면 Ok(false).
+    fn periodic_stop(&mut self, _key: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// 버스를 닫으면 장치가 슬롯을 모두 멈추므로 기억만 지운다.
+    fn periodic_forget(&mut self) {}
     fn fault(&mut self, _f: Fault) -> Result<(), String> {
         Err("fault injection is for virtual devices only".into())
     }
@@ -440,6 +464,8 @@ struct Periodic {
 fn worker(jobs: Receiver<Job>, em: Emitter) {
     let mut dev: Option<Box<dyn Device>> = None;
     let mut periodic: HashMap<u64, Periodic> = HashMap::new();
+    // 장치 슬롯이 보내는 주기 송신 (key)
+    let mut board: std::collections::HashSet<u64> = Default::default();
     loop {
         // 주기 송신이 있으면 가장 가까운 송신 시각까지만 기다린다.
         let job = match periodic.values().map(|p| p.next).min() {
@@ -454,7 +480,7 @@ fn worker(jobs: Receiver<Job>, em: Emitter) {
             },
         };
         if let Some(job) = job {
-            handle(job, &mut dev, &mut periodic, &em);
+            handle(job, &mut dev, &mut periodic, &mut board, &em);
         }
         send_due(&mut dev, &mut periodic, &em);
     }
@@ -526,11 +552,20 @@ fn apply_filter(d: &mut Box<dyn Device>, f: &Filter, em: &Emitter) -> Result<(),
     Ok(())
 }
 
-fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u64, Periodic>, em: &Emitter) {
-    // 장치를 닫는 일이면 주기 송신도 모두 멈춘다.
+fn handle(
+    job: Job,
+    dev: &mut Option<Box<dyn Device>>,
+    periodic: &mut HashMap<u64, Periodic>,
+    board: &mut std::collections::HashSet<u64>,
+    em: &Emitter,
+) {
+    // 장치를 닫는 일이면 주기 송신도 모두 멈춘다 (장치 슬롯은 버스를 닫으면 장치가 멈춘다).
     if matches!(job, Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::CanClose | Job::FwUpdate { .. }) {
-        for k in periodic.drain().map(|(k, _)| k) {
+        for k in periodic.drain().map(|(k, _)| k).chain(board.drain()) {
             em.send_quiet(Event::PeriodicStopped(k));
+        }
+        if let Some(d) = dev.as_mut() {
+            d.periodic_forget();
         }
     }
     match job {
@@ -543,6 +578,26 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
             em.send(Event::Disconnected);
         }
         Job::Periodic { key, frame, period, count } => {
+            // 장치 슬롯이 되면 장치가 보낸다 (주기가 µs 단위로 맞다). 안 되면 아래 PC 타이머로
+            if let Some(d) = dev.as_mut() {
+                match d.periodic_start(key, &frame, period, &count) {
+                    Ok(true) => {
+                        periodic.remove(&key);
+                        if board.insert(key) {
+                            em.send(Event::PeriodicBy { key, board: true });
+                        }
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(e) => em.log(Lvl::Warn, format!("periodic on the device failed ({e}); sending from the PC")),
+                }
+                if board.remove(&key) {
+                    let _ = d.periodic_stop(key);
+                }
+            }
+            if !periodic.contains_key(&key) {
+                em.send(Event::PeriodicBy { key, board: false });
+            }
             let period = period.max(Duration::from_millis(1));
             match periodic.get_mut(&key) {
                 // 실행 중에 데이터 · 주기를 바꾼다. 다음 송신 시각은 새 주기로 다시 맞춘다.
@@ -561,6 +616,13 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
         }
         Job::StopPeriodic(key) => {
             periodic.remove(&key);
+            if board.remove(&key) {
+                if let Some(d) = dev.as_mut() {
+                    if let Err(e) = d.periodic_stop(key) {
+                        em.log(Lvl::Err, format!("periodic stop: {e}"));
+                    }
+                }
+            }
         }
         job => {
             let Some(d) = dev.as_mut() else {
@@ -881,6 +943,67 @@ mod tests {
         assert_eq!(gaps, 0, "frames missing");
         // 시각은 보드가 찍은 n / rate. 앱 시간 축 기준을 고칠 때(더 짧은 지연을 찾을 때)만 조금 어긋난다
         assert!(exact * 100 >= dts.len() * 98, "Δt: {exact} of {} are 50 µs", dts.len());
+    }
+
+    /// 보드 주기 송신(B1): 판 2 보드 흉내에서 주기 송신이 장치 슬롯으로 가고(PeriodicBy board), TX 줄이 보드가 정한
+    /// 시각 그대로 정확히 10 ms 간격이며, 개수가 오르고, 멈추면 더 안 나간다. 버스를 닫으면 슬롯 줄도 멈춤 알림.
+    #[test]
+    #[ignore = "python3 와 pty 가 필요하다"]
+    fn board_periodic() {
+        use baram_can_core::log::Dir;
+        let rec = Shared::new(100_000);
+        let (bus, rx) = event_bus(rec.clone(), || {});
+        let (_f, port) = fake_opts(0, true);
+        let jobs = spawn_worker(&bus, 1);
+        jobs.send(Job::Connect(Target { kind: Kind::Fdcan, name: port, desc: String::new() })).unwrap();
+        let got = wait(&rx, 1, |(_, e)| matches!(e, Event::Connected { .. }).then_some(0));
+        let slots = got.iter().find_map(|(_, e)| match e {
+            Event::Connected { caps, .. } => Some(caps.periodic_slots),
+            _ => None,
+        });
+        assert_eq!(slots, Some(8));
+        let opt = crate::settings::ChCfg { mode: 2, ..Default::default() }.open_opt(); // LOOPBACK
+        jobs.send(Job::CanOpen(opt, None)).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::CanOpened(true)).then_some(0));
+
+        let count = Arc::new(AtomicU64::new(0));
+        let frame = Frame::new(0x321, IdType::Std, FrameFormat::Classic, &[1, 2, 3]).unwrap();
+        jobs.send(Job::Periodic { key: 9, frame, period: Duration::from_millis(10), count: count.clone() }).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicBy { key: 9, board: true }).then_some(0));
+        std::thread::sleep(Duration::from_millis(1000));
+        jobs.send(Job::StopPeriodic(9)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let sent = count.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+
+        let r = rec.lock();
+        let tx: Vec<u64> = r.msgs.iter().filter(|e| e.dir == Dir::Tx && e.frame.id == 0x321).map(|e| e.t_us).collect();
+        let echo = r.msgs.iter().filter(|e| e.dir == Dir::Rx && e.frame.id == 0x321).count();
+        drop(r);
+        let dts: Vec<u64> = tx.windows(2).map(|w| w[1] - w[0]).collect();
+        let exact = dts.iter().filter(|&&d| d == 10_000).count();
+        eprintln!(
+            "board periodic: count {sent}, tx rows {}, echoes {echo}, Δt == 10 ms: {exact} / {}",
+            tx.len(),
+            dts.len()
+        );
+        assert!((90..=110).contains(&tx.len()), "tx rows {}", tx.len());
+        assert!(exact * 100 >= dts.len() * 95, "Δt not exact");
+        assert!(sent >= tx.len() as u64 - 2, "count {sent} vs rows {}", tx.len());
+        assert_eq!(count.load(Ordering::Relaxed), sent, "still sending after stop");
+        assert!(echo + 2 >= tx.len(), "loopback echoes {echo}");
+
+        // 장치 슬롯에서 도는 줄은 버스를 닫으면 PeriodicStopped
+        jobs.send(Job::Periodic {
+            key: 10,
+            frame,
+            period: Duration::from_millis(5),
+            count: Arc::new(AtomicU64::new(0)),
+        })
+        .unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicBy { key: 10, board: true }).then_some(0));
+        jobs.send(Job::CanClose).unwrap();
+        wait(&rx, 1, |(_, e)| matches!(e, Event::PeriodicStopped(10)).then_some(0));
     }
 
     /// 펌웨어 업데이트: 보드 흉내가 받아 두고 CRC 를 검사한 뒤 판이 바뀐다 (다시 붙으면 새 판).

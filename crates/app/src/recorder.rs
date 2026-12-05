@@ -201,11 +201,11 @@ impl Shared {
     }
 
     /// 수신 묶음 하나를 같은 시각으로 넣는다 (잠금 한 번).
-    /// 장치가 찍은 시각으로 넣는다 (RX2: 프레임 시작 시각을 앱 시간 축으로 옮긴 것). 잠금 한 번.
-    pub fn record_rx_at(&self, ch: ChId, frames: &[(u64, Frame)]) {
+    /// 장치가 찍은 시각으로 넣는다 (RX2: 프레임 시작 시각을 앱 시간 축으로 옮긴 것, 장치가 보낸 것은 TX). 잠금 한 번.
+    pub fn record_at(&self, ch: ChId, frames: &[(u64, Dir, Frame)]) {
         let mut r = self.lock();
-        for (t, f) in frames {
-            r.record(*t, ch, Dir::Rx, *f);
+        for (t, d, f) in frames {
+            r.record(*t, ch, *d, *f);
         }
     }
 

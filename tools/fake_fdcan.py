@@ -16,6 +16,8 @@ LOOPBACK 모드면 받은 CAN_DATA 를 그대로 돌려준다.
 FAKE_FDCAN_V2=1 이면 프로토콜 판 2 보드처럼: DEV_INFO 에 답하고(기능 비트에 RX2), CAN_OPEN 옵션 비트 2 로 열면
 받은 프레임을 µs 시각 레코드 묶음 CAN_RX(0x0121)로 보내고 1 초마다 CAN_STAT(0x0122)을 보낸다.
 고부하(FAKE_FDCAN_RATE) 프레임의 시각은 n / rate 초 (간격이 정확해서 받는 쪽이 시각을 시험할 수 있다).
+보드 주기 송신 슬롯 8 개(CAN_PERIODIC_SET/STOP, 1 초마다 CAN_PERIODIC_STAT): 보낸 프레임은 TX 레코드(정한 시각 그대로),
+LOOPBACK 이면 받은 레코드로도 돌려준다.
 
 FAKE_FDCAN_RATE 를 주면 CAN 이 열려 있는 동안 초당 그만큼 ID 0x200 프레임을 보낸다.
 데이터 앞 4 바이트가 0 부터 1 씩 늘어나는 카운터라, 받는 쪽에서 빠진 프레임을 찾을 수 있다.
@@ -30,6 +32,7 @@ import tty
 STX0, STX1 = 0x02, 0xFD
 T_CMD, T_RESP, T_EVENT, T_LOG, T_CAN = 0x00, 0x01, 0x02, 0x03, 0x05
 DEV_INFO, CAN_RX, CAN_STAT = 0x0120, 0x0121, 0x0122
+P_SET, P_STOP, P_STAT = 0x0123, 0x0124, 0x0125
 V2 = os.environ.get("FAKE_FDCAN_V2", "0") not in ("", "0")
 DLC_TO_LEN = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64]
 BOOT_VERSION, BOOT_LED = 0x0001, 0x0010
@@ -55,15 +58,15 @@ def packet(ptype, cmd, err, data=b""):
 
 
 def dev_info():
-    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80  # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2
-    return (struct.pack("<HBBII", 2, 1, 0, feats, 80_000_000) + bytes(range(12))
+    feats = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100  # FD MODES HW_FILTER LED FW_UPDATE OPEN_FLAGS RX2 PERIODIC
+    return (struct.pack("<HBBII", 2, 1, 8, feats, 80_000_000) + bytes(range(12))
             + b"STM32G4-FDCAN".ljust(32, b"\0") + b"V-FAKE-2".ljust(32, b"\0") + struct.pack("<I", 97280))
 
 
-def record(t_us, can_data):
-    # CAN_DATA(판 1) 몸체 <HBBBIB + data> → RX2 레코드 <IIBB + data>
+def record(t_us, can_data, tx=False):
+    # CAN_DATA(판 1) 몸체 <HBBBIB + data> → RX2 레코드 <IIBB + data> (tx 면 flags bit4)
     _, frame, id_type, dlc, cid, length = struct.unpack("<HBBBIB", can_data[:10])
-    flags = (1 if id_type else 0) | (2 if frame else 0) | (4 if frame == 2 else 0)
+    flags = (1 if id_type else 0) | (2 if frame else 0) | (4 if frame == 2 else 0) | (0x10 if tx else 0)
     return struct.pack("<IIBB", t_us & 0xFFFFFFFF, cid, flags, dlc) + can_data[10:10 + length]
 
 
@@ -112,8 +115,10 @@ def main():
     staging = bytearray()
     rx2, t0, stat_t, rx_n = False, time.time(), 0.0, 0
     us = lambda: int((time.time() - t0) * 1e6)
+    slots = {}  # slot -> dict(period, count, sent, next, body, active, report)
+    pstat_t = 0.0
 
-    def send_rx(bodies_with_t):
+    def send_rx(bodies_with_t, tx=False):
         # 판 1 이면 CAN_DATA 하나씩, RX2 면 480 B 까지 묶어서
         nonlocal rx_n
         rx_n += len(bodies_with_t)
@@ -124,7 +129,7 @@ def main():
         else:
             batch = b""
             for t, b in bodies_with_t:
-                r = record(t, b)
+                r = record(t, b, tx)
                 if len(batch) + len(r) > 480:
                     out += packet(T_CAN, CAN_RX, 0, batch)
                     batch = b""
@@ -139,7 +144,8 @@ def main():
                 select.select([], [master], [], 0.01)
 
     while True:
-        r, _, _ = select.select([master], [], [], 0.001 if rate and can_open else 0.05)
+        busy = can_open and (rate or any(v["active"] for v in slots.values()))
+        r, _, _ = select.select([master], [], [], 0.0005 if busy else 0.05)
         if r:
             try:
                 data = os.read(master, 4096)
@@ -175,6 +181,26 @@ def main():
                         firm = (ver.rstrip(b"\0").decode(), name.rstrip(b"\0").decode())
                     elif cmd == DEV_INFO and V2:
                         resp = dev_info()
+                    elif cmd == P_SET and V2:
+                        slot, _, period, count, cid, flags, dlc = struct.unpack("<BBIIIBB", d[:16])
+                        n = DLC_TO_LEN[dlc]
+                        frame = (2 if flags & 4 else 1) if flags & 2 else 0
+                        body = struct.pack("<HBBBIB", 0, frame, flags & 1, dlc, cid, n) + d[16:16 + n]
+                        if not can_open:
+                            err = 0x0040
+                        elif slot >= 8:
+                            err = 0x0005
+                        else:
+                            old = slots.get(slot)
+                            if old and old["active"] and old["period"] == period:
+                                old.update(body=body, count=count)
+                            else:
+                                slots[slot] = dict(period=period, count=count, sent=0, next=us(), body=body,
+                                                   active=True, report=False)
+                    elif cmd == P_STOP and V2:
+                        for k, v in slots.items():
+                            if d[0] in (0xFF, k):
+                                v["active"] = False
                     elif cmd == CAN_OPEN:
                         mode = d[0]
                         can_open = True
@@ -182,6 +208,7 @@ def main():
                         rx_n, stat_t = 0, 0.0
                     elif cmd == CAN_CLOSE:
                         can_open = False
+                        slots.clear()
                     elif cmd == CAN_SET_FILTER:
                         flt = d[:10]
                     elif cmd == CAN_GET_FILTER:
@@ -215,6 +242,28 @@ def main():
             body = struct.pack("<I", counter) + b"\x00" * 4
             hdr = struct.pack("<HBBBIB", counter & 0xFFFF, 0, 0, 8, 0x100, 8)
             send_rx([(us(), hdr + body)])
+        # 보드 주기 송신: 정한 시각 그대로 TX 레코드, LOOPBACK 이면 받은 것으로도
+        if can_open and slots:
+            now = us()
+            for k, v in slots.items():
+                while v["active"] and now >= v["next"]:
+                    t = v["next"]
+                    if rx2:
+                        send_rx([(t, v["body"])], tx=True)
+                    if mode == 2:
+                        send_rx([(t + 130, v["body"])])
+                    v["sent"] += 1
+                    v["next"] += v["period"]
+                    if v["count"] and v["sent"] >= v["count"]:
+                        v["active"], v["report"] = False, True
+            if time.time() >= pstat_t or any(v["report"] for v in slots.values()):
+                pstat_t = time.time() + 1.0
+                out = b"".join(struct.pack("<BBI", k, 1 if v["active"] else 0, v["sent"])
+                               for k, v in slots.items() if v["active"] or v["report"])
+                for v in slots.values():
+                    v["report"] = False
+                if out:
+                    os.write(master, packet(T_EVENT, P_STAT, 0, out))
         if can_open and rx2 and time.time() >= stat_t:
             stat_t = time.time() + 1.0
             os.write(master, packet(T_EVENT, CAN_STAT, 0, struct.pack("<7I", us() & 0xFFFFFFFF, rx_n, 0, 0, 0, 0, 0)))

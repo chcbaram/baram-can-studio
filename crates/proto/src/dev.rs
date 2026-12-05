@@ -18,6 +18,8 @@ pub mod feature {
     pub const OPEN_FLAGS: u32 = 1 << 6;
     /// 정밀 수신: µs 시각 · 묶음 `CAN_RX` · `CAN_STAT`.
     pub const RX2: u32 = 1 << 7;
+    /// 보드 주기 송신 (`DevInfo::periodic_slots` 개).
+    pub const PERIODIC: u32 = 1 << 8;
 }
 
 /// `DEV_INFO` 응답 (92 B 이상, 뒤에 더 붙은 것은 무시).
@@ -25,6 +27,8 @@ pub mod feature {
 pub struct DevInfo {
     pub proto: u16,
     pub channels: u8,
+    /// 보드 주기 송신 슬롯 수 (`PERIODIC` 이 없으면 0).
+    pub periodic_slots: u8,
     pub features: u32,
     pub can_clock: u32,
     pub uid: [u8; 12],
@@ -52,6 +56,7 @@ impl DevInfo {
         Ok(Self {
             proto: rd_u16(b, 0),
             channels: b[2],
+            periodic_slots: b[3],
             features: rd_u32(b, 4),
             can_clock: rd_u32(b, 8),
             uid,

@@ -163,6 +163,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 정밀 수신 RX2 (A1 µs 시각 · A2 놓친 수 · A5 묶음 + F10, 규격 8.1): FW V251205R4 (`studio-v2`, 릴리스 안 함) — TIM3 을 FDCAN 외부 시각으로 SOF µs, TIM2 로 32 비트, `CAN_RX` 레코드 묶음(1 ms · 480 B), `CAN_STAT` 1 초마다 + 놓치면 바로, USB 큐에 자리가 있을 때만 넣기. 앱: `proto::rx2` (레코드 · STAT · u32 이어 붙이기, 바이트 시험), fdcan 이 `Caps::rx2` 면 열 때 옵션 비트 2, 보드 시각 → 앱 시간 축(최소 지연 기준, 10 초마다 고침), 기록은 시각 순(앞선 시각은 마지막 시각으로 올림), 놓친 수는 로그 + 상태 줄 `LOST n` (가리키면 나눔) + ctl status `stat`. 보드 흉내 `FAKE_FDCAN_V2=1`, 시험 `rx2_board_timestamps` (2 만 / s, 빠짐 0, Δt 50 µs 99.9 %). 캡처 `_LOST=n`
 - [x] (2026-12-05) 실제 보드에 V251205R4 올림 (업데이트 창 · 파일), 열면 CAN_STAT 이 온다 (RX2 켜짐)
 - [ ] 실제 보드 V251205R4 확인 남은 것: LOOPBACK 주기 송신 10 ms 의 수신 Δt 가 10.000 ms 근처인지 (SOF 시각, TIM3 이 FDCAN 외부 시각인지), 고부하에서 LOST
+- [x] (2026-12-05) 보드 주기 송신 B1 (규격 8.2): FW V261205R1 (슬롯 8, 수신 큐 24 칸), `proto::rx2` (SET 인코드 · 슬롯 상태 · TX 레코드, 바이트 시험), 작업 스레드가 장치 슬롯에 먼저 맡기고 안 되면 PC 타이머 (`Device::periodic_start/stop`), 보드가 보낸 프레임은 TX 레코드로 TX 줄 · 개수, 슬롯 상태로 개수 맞춤 · 스스로 멈춤 알림. 송신 목록 개수 칸에 BOARD / PC. 보드 흉내 슬롯 · 시험 `board_periodic` (10 ms 간격 97 % 정확, 나머지는 시간 축 보정 때)
+- [ ] 실제 보드 V261205R1: LOOPBACK 주기 10 ms 가 BOARD 로 가고 간격이 10.000 ms ± 수십 µs 인지
 - [ ] 트레이스에 "lost N" 줄 (B7 오류 줄과 같은 방식으로)
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 

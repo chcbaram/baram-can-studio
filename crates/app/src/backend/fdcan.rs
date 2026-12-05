@@ -2,12 +2,13 @@
 //! 원본: `stm32g4-fdcan/software/fdcan-gui/lib/cmd.py` (Cmd, CmdThread).
 
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use baram_can_core::log::Dir;
 use baram_can_proto::boot::{self, FirmTag, VersionResp};
 use baram_can_proto::can::{Filter, Frame, OpenOpt};
 use baram_can_proto::dev::{self, feature, DevInfo};
@@ -54,6 +55,17 @@ pub fn scan(all_ports: bool) -> Vec<Target> {
     out
 }
 
+/// 장치 주기 송신 슬롯 하나 (작업 스레드와 수신 스레드가 같이 본다).
+struct Slot {
+    key: u64,
+    /// 보낸 수 (화면의 송신 목록 "개수")
+    count: Arc<AtomicU64>,
+    /// 보드가 보낸 TX 레코드를 이 슬롯 것으로 알아볼 때 (ID · 종류)
+    id: u32,
+    ext: bool,
+}
+type Slots = Arc<Mutex<Vec<Option<Slot>>>>;
+
 /// 받은 패킷 한 개 (파서 버퍼에서 복사한 것). RESP 만 작업 스레드로 온다.
 #[derive(Debug, Clone)]
 struct Resp {
@@ -71,6 +83,7 @@ pub struct Fdcan {
     /// 판 2 장치 정보. 판 1 보드(DEV_INFO 를 모름)는 None.
     info: Option<DevInfo>,
     caps: Caps,
+    slots: Slots,
 }
 
 impl Fdcan {
@@ -94,11 +107,13 @@ impl Fdcan {
         let (resp_tx, resp_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let slots: Slots = Arc::new(Mutex::new(Vec::new()));
+        let slots2 = slots.clone();
         let h = thread::Builder::new()
             .name("fdcan-rx".into())
-            .spawn(move || rx_loop(reader, resp_tx, em, stop2))
+            .spawn(move || rx_loop(reader, resp_tx, em, stop2, slots2))
             .map_err(|e| e.to_string())?;
-        let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None, info: None, caps: V1_CAPS };
+        let mut d = Fdcan { port, resp_rx, stop, rx_thread: Some(h), version: None, info: None, caps: V1_CAPS, slots };
         // 원본: 열고 0.1 초 기다린 뒤 묻는다 (펌웨어가 baud 를 보고 USB 쓰임새를 바꾸는 시간)
         thread::sleep(Duration::from_millis(100));
 
@@ -119,6 +134,7 @@ impl Fdcan {
             if let Some(info) = DevInfo::decode(&p.data).ok().filter(|i| i.proto >= dev::PROTO_VERSION) {
                 d.caps = caps_of(&info);
                 d.info = Some(info);
+                lock(&d.slots).resize_with(d.caps.periodic_slots as usize, || None);
             }
         }
         Ok(d)
@@ -199,6 +215,48 @@ impl Device for Fdcan {
         self.request(cmd::BOOT_LED, &[], TIMEOUT).map(|_| ())
     }
 
+    /// 빈 슬롯(같은 key 면 그 슬롯)에 넣는다. 보드는 실행 중이면 데이터만 바꾸고, 주기가 바뀌면 새로 센다.
+    fn periodic_start(
+        &mut self,
+        key: u64,
+        frame: &Frame,
+        period: Duration,
+        count: &Arc<AtomicU64>,
+    ) -> Result<bool, String> {
+        let slot = {
+            let s = lock(&self.slots);
+            s.iter()
+                .position(|x| x.as_ref().is_some_and(|x| x.key == key))
+                .or_else(|| s.iter().position(Option::is_none))
+        };
+        let Some(slot) = slot else { return Ok(false) };
+        let mut b = [0u8; 10 + 6 + 64];
+        let period_us = period.as_micros().clamp(100, u32::MAX as u128) as u32;
+        let n = baram_can_proto::rx2::encode_periodic_set(slot as u8, period_us, 0, frame, &mut b)
+            .map_err(|e| format!("{e:?}"))?;
+        self.request(cmd::CAN_PERIODIC_SET, &b[..n], TIMEOUT)?;
+        lock(&self.slots)[slot] = Some(Slot {
+            key,
+            count: count.clone(),
+            id: frame.id,
+            ext: frame.id_type == baram_can_proto::can::IdType::Ext,
+        });
+        Ok(true)
+    }
+
+    fn periodic_stop(&mut self, key: u64) -> Result<bool, String> {
+        let slot = lock(&self.slots).iter().position(|x| x.as_ref().is_some_and(|x| x.key == key));
+        let Some(slot) = slot else { return Ok(false) };
+        lock(&self.slots)[slot] = None;
+        self.request(cmd::CAN_PERIODIC_STOP, &[slot as u8], TIMEOUT).map(|_| true)
+    }
+
+    fn periodic_forget(&mut self) {
+        for s in lock(&self.slots).iter_mut() {
+            *s = None;
+        }
+    }
+
     /// 규격 7.2 (원본 `down_firm.py` 와 같은 순서). 실행 중인 펌웨어가 받아 두는 곳(외부 플래시)에 쓰고,
     /// FW_VERIFY 가 OK 일 때만 FW_UPDATE 를 보낸다 — 부트로더는 받아 둔 것을 검사하지 않고 지우기 때문.
     fn fw_update(
@@ -269,6 +327,7 @@ const V1_CAPS: Caps = Caps {
     bus_state: false,
     open_flags: false,
     rx2: false,
+    periodic_slots: 0,
 };
 
 fn caps_of(i: &DevInfo) -> Caps {
@@ -281,6 +340,7 @@ fn caps_of(i: &DevInfo) -> Caps {
         bus_state: i.has(feature::BUS_STATUS),
         open_flags: i.has(feature::OPEN_FLAGS),
         rx2: i.has(feature::OPEN_FLAGS) && i.has(feature::RX2),
+        periodic_slots: if i.has(feature::PERIODIC) { i.periodic_slots } else { 0 },
     }
 }
 
@@ -344,13 +404,23 @@ impl BoardClock {
     }
 }
 
-fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em: Emitter, stop: Arc<AtomicBool>) {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn rx_loop(
+    mut port: Box<dyn serialport::SerialPort>,
+    resp_tx: Sender<Resp>,
+    em: Emitter,
+    stop: Arc<AtomicBool>,
+    slots: Slots,
+) {
     let mut parser: Box<Parser<RX_BUF>> = Box::new(Parser::new());
     let mut buf = [0u8; 4096];
     // 한 번 읽은 묶음의 CAN 프레임. 기록에는 묶음마다 한 번에 넣는다 (잠금 한 번, 같은 시각).
     let mut frames: Vec<Frame> = Vec::with_capacity(64);
     // RX2: 보드가 찍은 시각과 프레임
-    let mut timed: Vec<(u64, Frame)> = Vec::with_capacity(256);
+    let mut timed: Vec<(u64, Dir, Frame)> = Vec::with_capacity(256);
     let mut clock = BoardClock::new();
     while !stop.load(Ordering::Relaxed) {
         let n = match port.read(&mut buf) {
@@ -394,7 +464,17 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                                 let mut f = r.frame;
                                 // 보드 시각 칸(ms, 16 비트)도 채운다 (표의 HW 시각 열)
                                 f.timestamp = (r.t_us / 1000) as u16;
-                                timed.push((clock.board(r.t_us), f));
+                                // 보드가 보낸 것(주기 송신 슬롯)은 TX 줄, 그 슬롯의 개수를 바로 올린다
+                                let dir = if r.tx { Dir::Tx } else { Dir::Rx };
+                                if r.tx {
+                                    let ext = f.id_type == baram_can_proto::can::IdType::Ext;
+                                    if let Some(s) =
+                                        lock(&slots).iter().flatten().find(|s| s.id == f.id && s.ext == ext)
+                                    {
+                                        s.count.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                                timed.push((clock.board(r.t_us), dir, f));
                             }
                             Err(e) => {
                                 em.send_quiet(Event::Log(Lvl::Warn, format!("rx record {e:?}")));
@@ -402,9 +482,24 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
                             }
                         }
                     }
-                    if let Some(&(b, _)) = timed.last().filter(|_| timed.len() > start) {
+                    if let Some(&(b, _, _)) = timed.last().filter(|_| timed.len() > start) {
                         clock.observe(b, arrived);
                     }
+                }
+                // 장치 주기 송신 슬롯: 보낸 수를 맞추고, 스스로 멈춘 슬롯은 화면에 알린다
+                PacketType::Event if p.cmd == cmd::CAN_PERIODIC_STAT => {
+                    let mut s = lock(&slots);
+                    for st in baram_can_proto::rx2::slot_stats(p.data) {
+                        let Some(e) = s.get_mut(st.slot as usize) else { continue };
+                        if let Some(x) = e.as_ref() {
+                            x.count.store(st.sent as u64, Ordering::Relaxed);
+                            if !st.active {
+                                em.send_quiet(Event::PeriodicStopped(x.key));
+                                *e = None;
+                            }
+                        }
+                    }
+                    woke = true;
                 }
                 PacketType::Event if p.cmd == cmd::CAN_STAT => {
                     if let Ok(s) = baram_can_proto::rx2::Stat::decode(p.data) {
@@ -433,7 +528,7 @@ fn rx_loop(mut port: Box<dyn serialport::SerialPort>, resp_tx: Sender<Resp>, em:
             woke = true;
         }
         if !timed.is_empty() {
-            for (t, _) in timed.iter_mut() {
+            for (t, _, _) in timed.iter_mut() {
                 *t = clock.to_app(*t);
             }
             em.rx_at(&timed);

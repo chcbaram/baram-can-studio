@@ -9,20 +9,30 @@ pub const FLAG_EXT: u8 = 0x01;
 pub const FLAG_FD: u8 = 0x02;
 pub const FLAG_BRS: u8 = 0x04;
 pub const FLAG_ESI: u8 = 0x08;
+/// 보드가 보낸 프레임 (주기 송신 슬롯, 8.2). 없으면 받은 것.
+pub const FLAG_TX: u8 = 0x10;
 
 /// `CAN_RX` 레코드 하나: 보드 시각(µs, u32 · 되돌아감) 과 프레임.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rec {
     pub t_us: u32,
     pub frame: Frame,
+    /// 보드가 보낸 것 (flags bit4).
+    pub tx: bool,
 }
 
 /// 레코드 하나를 쓴다 (보드 흉내 · 시험용). 쓴 바이트 수.
 pub fn encode_rec(t_us: u32, f: &Frame, out: &mut [u8]) -> Result<usize, CodecError> {
-    let n = REC_HEADER + f.len as usize;
-    room(out, n)?;
+    room(out, 4)?;
     out[0..4].copy_from_slice(&t_us.to_le_bytes());
-    out[4..8].copy_from_slice(&f.id.to_le_bytes());
+    encode_frame(f, &mut out[4..]).map(|n| n + 4)
+}
+
+/// 시각 없는 프레임 레코드 `id u32, flags u8, dlc u8, data` (`CAN_PERIODIC_SET` 에도 쓴다).
+pub fn encode_frame(f: &Frame, out: &mut [u8]) -> Result<usize, CodecError> {
+    let n = REC_HEADER - 4 + f.len as usize;
+    room(out, n)?;
+    out[0..4].copy_from_slice(&f.id.to_le_bytes());
     let mut flags = 0;
     if f.id_type == IdType::Ext {
         flags |= FLAG_EXT;
@@ -33,10 +43,39 @@ pub fn encode_rec(t_us: u32, f: &Frame, out: &mut [u8]) -> Result<usize, CodecEr
     if f.format == FrameFormat::FdBrs {
         flags |= FLAG_BRS;
     }
-    out[8] = flags;
-    out[9] = f.dlc;
-    out[REC_HEADER..n].copy_from_slice(f.payload());
+    out[4] = flags;
+    out[5] = f.dlc;
+    out[6..n].copy_from_slice(f.payload());
     Ok(n)
+}
+
+/// `CAN_PERIODIC_SET` DATA: slot, 0, period_us, count + 프레임 레코드. 쓴 바이트 수.
+pub fn encode_periodic_set(
+    slot: u8,
+    period_us: u32,
+    count: u32,
+    f: &Frame,
+    out: &mut [u8],
+) -> Result<usize, CodecError> {
+    room(out, 10)?;
+    out[0] = slot;
+    out[1] = 0;
+    out[2..6].copy_from_slice(&period_us.to_le_bytes());
+    out[6..10].copy_from_slice(&count.to_le_bytes());
+    encode_frame(f, &mut out[10..]).map(|n| n + 10)
+}
+
+/// `CAN_PERIODIC_STAT` 의 슬롯 하나: 슬롯 번호, 돌고 있나, 보낸 수.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotStat {
+    pub slot: u8,
+    pub active: bool,
+    pub sent: u32,
+}
+
+/// `CAN_PERIODIC_STAT` DATA → 슬롯들 (6 B 씩, 남는 바이트는 버린다).
+pub fn slot_stats(data: &[u8]) -> impl Iterator<Item = SlotStat> + '_ {
+    data.chunks_exact(6).map(|c| SlotStat { slot: c[0], active: c[1] != 0, sent: rd_u32(c, 2) })
 }
 
 /// `CAN_RX` DATA 를 레코드로 하나씩 읽는다. 잘린 레코드에서 멈춘다 (`Err`).
@@ -78,7 +117,8 @@ impl Iterator for Records<'_> {
         let id_type = if flags & FLAG_EXT != 0 { IdType::Ext } else { IdType::Std };
         let data = &self.b[REC_HEADER..REC_HEADER + len];
         self.b = &self.b[REC_HEADER + len..];
-        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame }))
+        let tx = flags & FLAG_TX != 0;
+        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame, tx }))
     }
 }
 
@@ -186,7 +226,29 @@ mod tests {
                 }
             }
         }
-        assert_eq!(got, [Some(Rec { t_us: 1000, frame: f1 }), Some(Rec { t_us: 1500, frame: f2 })]);
+        assert_eq!(
+            got,
+            [Some(Rec { t_us: 1000, frame: f1, tx: false }), Some(Rec { t_us: 1500, frame: f2, tx: false })]
+        );
+    }
+
+    /// 규격 8.2: 슬롯 2, 10 ms, 계속, STD 0x123 `11 22 33`. 보드가 보낸 레코드(TX) · 슬롯 상태.
+    #[test]
+    fn periodic_bytes() {
+        let f = Frame::new(0x123, IdType::Std, FrameFormat::Classic, &[0x11, 0x22, 0x33]).unwrap();
+        let mut d = [0u8; 32];
+        let n = encode_periodic_set(2, 10_000, 0, &f, &mut d).unwrap();
+        assert_eq!(&d[..n], &hex("02 00 10 27 00 00 00 00 00 00 23 01 00 00 00 03 11 22 33")[..n]);
+        // TX 레코드
+        let mut r = [0u8; 16];
+        let m = encode_rec(77, &f, &mut r).unwrap();
+        r[8] |= FLAG_TX;
+        assert_eq!(records(&r[..m]).next(), Some(Ok(Rec { t_us: 77, frame: f, tx: true })));
+        // 슬롯 상태 2 개
+        let st = hex("02 01 64 00 00 00 05 00 0A 00 00 00");
+        let v: [SlotStat; 2] = core::array::from_fn(|i| slot_stats(&st[..12]).nth(i).unwrap());
+        assert_eq!(v[0], SlotStat { slot: 2, active: true, sent: 100 });
+        assert_eq!(v[1], SlotStat { slot: 5, active: false, sent: 10 });
     }
 
     #[test]

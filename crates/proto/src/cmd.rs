@@ -39,3 +39,9 @@ pub const DEV_INFO: u16 = 0x0120;
 pub const CAN_RX: u16 = 0x0121;
 /// 수 · 놓친 수 (RX2, TYPE=EVENT).
 pub const CAN_STAT: u16 = 0x0122;
+/// 보드 주기 송신 슬롯 넣기 · 바꾸기 (PERIODIC).
+pub const CAN_PERIODIC_SET: u16 = 0x0123;
+/// 보드 주기 송신 멈춤 (0xFF = 모두).
+pub const CAN_PERIODIC_STOP: u16 = 0x0124;
+/// 슬롯 보낸 수 · 멈춤 (TYPE=EVENT).
+pub const CAN_PERIODIC_STAT: u16 = 0x0125;

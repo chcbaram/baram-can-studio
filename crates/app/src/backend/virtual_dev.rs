@@ -392,6 +392,7 @@ impl Device for VirtualDev {
             bus_state: true,
             open_flags: true,
             rx2: false,
+            periodic_slots: 0,
         }
     }
 

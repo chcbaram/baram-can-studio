@@ -410,6 +410,7 @@ impl App {
             bus_state: true,
             open_flags: true,
             rx2: true,
+            periodic_slots: 8,
         };
         // _CHANNELS: 채널 수 (기본 2, 상태 줄이 넘치는지 볼 때)
         let n = self.shot.as_ref().and_then(|s| s.channels).unwrap_or(2).clamp(1, 32);
@@ -500,6 +501,8 @@ impl App {
         self.s.tx_lines[2].cycle_ms = 1000;
         self.sync_tx_rt();
         self.tx_rt[0].on = true;
+        // 캡처: 켠 주기 송신은 장치 슬롯이 보내는 것처럼 (데모 장치는 슬롯 8 개)
+        self.tx_rt[0].board = Some(true);
         self.tx_rt[0].count.store(52, Ordering::Relaxed);
         self.tx_rt[1].count.store(3, Ordering::Relaxed);
         for (lvl, m) in [
@@ -982,6 +985,12 @@ impl App {
                     if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
                         rt.on = false;
                         rt.sent = None;
+                        rt.board = None;
+                    }
+                }
+                Event::PeriodicBy { key, board } => {
+                    if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
+                        rt.board = Some(board);
                     }
                 }
                 // 놓친 것이 늘면 로그에 (몇 개 · 어디서)
@@ -2429,7 +2438,8 @@ impl App {
             }
             // clip: 안 하면 데이터 칸이 글자(64 바이트) 길이만큼 열을 넓혀 버린다
             tb = tb.column(Column::remainder().at_least(200.0 * z).clip(true));
-            for w in [84.0, 36.0, 64.0, 32.0, 32.0] {
+            // 개수 열: 수 + 누가 보내나(BOARD / PC) 가 들어가게
+            for w in [84.0, 36.0, 120.0, 32.0, 32.0] {
                 tb = tb.column(Column::exact(w * z));
             }
             let ruler = self.tx_edit.ruler.clone();
@@ -2750,11 +2760,13 @@ struct TxRt {
     on: bool,
     /// 지금 작업 스레드에 걸어 둔 주기 송신 (채널, 프레임, 주기 ms).
     sent: Option<(ChId, Frame, u32)>,
+    /// 주기 송신을 누가 보내나: 장치 슬롯(true) · PC 타이머(false). 켜져 있을 때만.
+    board: Option<bool>,
 }
 
 impl TxRt {
     fn new(key: u64) -> Self {
-        Self { key, count: Arc::new(AtomicU64::new(0)), on: false, sent: None }
+        Self { key, count: Arc::new(AtomicU64::new(0)), on: false, sent: None, board: None }
     }
 }
 
@@ -2976,7 +2988,14 @@ fn tx_row(
     row.col(|ui| {
         let n = rt.count.load(Ordering::Relaxed);
         let tone = if rt.on { Tone::Info } else { Tone::Normal };
-        ui.label(theme::text(ui, n.to_string(), tone));
+        ui.horizontal(|ui| {
+            ui.label(theme::text(ui, n.to_string(), tone));
+            // 켠 주기 송신을 누가 보내나 (장치가 보내면 주기가 µs 단위로 맞다)
+            if let (true, Some(b)) = (rt.on, rt.board) {
+                let (tag, tip) = if b { ("BOARD", t.tx_by_board) } else { ("PC", t.tx_by_pc) };
+                ui.label(theme::text(ui, tag, Tone::Dim)).on_hover_text(tip);
+            }
+        });
     });
     row.col(|ui| {
         if ui.add_enabled(ch_open && ok, egui::Button::new("▶").small()).on_hover_text(t.send_line_tip).clicked() {
