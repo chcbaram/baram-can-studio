@@ -195,9 +195,16 @@ impl App {
         let run = c.and_then(|c| c.fw.clone());
         let busy = run.as_ref().is_some_and(|r| r.busy());
         let board = c.and_then(|c| c.version.as_ref()).map(|v| {
+            // 판만 (이름 · 부트로더는 가리키면)
             (
-                format!("{} {}", v.firm.name_str(), v.firm.version_str()),
-                format!("{} {}", v.boot.name_str(), v.boot.version_str()),
+                v.firm.version_str().to_string(),
+                format!(
+                    "{} {} · {} {}",
+                    v.firm.name_str(),
+                    v.firm.version_str(),
+                    v.boot.name_str(),
+                    v.boot.version_str()
+                ),
             )
         });
         let board_ver = c.and_then(|c| c.version.as_ref()).map(|v| v.firm.version_str().to_string());
@@ -242,7 +249,8 @@ impl App {
                     ui.vertical(|ui| match check {
                         Ok(v) => {
                             let size = w.file.as_ref().map_or(0, |f| f.1.len());
-                            ui.label(format!("{} {} · {} B", v.name_str(), v.version_str(), fmt::count(size as u64)));
+                            ui.label(format!("{} · {} B", v.version_str(), fmt::count(size as u64)))
+                                .on_hover_text(v.name_str());
                             ui.label(theme::text(ui, t.fw_fits, Tone::Ok));
                             if board_ver.as_deref() == Some(v.version_str()) {
                                 ui.label(theme::text(ui, t.fw_same, Tone::Warn));

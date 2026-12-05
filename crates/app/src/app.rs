@@ -1597,11 +1597,12 @@ impl App {
                 ui.end_row();
             }
             if let Some(v) = &c.version {
+                // 판만 보인다 (어떤 보드인지는 모델 줄이, 이름은 가리키면)
                 theme::field(ui, t.boot);
-                ui.label(format!("{} {}", v.boot.name_str(), v.boot.version_str()));
+                ui.label(v.boot.version_str()).on_hover_text(v.boot.name_str());
                 ui.end_row();
                 theme::field(ui, t.firm);
-                ui.label(format!("{} {}", v.firm.name_str(), v.firm.version_str()));
+                ui.label(v.firm.version_str()).on_hover_text(v.firm.name_str());
                 ui.end_row();
                 // 업데이트 단추는 다음 줄에 (판 옆에 두면 왼쪽 패널이 넓어져 트레이스 자리를 먹는다)
                 if c.caps.firmware_update && c.state == ChState::Online {

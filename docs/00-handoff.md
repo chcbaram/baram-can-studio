@@ -155,7 +155,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 펌웨어 문제 고치기 F1 ~ F9 · F11 (`50-firmware.md` 0.1): 펌웨어 저장소 `studio-v2` 브랜치 (푸시 안 함), FW V251205R1, 빌드 통과
 - [x] (2026-12-05) 판 2 첫 단계: 펌웨어 `DEV_INFO`(0x0120) · 버스 상태(0x0113 요청 + EVENT) · `CAN_OPEN` 옵션 바이트. `proto::dev` (바이트 예시 시험), fdcan 백엔드가 DEV_INFO 로 `Caps` 를 켜고(판 1 은 그대로) EVENT 를 `Event::BusStatus` 로. 장치 칸에 모델(가리키면 프로토콜 판 · UID)
 - [x] (2026-12-05) BUS 칸 옵션: 자동 재전송(기본 켬, 끄면 one-shot) · Bus-off 자동 복구(기본 켬). `Caps::open_flags` 장치만. 가상 장치도 따른다 (시험)
-- [ ] 실제 보드에 V251205R1 을 올려 확인: 연결 시 DEV_INFO · 모델 보임, 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
+- [ ] 실제 보드(V251205R1 올림)로 확인: ~~연결 시 DEV_INFO · 모델 보임~~ (됨, ctl status: model STM32G4-FDCAN · proto 2 · LOOPBACK 송수신 · 버스 상태 ACTIVE), 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 
 ### S3. ~~RS485 탭~~ — 하지 않음 (2026-11-29). CAN 전용 분석기로 정했다. `proto::rs485` 도 지웠다
@@ -169,7 +169,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 5. 태그를 주소 0 에: `FirmTag { fw_addr: 1024, fw_size, fw_crc: crc16(파일), tag_crc: 0 }`
 6. `FW_VERIFY` (1 s) → `FW_END` → `FW_UPDATE` (5 s)
 - [x] (2026-12-05) 구현: 장치 칸 펌웨어 줄의 `업데이트...` · 채널 메뉴 `펌웨어 업데이트...` → 창 (보드 판, 파일 고르기 → 판 · 크기 · 모델 검사 `proto::boot::check_image`, 단계 줄 지우기 → 쓰기 % → 확인 → 바꿔 끼우기, 얇은 진행 막대, 결과). 작업 스레드 `Job::FwUpdate` (쓰기 256 B, 한 번 다시 시도, 지우기 10 s, FW_VERIFY OK 일 때만 FW_UPDATE). 다시 붙으면 판 비교. 보드 흉내 `fake_fdcan.py` 가 업데이트 명령을 흉내 (시험 `firmware_update`, 80 KB 0.07 s). 캡처 `_FW=파일[:write|installing|done|failed]`
-- [ ] 실제 보드로 확인 (V251205R1 올리기). 실패 시 어느 단계에서 멈췄는지 로그에 남는다
+- [x] (2026-12-05) 실제 보드로 확인: V230807R1 → V251205R1, 다시 한 번 같은 판으로. 지우기 1 s · 쓰기 1 s · 다시 시작해 다시 붙기 3 s, 끝나면 "끝" 과 새 판. 첫 번째는 장치 칸 판이 안 바뀌었다는 보고가 있었는데 두 번째(ctl 로 0.3 s 마다 기록)는 정상 — 다시 나오면 기록으로 본다
 - 2026-12-05 검토 (`50-firmware.md` 0.1 U1 ~ U5, `15-device-protocol.md` 7 절): 업데이트는 실행 중인 앱이 받아 외부 플래시에 두고, 다시 시작하면 부트로더가 바꿔 끼운다.
   같은 포트 경로로 다시 나타나므로 자동 다시 연결 뒤 `BOOT_VERSION` 으로 판을 확인한다. **FW_VERIFY 가 OK 일 때만 FW_UPDATE**, 97280 B 넘는 파일 거절, 지우기 시간 초과 10 s, 쓰기는 256 B 씩.
 - [ ] (검토 2026-12-05) 펌웨어 저장소 GitHub 릴리스에서 받기: `GET /repos/chcbaram/stm32g4-fdcan/releases` 로 목록 · 릴리스 노트(본문) · 첨부(`stm32g4-fdcan-fw.bin`)를 받아 업데이트 창에 보인다. 누를 때만 (켤 때 자동으로 묻지 않음), 작업 스레드에서. 받은 파일도 이름 · 크기 · CRC 검사는 같다. 릴리스는 태그 = 펌웨어 판(V251205R1), 첨부 이름에 모델을 넣는 규칙으로
