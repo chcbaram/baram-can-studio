@@ -369,7 +369,9 @@ impl App {
         theme::window(ctx, t.signal_editor, &mut open, [960.0, 600.0], |ui| {
             let mut load = false;
             let mut save = false;
-            egui::Panel::left("sig_msgs").resizable(true).default_size(230.0).frame(egui::Frame::NONE).show(ui, |ui| {
+            // 왼쪽 목록과 오른쪽 편집 사이에 틈 (선택 막대 · 구역 제목이 나눔선에 붙지 않게)
+            let left_frame = egui::Frame::NONE.inner_margin(egui::Margin { right: 12, ..Default::default() });
+            egui::Panel::left("sig_msgs").resizable(true).default_size(230.0).frame(left_frame).show(ui, |ui| {
                 theme::section(ui, t.messages);
                 ui.horizontal(|ui| {
                     if ui.button(t.add_message).clicked() {
@@ -390,8 +392,10 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("sig_msg_list").show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        // ID 는 왼쪽 정렬, 폭은 가장 긴 ID 만큼 (이름이 한 줄로 맞게). 예전 8 칸 오른쪽 정렬은 앞이 비었다
+                        let w = self.s.signals.messages.iter().map(|m| format!("{:X}", m.id).len()).max().unwrap_or(3);
                         for (i, m) in self.s.signals.messages.iter().enumerate() {
-                            let label = format!("{:>8X} {} ({})", m.id, m.name, m.signals.len());
+                            let label = format!("{:<w$X}  {} ({})", m.id, m.name, m.signals.len());
                             if ui.selectable_label(self.editor.sel == i, label).clicked() {
                                 self.editor.sel = i;
                             }
@@ -404,40 +408,43 @@ impl App {
                     save = ui.button(t.save_dbc).clicked();
                 });
             });
-            egui::ScrollArea::vertical().id_salt("sig_edit").show(ui, |ui| {
-                let i = self.editor.sel;
-                let Some(m) = self.s.signals.messages.get_mut(i) else {
-                    ui.weak(t.no_signals);
-                    return;
-                };
-                theme::section(ui, &format!("{} {}", t.message, m.name));
-                ui.horizontal(|ui| {
-                    theme::field(ui, "ID");
-                    ui.add(egui::DragValue::new(&mut m.id).hexadecimal(3, false, true).range(0..=0x1FFF_FFFF));
-                    ui.checkbox(&mut m.ext, "Ext");
-                    ui.label(theme::text(ui, t.name.to_uppercase(), Tone::Dim));
-                    ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(140.0));
-                    ui.label(theme::text(ui, t.h_len.to_uppercase(), Tone::Dim));
-                    ui.add(egui::DragValue::new(&mut m.len).range(0..=64));
-                });
-                ui.add_space(8.0);
-                editor_signals(ui, t, m, i, &mut self.editor.vals);
-                ui.add_space(8.0);
-                theme::section(ui, t.bit_layout);
-                bit_layout(ui, t, m);
-                ui.add_space(8.0);
-                theme::section(ui, t.preview);
-                match latest.get(&(m.ext, m.id)) {
-                    Some(f) => theme::inset(ui, |ui| {
-                        ui.label(RichText::new(baram_can_core::fmt::data_hex(f)).monospace());
-                        for v in m.decode(f.payload()) {
-                            ui.label(RichText::new(value_text(&v)).monospace());
-                        }
-                    }),
-                    None => theme::inset(ui, |ui| {
-                        ui.weak(t.no_frames);
-                    }),
-                }
+            let right_frame = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, ..Default::default() });
+            right_frame.show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("sig_edit").show(ui, |ui| {
+                    let i = self.editor.sel;
+                    let Some(m) = self.s.signals.messages.get_mut(i) else {
+                        ui.weak(t.no_signals);
+                        return;
+                    };
+                    theme::section(ui, &format!("{} {}", t.message, m.name));
+                    ui.horizontal(|ui| {
+                        theme::field(ui, "ID");
+                        ui.add(egui::DragValue::new(&mut m.id).hexadecimal(3, false, true).range(0..=0x1FFF_FFFF));
+                        ui.checkbox(&mut m.ext, "Ext");
+                        ui.label(theme::text(ui, t.name.to_uppercase(), Tone::Dim));
+                        ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(140.0));
+                        ui.label(theme::text(ui, t.h_len.to_uppercase(), Tone::Dim));
+                        ui.add(egui::DragValue::new(&mut m.len).range(0..=64));
+                    });
+                    ui.add_space(8.0);
+                    editor_signals(ui, t, m, i, &mut self.editor.vals);
+                    ui.add_space(8.0);
+                    theme::section(ui, t.bit_layout);
+                    bit_layout(ui, t, m);
+                    ui.add_space(8.0);
+                    theme::section(ui, t.preview);
+                    match latest.get(&(m.ext, m.id)) {
+                        Some(f) => theme::inset(ui, |ui| {
+                            ui.label(RichText::new(baram_can_core::fmt::data_hex(f)).monospace());
+                            for v in m.decode(f.payload()) {
+                                ui.label(RichText::new(value_text(&v)).monospace());
+                            }
+                        }),
+                        None => theme::inset(ui, |ui| {
+                            ui.weak(t.no_frames);
+                        }),
+                    }
+                })
             });
             if load {
                 self.load_dbc();
@@ -473,7 +480,8 @@ fn editor_signals(
         }
     });
     let mut del = None;
-    egui::Grid::new(("sig_grid", mi)).striped(true).num_columns(11).show(ui, |ui| {
+    // 첫 칸(색 표시)은 내용만큼 (기본 최소 칸 폭이면 이름 칸까지 크게 벌어졌다)
+    egui::Grid::new(("sig_grid", mi)).striped(true).num_columns(11).min_col_width(0.0).show(ui, |ui| {
         for h in
             ["", t.name, t.h_start, t.h_len, t.h_order, t.h_signed, t.h_factor, t.h_offset, t.h_unit, t.h_values, ""]
         {
@@ -482,7 +490,7 @@ fn editor_signals(
         ui.end_row();
         for (si, s) in m.signals.iter_mut().enumerate() {
             // 비트 배치도와 같은 색 표시
-            ui.label(RichText::new("■").color(theme::series(ui, si)));
+            theme::inset(ui, |ui| ui.label(RichText::new("■").color(theme::series(ui, si))));
             // 표 안에서는 desired_width 가 무시돼서 크기를 정해 넣는다
             let h = ui.spacing().interact_size.y;
             ui.add_sized([130.0, h], egui::TextEdit::singleline(&mut s.name));
