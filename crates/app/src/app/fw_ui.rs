@@ -19,6 +19,8 @@ use crate::theme::{self, Tone};
 
 /// 보드가 다시 시작해 다시 붙을 때까지 기다리는 시간 (내부 플래시에 바꿔 끼우는 데 1 ~ 2 s).
 const INSTALL_WAIT: Duration = Duration::from_secs(30);
+/// 창 안쪽 폭 (글자 칸). 한국어 안내 줄 · 파일 이름이 한 줄에 들어가는 폭.
+const FW_WIN_CHARS: f32 = 56.0;
 
 /// 업데이트 창 (채널 하나).
 pub(super) struct FwWin {
@@ -201,6 +203,11 @@ impl App {
         let board_ver = c.and_then(|c| c.version.as_ref()).map(|v| v.firm.version_str().to_string());
 
         theme::dialog(ctx, &title, &mut w.open, t.close_btn, |ui| {
+            // 폭은 고정 (단계 · 결과 글자에 따라 창이 늘었다 줄었다 하지 않게). 긴 글은 줄을 바꾼다
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
+            ui.set_width(cw * FW_WIN_CHARS);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             egui::Grid::new("fw_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 theme::field(ui, t.fw_board);
                 match &board {
@@ -220,7 +227,12 @@ impl App {
                     }
                     if let Some((p, img)) = &w.file {
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        ui.label(name).on_hover_text(format!("{} · {} B", p.display(), fmt::count(img.len() as u64)));
+                        // 긴 이름은 … 로 (창 폭은 그대로). 전체 경로는 가리키면
+                        ui.add(egui::Label::new(name).truncate()).on_hover_text(format!(
+                            "{} · {} B",
+                            p.display(),
+                            fmt::count(img.len() as u64)
+                        ));
                     }
                 });
                 ui.end_row();
@@ -269,7 +281,7 @@ impl App {
                 // 얇은 막대, 폭은 위 내용만큼 (넓히면 창이 따라 커진다). 단계별 % 는 위 단계 줄에
                 let tone = if matches!(r.state, FwState::Failed(_)) { Tone::Err } else { Tone::Info };
                 let bar = egui::ProgressBar::new(frac)
-                    .desired_width(ui.min_rect().width())
+                    .desired_width(ui.available_width())
                     .desired_height(6.0)
                     .corner_radius(0.0)
                     .fill(theme::tone(ui, tone));
