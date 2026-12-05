@@ -500,6 +500,12 @@ pub fn inset<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new().inner_margin(m).show(ui, add).inner
 }
 
+/// 오목한 칸 (릴리스 노트처럼 긴 읽을거리를 묶을 때): 입력 칸 바탕 · 가장 흐린 테두리.
+pub fn well<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = pal(ui);
+    egui::Frame::new().fill(p.input_bg).stroke(Stroke::new(1.0, p.line)).inner_margin(6.0).show(ui, add).inner
+}
+
 /// 항목 이름 칸의 폭 (글자 수).
 const FIELD_CHARS: f32 = 8.0;
 

@@ -6,7 +6,7 @@
 //! 보드의 판이 파일의 판과 같은지 보고 끝낸다.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use baram_can_core::fmt;
@@ -15,6 +15,7 @@ use eframe::egui;
 
 use super::{App, ChState};
 use crate::backend::{ChId, FwStep, Job, Lvl};
+use crate::release::{self, Release};
 use crate::theme::{self, Tone};
 
 /// 보드가 다시 시작해 다시 붙을 때까지 기다리는 시간 (내부 플래시에 바꿔 끼우는 데 1 ~ 2 s).
@@ -22,13 +23,38 @@ const INSTALL_WAIT: Duration = Duration::from_secs(30);
 /// 창 안쪽 폭 (글자 칸). 한국어 안내 줄 · 파일 이름이 한 줄에 들어가는 폭.
 const FW_WIN_CHARS: f32 = 56.0;
 
+/// 올릴 이미지: 고른 파일이나 받은 릴리스.
+#[derive(Clone)]
+struct FwFile {
+    /// 파일 이름 (보드에 FW_BEGIN 으로 보낸다).
+    name: String,
+    /// 가리키면 보이는 출처 (경로 또는 릴리스).
+    from: String,
+    bytes: Arc<Vec<u8>>,
+}
+
+/// 받는 일의 상태 (스레드가 고친다).
+enum Fetch<T> {
+    Idle,
+    Busy,
+    Done(T),
+    Failed(String),
+}
+
 /// 업데이트 창 (채널 하나).
 pub(super) struct FwWin {
     pub ch: ChId,
     pub open: bool,
-    /// 고른 파일과 내용.
-    file: Option<(PathBuf, Arc<Vec<u8>>)>,
+    file: Option<FwFile>,
     check: Option<Result<FirmVer, ImageError>>,
+    /// 저장소 릴리스 목록 · 고른 것 · 받기.
+    releases: Arc<Mutex<Fetch<Vec<Release>>>>,
+    sel: usize,
+    download: Arc<Mutex<Fetch<FwFile>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// 채널 하나의 업데이트 진행 (그동안 채널 상태는 UPDATING).
@@ -63,7 +89,15 @@ impl FwRun {
 impl App {
     /// 업데이트 창을 연다.
     pub(super) fn open_fw(&mut self, id: ChId) {
-        self.fw = Some(FwWin { ch: id, open: true, file: None, check: None });
+        self.fw = Some(FwWin {
+            ch: id,
+            open: true,
+            file: None,
+            check: None,
+            releases: Arc::new(Mutex::new(Fetch::Idle)),
+            sel: 0,
+            download: Arc::new(Mutex::new(Fetch::Idle)),
+        });
     }
 
     /// 이 보드의 모델 · 이미지 최대 크기 (판 1 보드는 원본 stm32g4-fdcan 값).
@@ -76,24 +110,67 @@ impl App {
 
     /// 파일을 읽어 맞는지 본다.
     pub(super) fn fw_load(&mut self, path: PathBuf) {
-        let Some(w) = &self.fw else { return };
-        let (model, max) = self.fw_limits(w.ch);
         match std::fs::read(&path) {
             Ok(img) => {
-                let check = boot::check_image(&img, &model, max);
-                if let Some(w) = &mut self.fw {
-                    w.check = Some(check);
-                    w.file = Some((path, Arc::new(img)));
-                }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.fw_set(FwFile { name, from: path.display().to_string(), bytes: Arc::new(img) });
             }
             Err(e) => self.logln(Lvl::Err, format!("firmware file {}: {e}", path.display())),
         }
     }
 
+    /// 올릴 이미지를 정하고 검사한다 (고른 파일 · 받은 릴리스 같이).
+    fn fw_set(&mut self, f: FwFile) {
+        let Some(w) = &self.fw else { return };
+        let (model, max) = self.fw_limits(w.ch);
+        let check = boot::check_image(&f.bytes, &model, max);
+        if let Some(w) = &mut self.fw {
+            w.check = Some(check);
+            w.file = Some(f);
+        }
+    }
+
+    /// 저장소 릴리스 목록을 받기 시작한다 (스레드).
+    pub(super) fn fw_fetch_releases(&mut self, ctx: &egui::Context) {
+        let Some(w) = &self.fw else { return };
+        let (model, _) = self.fw_limits(w.ch);
+        let Some(repo) = release::repo_for(&model) else { return };
+        let (slot, ctx) = (w.releases.clone(), ctx.clone());
+        *lock(&slot) = Fetch::Busy;
+        std::thread::spawn(move || {
+            let r = release::fetch(repo, &model);
+            *lock(&slot) = match r {
+                Ok(v) => Fetch::Done(v),
+                Err(e) => Fetch::Failed(e),
+            };
+            ctx.request_repaint();
+        });
+    }
+
+    /// 고른 릴리스의 펌웨어를 받는다 (스레드). 받으면 다음 프레임에 `fw_set`.
+    fn fw_get_release(&mut self, ctx: &egui::Context, r: Release) {
+        let Some(w) = &self.fw else { return };
+        let Some(a) = r.asset else { return };
+        let (slot, ctx) = (w.download.clone(), ctx.clone());
+        *lock(&slot) = Fetch::Busy;
+        std::thread::spawn(move || {
+            let got = release::download(&a.url);
+            *lock(&slot) = match got {
+                Ok(b) => Fetch::Done(FwFile {
+                    name: a.name.clone(),
+                    from: format!("GitHub release {} · {}", r.tag, a.url),
+                    bytes: Arc::new(b),
+                }),
+                Err(e) => Fetch::Failed(e),
+            };
+            ctx.request_repaint();
+        });
+    }
+
     fn fw_start(&mut self) {
         let Some(w) = &self.fw else { return };
-        let (id, Some((path, img)), Some(Ok(v))) = (w.ch, w.file.clone(), w.check) else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (id, Some(file), Some(Ok(v))) = (w.ch, w.file.clone(), w.check) else { return };
+        let (name, img) = (file.name, file.bytes);
         let Some(c) = self.ch_mut(id) else { return };
         let from = c.version.as_ref().map(|v| v.firm.version_str().to_string()).unwrap_or_default();
         c.fw = Some(FwRun {
@@ -185,10 +262,39 @@ impl App {
     }
 
     pub(super) fn fw_dialog(&mut self, ctx: &egui::Context) {
+        // 받은 릴리스 파일이 왔으면 올릴 이미지로
+        let got = self.fw.as_ref().and_then(|w| {
+            let mut d = lock(&w.download);
+            match std::mem::replace(&mut *d, Fetch::Idle) {
+                Fetch::Done(f) => Some(f),
+                other => {
+                    *d = other;
+                    None
+                }
+            }
+        });
+        if let Some(f) = got {
+            self.fw_set(f);
+        }
+        let repo = self.fw.as_ref().and_then(|w| release::repo_for(&self.fw_limits(w.ch).0));
         let Some(mut w) = self.fw.take() else { return };
         let t = self.t();
         let mut pick = false;
         let mut start = false;
+        let mut check_rel = false;
+        let mut get_rel: Option<Release> = None;
+        // 캡처 `_FW=releases[:get]`: 릴리스를 알아서 확인하고, `:get` 이면 맨 위 것을 받는다
+        if let Some(auto) = self.shot.as_ref().and_then(|s| s.fw.as_deref()).filter(|v| v.starts_with("releases")) {
+            match &*lock(&w.releases) {
+                Fetch::Idle => check_rel = true,
+                Fetch::Done(list) if auto.ends_with(":get") && w.file.is_none() => {
+                    if matches!(*lock(&w.download), Fetch::Idle) {
+                        get_rel = list.iter().find(|r| r.asset.is_some()).cloned();
+                    }
+                }
+                _ => {}
+            }
+        }
         let title = format!("{} — {}", t.fw_title, self.name(w.ch));
         let c = self.ch(w.ch);
         let online = c.is_some_and(|c| c.state == ChState::Online);
@@ -227,18 +333,94 @@ impl App {
                 }
                 ui.end_row();
 
+                // 저장소 릴리스 (이 모델의 저장소를 알 때만). 누를 때만 받는다
+                if repo.is_some() {
+                    theme::field(ui, t.fw_release);
+                    ui.vertical(|ui| {
+                        let rel = lock(&w.releases);
+                        let dl_busy = matches!(*lock(&w.download), Fetch::Busy);
+                        match &*rel {
+                            Fetch::Idle | Fetch::Failed(_) => {
+                                if ui.add_enabled(!busy, egui::Button::new(t.fw_check_releases)).clicked() {
+                                    check_rel = true;
+                                }
+                                if let Fetch::Failed(e) = &*rel {
+                                    ui.label(theme::text(ui, e, Tone::Err));
+                                }
+                            }
+                            Fetch::Busy => {
+                                ui.label(theme::text(ui, t.fw_fetching, Tone::Info));
+                            }
+                            Fetch::Done(list) if list.is_empty() => {
+                                ui.label(theme::text(ui, t.fw_no_releases, Tone::Dim));
+                            }
+                            Fetch::Done(list) => {
+                                w.sel = w.sel.min(list.len() - 1);
+                                let label = |r: &Release| {
+                                    let pre =
+                                        if r.prerelease { format!("  ({})", t.fw_prerelease) } else { String::new() };
+                                    format!("{}  {}{pre}", r.tag, r.date)
+                                };
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("fw_rel").selected_text(label(&list[w.sel])).show_ui(
+                                        ui,
+                                        |ui| {
+                                            for (i, r) in list.iter().enumerate() {
+                                                ui.selectable_value(&mut w.sel, i, label(r));
+                                            }
+                                        },
+                                    );
+                                    let r = &list[w.sel];
+                                    let can = r.asset.is_some() && !busy && !dl_busy;
+                                    let b = ui.add_enabled(can, egui::Button::new(t.fw_get));
+                                    let b = match &r.asset {
+                                        Some(a) => b.on_hover_text(format!("{} · {} B", a.name, fmt::count(a.size))),
+                                        None => b.on_disabled_hover_text(t.fw_no_asset),
+                                    };
+                                    if b.clicked() {
+                                        get_rel = Some(r.clone());
+                                    }
+                                });
+                                let r = &list[w.sel];
+                                if r.asset.is_none() {
+                                    ui.label(theme::text(ui, t.fw_no_asset, Tone::Dim));
+                                }
+                                // 릴리스 노트: 낮은 칸 안에서 스크롤
+                                if !r.notes.trim().is_empty() {
+                                    let h = ui.text_style_height(&egui::TextStyle::Body) * 7.0;
+                                    theme::well(ui, |ui| {
+                                        egui::ScrollArea::vertical().id_salt("fw_notes").max_height(h).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(theme::text(ui, r.notes.trim(), Tone::Dim));
+                                        });
+                                    });
+                                }
+                            }
+                        }
+                        match &*lock(&w.download) {
+                            Fetch::Busy => {
+                                ui.label(theme::text(ui, t.fw_downloading, Tone::Info));
+                            }
+                            Fetch::Failed(e) => {
+                                ui.label(theme::text(ui, e, Tone::Err));
+                            }
+                            _ => {}
+                        }
+                    });
+                    ui.end_row();
+                }
+
                 theme::field(ui, t.fw_file);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!busy, egui::Button::new(t.fw_pick)).clicked() {
                         pick = true;
                     }
-                    if let Some((p, img)) = &w.file {
-                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        // 긴 이름은 … 로 (창 폭은 그대로). 전체 경로는 가리키면
-                        ui.add(egui::Label::new(name).truncate()).on_hover_text(format!(
+                    if let Some(f) = &w.file {
+                        // 긴 이름은 … 로 (창 폭은 그대로). 출처(경로 · 릴리스)는 가리키면
+                        ui.add(egui::Label::new(&f.name).truncate()).on_hover_text(format!(
                             "{} · {} B",
-                            p.display(),
-                            fmt::count(img.len() as u64)
+                            f.from,
+                            fmt::count(f.bytes.len() as u64)
                         ));
                     }
                 });
@@ -248,7 +430,7 @@ impl App {
                     ui.label("");
                     ui.vertical(|ui| match check {
                         Ok(v) => {
-                            let size = w.file.as_ref().map_or(0, |f| f.1.len());
+                            let size = w.file.as_ref().map_or(0, |f| f.bytes.len());
                             ui.label(format!("{} · {} B", v.version_str(), fmt::count(size as u64)))
                                 .on_hover_text(v.name_str());
                             ui.label(theme::text(ui, t.fw_fits, Tone::Ok));
@@ -323,6 +505,12 @@ impl App {
         }
         if start {
             self.fw_start();
+        }
+        if check_rel {
+            self.fw_fetch_releases(ctx);
+        }
+        if let Some(r) = get_rel {
+            self.fw_get_release(ctx, r);
         }
     }
 }

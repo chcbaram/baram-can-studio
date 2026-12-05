@@ -7,6 +7,7 @@ mod dev;
 mod i18n;
 mod icon;
 mod recorder;
+mod release;
 mod replay;
 mod settings;
 mod theme;

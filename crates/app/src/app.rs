@@ -387,9 +387,12 @@ impl App {
         if let Some(v) = self.shot.as_ref().and_then(|s| s.fw.clone()) {
             let (path, stage) = v.split_once(':').map_or((v.as_str(), None), |(p, s)| (p, Some(s)));
             self.open_fw(1);
-            self.fw_load(path.into());
-            if let Some(stage) = stage {
-                self.fw_demo(1, stage);
+            // `releases[:get]` 이면 창이 알아서 릴리스를 확인(하고 받는다): fw_dialog
+            if path != "releases" {
+                self.fw_load(path.into());
+                if let Some(stage) = stage {
+                    self.fw_demo(1, stage);
+                }
             }
         }
     }
