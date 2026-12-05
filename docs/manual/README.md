@@ -25,16 +25,16 @@ CAN · CAN-FD 버스를 보고, 보내고, 분석하는 앱입니다. 처음 쓰
 
 ## 1. 실행하기
 
-소스에서 실행합니다 (Rust 가 설치되어 있어야 합니다).
+**[릴리스 페이지](https://github.com/chcbaram/baram-can-studio/releases/latest)** 에서 OS 에 맞는 파일을 받습니다. 설치 없이 실행 파일 하나이고, 보드 드라이버도 필요 없습니다.
 
-```bash
-git clone https://github.com/chcbaram/baram-can-studio
-cd baram-can-studio
-cargo run --release -p baram-can-studio
-```
+| OS | 받을 파일 | 여는 법 |
+|---|---|---|
+| macOS 11 이상 | `…-macos.zip` | 풀어서 `baram-can-studio.app` 을 응용 프로그램 폴더로 옮깁니다. 서명하지 않은 앱이라 **처음 한 번은 오른쪽 클릭 > 열기** 를 누르고, 나오는 창에서 다시 **열기** |
+| Windows 10 · 11 | `…-windows-x64.zip` | 풀어서 `baram-can-studio.exe` 를 실행합니다. "Windows 의 PC 보호" 창이 나오면 **추가 정보 > 실행** |
+| Linux | `…-linux-x64.tar.gz` | 풀어서 `./baram-can-studio`. 보드가 안 열리면 시리얼 권한을 줍니다: `sudo usermod -aG dialout $USER` 후 다시 로그인 |
 
-- Linux 는 먼저 `libudev-dev` 를 설치합니다 (`sudo apt install libudev-dev`).
-- 창 크기 · 패널 배치 · 설정은 끝낼 때 저장되어 다음에 그대로 열립니다.
+- 창 크기 · 패널 배치 · 설정은 끝낼 때 저장되어 다음에 그대로 열립니다. 창은 실행할 때 화면 가운데에 뜹니다.
+- 소스에서 실행하려면 (Rust 필요): `cargo run --release -p baram-can-studio` (Linux 는 먼저 `sudo apt install libudev-dev`).
 
 ## 2. 화면 구성
 

@@ -1,7 +1,7 @@
 {
   "name": "baram-can-studio",
   "description": "Read CAN traffic, send frames and decode signals through a running baram-can-studio window (baram-can-studio ctl)",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "author": { "name": "chcbaram" },
   "homepage": "https://github.com/chcbaram/baram-can-studio",
   "repository": "https://github.com/chcbaram/baram-can-studio",

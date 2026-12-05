@@ -49,13 +49,18 @@ Rust + egui 로 만든 단일 실행 파일이고, 터미널 느낌의 레트로
 
 </details>
 
-## 실행
+## 받기 · 실행
+
+**[릴리스](https://github.com/chcbaram/baram-can-studio/releases/latest)** 에서 OS 에 맞는 파일을 받는다 (macOS `.app` · Windows `.exe` · Linux, 설치 없이 실행 파일 하나).
+macOS 는 서명하지 않은 앱이라 처음 한 번은 오른쪽 클릭 > 열기, Windows 는 SmartScreen 에서 추가 정보 > 실행.
+
+소스에서:
 
 ```bash
 cargo run --release -p baram-can-studio
 ```
 
-Linux 는 `libudev-dev` 가 필요하다.
+Linux 는 `libudev-dev` 가 필요하다. 배포 묶음은 `tools/package.sh macos|windows|linux` (태그 `v*` 를 올리면 CI 가 만들어 릴리스에 붙인다).
 
 쓰는 법은 [사용 설명서](docs/manual/README.md) 에 단계별로 있다.
 

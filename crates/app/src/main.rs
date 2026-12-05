@@ -1,5 +1,8 @@
 //! baram-can-studio — stm32g4-fdcan 보드(및 slcan · SocketCAN)용 레트로 GUI.
 
+// Windows 릴리스: 두 번 눌러 열 때 콘솔 창이 같이 뜨지 않게 (GUI 프로그램). `ctl` · `icon` 은 실행한 터미널에 붙여 출력한다.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod backend;
 mod ctl;
@@ -12,9 +15,29 @@ mod replay;
 mod settings;
 mod theme;
 
+/// Windows GUI 프로그램은 콘솔이 없다: 터미널에서 실행했으면 그 콘솔에 붙인다 (`ctl` 의 출력이 보이게).
+#[cfg(windows)]
+fn attach_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // 실패하면(탐색기에서 실행) 그냥 둔다
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
 fn main() -> eframe::Result {
     // `baram-can-studio ctl ...`: 떠 있는 창을 다룬다 (창을 띄우지 않는다)
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "ctl" || a == "icon") {
+        attach_console();
+    }
     if args.get(1).is_some_and(|a| a == "ctl") {
         std::process::exit(ctl::cli(&args[2..]));
     }

@@ -1,0 +1,59 @@
+name: release
+
+# 태그 v* 를 올리면 세 OS 묶음을 만들어 GitHub 릴리스에 붙인다 (노트는 docs/release/<태그>.md).
+# 손으로 돌리면(`gh workflow run release`) 묶음만 만들고 올리지 않는다 — 태그 전에 시험할 때.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, kind: macos }
+          - { os: windows-latest, kind: windows }
+          # 오래된 glibc 에서도 돌게 (새 배포판은 그대로 된다)
+          - { os: ubuntu-22.04, kind: linux }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.kind == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # macOS 는 Apple Silicon + Intel 을 한 .app 으로
+          targets: ${{ matrix.kind == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - run: tools/package.sh ${{ matrix.kind }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.kind }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release create "$GITHUB_REF_NAME" dist/* --title "baram-can-studio $GITHUB_REF_NAME" \
+            --notes-file "docs/release/$GITHUB_REF_NAME.md"
