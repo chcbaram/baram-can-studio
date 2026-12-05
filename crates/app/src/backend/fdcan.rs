@@ -422,6 +422,8 @@ fn rx_loop(
     // RX2: 보드가 찍은 시각과 프레임
     let mut timed: Vec<(u64, Dir, Frame)> = Vec::with_capacity(256);
     let mut clock = BoardClock::new();
+    // 장치가 놓친 수 (지난 CAN_STAT): 늘면 그 시각에 놓친 줄
+    let mut lost_before: u32 = 0;
     while !stop.load(Ordering::Relaxed) {
         let n = match port.read(&mut buf) {
             Ok(n) => n,
@@ -460,6 +462,12 @@ fn rx_loop(
                     let start = timed.len();
                     for r in baram_can_proto::rx2::records(p.data) {
                         match r {
+                            // 버스 오류 레코드 → 오류 줄
+                            Ok(r) if r.err.is_some() => {
+                                let [kind, phase, tec, rec] = r.err.unwrap_or_default();
+                                let info = baram_can_core::log::ErrInfo { kind, phase, tec, rec };
+                                timed.push((clock.board(r.t_us), Dir::Err, info.frame()));
+                            }
                             Ok(r) => {
                                 let mut f = r.frame;
                                 // 보드 시각 칸(ms, 16 비트)도 채운다 (표의 HW 시각 열)
@@ -505,6 +513,12 @@ fn rx_loop(
                     if let Ok(s) = baram_can_proto::rx2::Stat::decode(p.data) {
                         let b = clock.board(s.t_us);
                         clock.observe(b, arrived);
+                        // 버스를 다시 열면 장치의 수가 0 부터라 작아진다
+                        let lost = s.lost();
+                        if lost > lost_before {
+                            timed.push((b, Dir::Lost, baram_can_core::log::lost_frame(lost - lost_before)));
+                        }
+                        lost_before = lost;
                         em.send_quiet(Event::Stat(s));
                         woke = true;
                     }

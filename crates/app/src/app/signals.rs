@@ -106,7 +106,8 @@ impl App {
         else {
             return;
         };
-        let rows: Vec<(u64, u8, Frame)> = self.rec.lock().msgs.iter().map(|e| (e.t_us, e.ch, e.frame)).collect();
+        let rows: Vec<(u64, u8, Frame)> =
+            self.rec.lock().msgs.iter().filter(|e| e.dir.is_frame()).map(|e| (e.t_us, e.ch, e.frame)).collect();
         let t0 = rows.first().map_or(0, |r| r.0);
         let mut out = String::from("Time,Ch,Message,Signal,Value,Unit,Raw\n");
         let mut n = 0usize;

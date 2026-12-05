@@ -72,6 +72,21 @@ struct ErrCount {
     errors: u32,
 }
 
+/// 오류 줄 하나를 기록에 (실제 장치의 오류 레코드처럼, 지금 시각으로).
+fn err_row(em: &Emitter, e: &ErrCount, kind: ErrKind) {
+    let code = match kind {
+        ErrKind::Stuff => 1,
+        ErrKind::Form => 2,
+        ErrKind::Ack => 3,
+        ErrKind::Bit1 => 4,
+        ErrKind::Bit0 => 5,
+        ErrKind::Crc => 6,
+    };
+    let info =
+        baram_can_core::log::ErrInfo { kind: code, phase: 0, tec: e.tec.min(255) as u8, rec: e.rec.min(255) as u8 };
+    em.rx_at(&[(em.now_us(), baram_can_core::log::Dir::Err, info.frame())]);
+}
+
 /// 카운터만 바뀌었을 때 알리는 간격 (받을 때마다 보내면 이벤트가 너무 많다). 상태가 바뀌면 바로.
 const STATUS_EVERY: Duration = Duration::from_millis(200);
 
@@ -159,6 +174,7 @@ impl Bus {
             }
             if n.fault == Fault::Noise {
                 n.err.rx_error(ErrKind::Form);
+                err_row(&n.em, &n.err, ErrKind::Form);
                 n.err.report(&n.em);
                 continue;
             }
@@ -441,7 +457,9 @@ impl Device for VirtualDev {
                         }
                     }
                     Fault::NoAck | Fault::Noise => {
-                        me.err.tx_error(if me.fault == Fault::NoAck { ErrKind::Ack } else { ErrKind::Bit0 });
+                        let kind = if me.fault == Fault::NoAck { ErrKind::Ack } else { ErrKind::Bit0 };
+                        me.err.tx_error(kind);
+                        err_row(&me.em, &me.err, kind);
                         me.err.report(&me.em);
                         me.err.auto_recover(&me.em);
                         return Ok(());
@@ -671,6 +689,10 @@ mod tests {
         // 받기 쪽: 2 에 noise 를 걸면 가짜 ECU 프레임이 모두 오류 → REC 가 올라 Passive, 풀면 내려와 Active
         j2.send(Job::Fault(Fault::Noise)).unwrap();
         assert_eq!(until(2, BusState::Passive).rec, 128);
+        // 오류마다 기록에 오류 줄 (form, ID 별 통계에는 들어가지 않는다)
+        let errs = rec.lock().msgs.iter().filter(|e| e.ch == 2 && e.dir == Dir::Err).count();
+        assert!(errs >= 128, "error rows {errs}");
+        assert!(rec.lock().stats.iter().all(|(k, _)| k.dir.is_frame()));
         j2.send(Job::Fault(Fault::None)).unwrap();
         until(2, BusState::Active);
     }

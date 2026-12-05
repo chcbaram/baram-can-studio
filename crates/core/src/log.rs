@@ -3,10 +3,68 @@
 use alloc::collections::VecDeque;
 use baram_can_proto::can::Frame;
 
+/// 줄 종류: 받은 · 보낸 프레임, 또는 프레임이 아닌 표시 줄(버스 오류 · 놓친 것).
+/// 표시 줄은 `frame` 칸에 내용을 담는다 (`ErrInfo::frame` · `lost_frame`, 길이 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dir {
     Rx,
     Tx,
+    /// 버스 오류 (장치가 오류마다 알려 준 것)
+    Err,
+    /// 장치가 놓친 프레임 (frame.id = 개수)
+    Lost,
+}
+
+impl Dir {
+    /// 프레임 줄인가 (받은 · 보낸 것). 아니면 표시 줄.
+    pub const fn is_frame(self) -> bool {
+        matches!(self, Dir::Rx | Dir::Tx)
+    }
+}
+
+/// 버스 오류 줄의 내용. `Entry.frame.id` 에 담는다 (종류 · 구간 · TEC · REC 를 한 바이트씩).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ErrInfo {
+    /// 1 stuff, 2 form, 3 ack, 4 bit1, 5 bit0, 6 CRC, 0 알 수 없음
+    pub kind: u8,
+    /// 0 nominal, 1 FD data
+    pub phase: u8,
+    pub tec: u8,
+    pub rec: u8,
+}
+
+impl ErrInfo {
+    pub const fn pack(&self) -> u32 {
+        self.kind as u32 | (self.phase as u32) << 8 | (self.tec as u32) << 16 | (self.rec as u32) << 24
+    }
+    pub const fn unpack(v: u32) -> Self {
+        Self { kind: v as u8, phase: (v >> 8) as u8, tec: (v >> 16) as u8, rec: (v >> 24) as u8 }
+    }
+    pub const fn kind_name(&self) -> &'static str {
+        match self.kind {
+            1 => "stuff",
+            2 => "form",
+            3 => "ack",
+            4 => "bit1",
+            5 => "bit0",
+            6 => "crc",
+            _ => "unknown",
+        }
+    }
+    /// 오류 줄의 frame 칸.
+    pub fn frame(&self) -> Frame {
+        marker_frame(self.pack())
+    }
+}
+
+/// 놓친 줄의 frame 칸: id = 개수.
+pub fn lost_frame(n: u32) -> Frame {
+    marker_frame(n)
+}
+
+/// 표시 줄의 frame 칸 (길이 0, 내용은 id 에).
+pub fn marker_frame(id: u32) -> Frame {
+    Frame { id, ..Frame::default() }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +103,7 @@ impl MsgLog {
         match dir {
             Dir::Rx => self.rx_count += 1,
             Dir::Tx => self.tx_count += 1,
+            Dir::Err | Dir::Lost => {}
         }
         self.items.push_back(Entry { seq: self.next_seq, t_us, dt_us, ch, dir, frame });
         self.next_seq += 1;
@@ -55,6 +114,7 @@ impl MsgLog {
         match dir {
             Dir::Rx => self.rx_count += 1,
             Dir::Tx => self.tx_count += 1,
+            Dir::Err | Dir::Lost => {}
         }
     }
 
@@ -97,6 +157,7 @@ impl MsgLog {
                 match e.dir {
                     Dir::Rx => self.rx_count = self.rx_count.saturating_sub(1),
                     Dir::Tx => self.tx_count = self.tx_count.saturating_sub(1),
+                    Dir::Err | Dir::Lost => {}
                 }
             }
         }

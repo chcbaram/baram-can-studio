@@ -11,14 +11,19 @@ pub const FLAG_BRS: u8 = 0x04;
 pub const FLAG_ESI: u8 = 0x08;
 /// 보드가 보낸 프레임 (주기 송신 슬롯, 8.2). 없으면 받은 것.
 pub const FLAG_TX: u8 = 0x10;
+/// 오류 레코드 (8.3): id 자리에 종류 · 구간 · TEC · REC, dlc 0.
+pub const FLAG_ERR: u8 = 0x20;
 
 /// `CAN_RX` 레코드 하나: 보드 시각(µs, u32 · 되돌아감) 과 프레임.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rec {
     pub t_us: u32,
+    /// 오류 레코드면 빈 프레임.
     pub frame: Frame,
     /// 보드가 보낸 것 (flags bit4).
     pub tx: bool,
+    /// 오류 레코드 (flags bit5): [종류, 구간, TEC, REC].
+    pub err: Option<[u8; 4]>,
 }
 
 /// 레코드 하나를 쓴다 (보드 흉내 · 시험용). 쓴 바이트 수.
@@ -99,6 +104,11 @@ impl Iterator for Records<'_> {
             return Some(Err(e));
         }
         let (t_us, id, flags, dlc) = (rd_u32(self.b, 0), rd_u32(self.b, 4), self.b[8], self.b[9]);
+        if flags & FLAG_ERR != 0 {
+            let err = Some([self.b[4], self.b[5], self.b[6], self.b[7]]);
+            self.b = &self.b[REC_HEADER..];
+            return Some(Ok(Rec { t_us, frame: Frame::default(), tx: false, err }));
+        }
         let fd = flags & FLAG_FD != 0;
         if dlc > 15 || (!fd && dlc > 8) {
             self.b = &[];
@@ -118,7 +128,7 @@ impl Iterator for Records<'_> {
         let data = &self.b[REC_HEADER..REC_HEADER + len];
         self.b = &self.b[REC_HEADER + len..];
         let tx = flags & FLAG_TX != 0;
-        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame, tx }))
+        Some(Frame::new(id, id_type, format, data).map(|frame| Rec { t_us, frame, tx, err: None }))
     }
 }
 
@@ -132,6 +142,8 @@ pub struct Stat {
     pub lost_queue: u32,
     pub lost_usb: u32,
     pub tx_drop: u32,
+    /// 한도를 넘어 기록하지 않은 오류 (8.3). 28 B 만 보내는 보드는 0.
+    pub err_dropped: u32,
 }
 
 impl Stat {
@@ -147,6 +159,7 @@ impl Stat {
             lost_queue: rd_u32(b, 16),
             lost_usb: rd_u32(b, 20),
             tx_drop: rd_u32(b, 24),
+            err_dropped: if b.len() >= 32 { rd_u32(b, 28) } else { 0 },
         })
     }
 
@@ -228,7 +241,10 @@ mod tests {
         }
         assert_eq!(
             got,
-            [Some(Rec { t_us: 1000, frame: f1, tx: false }), Some(Rec { t_us: 1500, frame: f2, tx: false })]
+            [
+                Some(Rec { t_us: 1000, frame: f1, tx: false, err: None }),
+                Some(Rec { t_us: 1500, frame: f2, tx: false, err: None })
+            ]
         );
     }
 
@@ -243,7 +259,7 @@ mod tests {
         let mut r = [0u8; 16];
         let m = encode_rec(77, &f, &mut r).unwrap();
         r[8] |= FLAG_TX;
-        assert_eq!(records(&r[..m]).next(), Some(Ok(Rec { t_us: 77, frame: f, tx: true })));
+        assert_eq!(records(&r[..m]).next(), Some(Ok(Rec { t_us: 77, frame: f, tx: true, err: None })));
         // 슬롯 상태 2 개
         let st = hex("02 01 64 00 00 00 05 00 0A 00 00 00");
         let v: [SlotStat; 2] = core::array::from_fn(|i| slot_stats(&st[..12]).nth(i).unwrap());
@@ -262,9 +278,30 @@ mod tests {
         assert_eq!(it.next(), Some(Err(CodecError::Range)));
     }
 
+    /// 규격 8.3: 오류 레코드(ack, nominal, TEC 128, REC 0) 다음에 프레임 레코드.
+    #[test]
+    fn error_record() {
+        let f = Frame::new(0x123, IdType::Std, FrameFormat::Classic, &[0xAA]).unwrap();
+        let mut b = [0u8; 32];
+        b[0..4].copy_from_slice(&500u32.to_le_bytes());
+        b[4..8].copy_from_slice(&[3, 0, 128, 0]);
+        b[8] = FLAG_ERR;
+        let n = 10 + encode_rec(600, &f, &mut b[10..]).unwrap();
+        let mut it = records(&b[..n]);
+        let e = Rec { t_us: 500, frame: Frame::default(), tx: false, err: Some([3, 0, 128, 0]) };
+        assert_eq!(it.next(), Some(Ok(e)));
+        assert_eq!(it.next(), Some(Ok(Rec { t_us: 600, frame: f, tx: false, err: None })));
+        assert!(it.next().is_none());
+        // CAN_STAT 32 B 의 err_dropped, 28 B 면 0
+        let mut s = [0u8; 32];
+        s[28..32].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(Stat::decode(&s).unwrap().err_dropped, 9);
+        assert_eq!(Stat::decode(&s[..28]).unwrap().err_dropped, 0);
+    }
+
     #[test]
     fn stat_round_trip() {
-        let s = Stat { t_us: 7, rx: 100, tx: 3, lost_hw: 1, lost_queue: 2, lost_usb: 4, tx_drop: 9 };
+        let s = Stat { t_us: 7, rx: 100, tx: 3, lost_hw: 1, lost_queue: 2, lost_usb: 4, tx_drop: 9, err_dropped: 0 };
         let mut b = [0u8; Stat::LEN];
         s.encode(&mut b).unwrap();
         assert_eq!(Stat::decode(&b), Ok(s));

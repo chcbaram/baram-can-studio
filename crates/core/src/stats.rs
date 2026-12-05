@@ -47,6 +47,10 @@ impl IdStats {
 
     /// 프레임 하나를 센다. 같은 키의 직전 프레임과의 간격(µs)을 돌려준다 (Trace 의 Δt).
     pub fn update(&mut self, t_us: u64, ch: u8, dir: Dir, f: &Frame) -> Option<u64> {
+        // 표시 줄(오류 · 놓친 것)은 ID 가 없다: ID 별 보기 · 주기에 넣지 않는다
+        if !dir.is_frame() {
+            return None;
+        }
         let key = Key::of(ch, dir, f);
         match self.map.get_mut(&key) {
             None => {

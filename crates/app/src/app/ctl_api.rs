@@ -34,6 +34,8 @@ fn dir_name(d: Dir) -> &'static str {
     match d {
         Dir::Rx => "rx",
         Dir::Tx => "tx",
+        Dir::Err => "err",
+        Dir::Lost => "lost",
     }
 }
 
@@ -242,6 +244,8 @@ impl App {
             None => None,
             Some("rx") => Some(Dir::Rx),
             Some("tx") => Some(Dir::Tx),
+            Some("err") => Some(Dir::Err),
+            Some("lost") => Some(Dir::Lost),
             Some(d) => return Err(bad(format!("dir is rx or tx, not '{d}'"))),
         };
         let decode = req["decode"].as_bool().unwrap_or(false);
@@ -279,7 +283,15 @@ impl App {
         let frames: Vec<Value> = picked
             .iter()
             .map(|e| {
-                let mut o = frame_json(&e.frame, db, decode);
+                // 표시 줄: 프레임 칸 대신 내용 (오류 종류 · 구간 · TEC · REC, 놓친 수)
+                let mut o = match e.dir {
+                    Dir::Err => {
+                        let i = baram_can_core::log::ErrInfo::unpack(e.frame.id);
+                        json!({"err": {"kind": i.kind_name(), "phase": if i.phase == 1 { "data" } else { "nominal" }, "tec": i.tec, "rec": i.rec}})
+                    }
+                    Dir::Lost => json!({"lost": e.frame.id}),
+                    _ => frame_json(&e.frame, db, decode),
+                };
                 o["seq"] = json!(e.seq);
                 o["t"] = json!(e.t_us as f64 / 1e6);
                 o["ch"] = json!(self.names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)));

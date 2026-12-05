@@ -77,6 +77,17 @@ impl LogWriter {
         Self { fmt, base_t_us, base_unix_us, chans: Vec::new() }
     }
 
+    /// ASC 채널 번호 (이름 → 1 부터, 처음 나온 순서).
+    fn asc_chan(&mut self, ch: &str) -> usize {
+        match self.chans.iter().position(|c| c == ch) {
+            Some(i) => i + 1,
+            None => {
+                self.chans.push(ch.to_string());
+                self.chans.len()
+            }
+        }
+    }
+
     /// 파일 머리 (줄 끝 포함). candump 는 없다.
     pub fn header(&self) -> String {
         match self.fmt {
@@ -99,9 +110,23 @@ impl LogWriter {
         }
     }
 
-    /// 프레임 한 줄 (줄 끝 포함).
+    /// 프레임 한 줄 (줄 끝 포함). 표시 줄(오류 · 놓친 것): CSV 는 방향 `ERR` · `LOST` (ID 칸에 내용),
+    /// ASC 는 오류만 `ErrorFrame`, candump 은 쓰지 않는다 (빈 글).
     pub fn line(&mut self, t_us: u64, ch: &str, dir: Dir, f: &Frame) -> String {
         let rel = t_us.saturating_sub(self.base_t_us);
+        if !dir.is_frame() {
+            return match (self.fmt, dir) {
+                (Format::Csv, _) => format!(
+                    "{},{},{},{:X},0,0,0,0,0,\n",
+                    secs(rel),
+                    ch.replace(',', " "),
+                    if dir == Dir::Err { "ERR" } else { "LOST" },
+                    f.id
+                ),
+                (Format::Asc, Dir::Err) => format!("{:>11} {} ErrorFrame\n", secs(rel), self.asc_chan(ch)),
+                _ => String::new(),
+            };
+        }
         let ext = f.id_type == IdType::Ext;
         let fd = f.format != FrameFormat::Classic;
         let brs = f.format == FrameFormat::FdBrs;
@@ -130,13 +155,7 @@ impl LogWriter {
                 format!("({}) {} {}{}{}\n", secs(self.base_unix_us + rel), iface, id_hex(f), sep, data)
             }
             Format::Asc => {
-                let n = match self.chans.iter().position(|c| c == ch) {
-                    Some(i) => i + 1,
-                    None => {
-                        self.chans.push(ch.to_string());
-                        self.chans.len()
-                    }
-                };
+                let n = self.asc_chan(ch);
                 let id = format!("{:X}{}", f.id, if ext { "x" } else { "" });
                 let data = crate::fmt::hex(f.payload());
                 if fd {
@@ -170,7 +189,7 @@ pub fn parse(fmt: Format, text: &str) -> (Vec<Row>, usize) {
                 if line.starts_with("Time,") {
                     continue;
                 }
-                parse_csv(line)
+                parse_csv(line).or_else(|| parse_csv_marker(line))
             }
             Format::Candump => parse_candump(line),
             Format::Asc => {
@@ -218,6 +237,18 @@ fn parse_csv(line: &str) -> Option<Row> {
         &crate::txlist::parse_hex(f[9])?,
     )?;
     Some(Row { t_us: parse_secs(f[0])?, ch: f[1].to_string(), dir: parse_dir(f[2])?, frame })
+}
+
+/// CSV 표시 줄: `시각,채널,ERR|LOST,내용(16진),…`
+fn parse_csv_marker(line: &str) -> Option<Row> {
+    let f: Vec<&str> = line.split(',').map(str::trim).collect();
+    let dir = match *f.get(2)? {
+        "ERR" => Dir::Err,
+        "LOST" => Dir::Lost,
+        _ => return None,
+    };
+    let id = u32::from_str_radix(f.get(3)?, 16).ok()?;
+    Some(Row { t_us: parse_secs(f[0])?, ch: f[1].to_string(), dir, frame: crate::log::marker_frame(id) })
 }
 
 fn parse_candump(line: &str) -> Option<Row> {
@@ -290,6 +321,11 @@ fn parse_asc(line: &str, dec: bool) -> AscLine {
             t.get(k + 4..k + 4 + len).map(|d| d.iter().filter_map(|b| u8::from_str_radix(b, 16).ok()).collect());
         let frame = bytes.filter(|b| b.len() == len).and_then(|b| make_frame(id, ext, true, *brs == "1", &b));
         return row(t[2], t[3], frame);
+    }
+    // 시각 채널 ErrorFrame: 오류 줄 (종류는 담지 않는다)
+    if t.get(2) == Some(&"ErrorFrame") && t[1].parse::<u8>().is_ok() {
+        let frame = crate::log::ErrInfo::default().frame();
+        return AscLine::Frame(Row { t_us: time, ch: format!("CAN{}", t[1]), dir: Dir::Err, frame });
     }
     // 시각 채널 ID 방향 d DLC 데이터…
     if t.len() < 6 || t[4] != "d" || t[1].parse::<u8>().is_err() {
@@ -463,10 +499,31 @@ mod tests {
         let asc = "date Sun Nov 29 13:14:02.000 2026\nbase dec  timestamps absolute\n   0.5 1 291 Rx d 2 01 02\n   0.6 1 ErrorFrame\n   0.7 CANFD 2 Tx 672 Engine 1 0 9 12 1 2 3 4 5 6 7 8 9 10 11 12 0 0 3000 0\n";
         let (rows, skipped) = parse(Format::Asc, asc);
         assert_eq!(skipped, 0, "{rows:?}");
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!((rows[0].frame.id, rows[0].ch.as_str()), (291, "CAN1"));
-        assert_eq!((rows[1].frame.id, rows[1].frame.len, rows[1].dir), (672, 12, Dir::Tx));
-        assert_eq!(rows[1].t_us, 200_000);
+        assert_eq!((rows[1].dir, rows[1].ch.as_str(), rows[1].t_us), (Dir::Err, "CAN1", 100_000));
+        assert_eq!((rows[2].frame.id, rows[2].frame.len, rows[2].dir), (672, 12, Dir::Tx));
+        assert_eq!(rows[2].t_us, 200_000);
+    }
+
+    /// 표시 줄: CSV 는 ERR · LOST 를 그대로 되읽고, ASC 는 ErrorFrame, candump 은 쓰지 않는다.
+    #[test]
+    fn marker_rows() {
+        use crate::log::{lost_frame, ErrInfo};
+        let e = ErrInfo { kind: 3, phase: 0, tec: 128, rec: 0 };
+        let mut w = LogWriter::new(Format::Csv, 0, 0);
+        let mut text = w.header();
+        text += &w.line(1_000, "CAN1", Dir::Err, &e.frame());
+        text += &w.line(2_000, "CAN1", Dir::Lost, &lost_frame(7));
+        let (rows, skipped) = parse(Format::Csv, &text);
+        assert_eq!(skipped, 0, "{text}");
+        assert_eq!((rows[0].dir, ErrInfo::unpack(rows[0].frame.id)), (Dir::Err, e));
+        assert_eq!((rows[1].dir, rows[1].frame.id), (Dir::Lost, 7));
+        let mut w = LogWriter::new(Format::Asc, 0, 0);
+        assert!(w.line(1_000, "CAN1", Dir::Err, &e.frame()).ends_with("1 ErrorFrame\n"));
+        assert_eq!(w.line(1_000, "CAN1", Dir::Lost, &lost_frame(7)), "");
+        let mut w = LogWriter::new(Format::Candump, 0, 0);
+        assert_eq!(w.line(1_000, "CAN1", Dir::Err, &e.frame()), "");
     }
 
     #[test]

@@ -152,6 +152,10 @@ impl Graph {
             .collect();
         for seq in self.scanned.max(msgs.first_seq())..msgs.next_seq() {
             let Some(e) = msgs.get_seq(seq) else { continue };
+            // 표시 줄(오류 · 놓친 것)은 id 칸에 다른 내용이 있다
+            if !e.dir.is_frame() {
+                continue;
+            }
             let ext = e.frame.id_type == baram_can_proto::can::IdType::Ext;
             for (s, p) in self.series.iter_mut().zip(&plan) {
                 let Some((ch, sig)) = p else { continue };

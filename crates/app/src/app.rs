@@ -381,8 +381,17 @@ impl App {
         if demo > 0 {
             self.demo_channels();
             let mut r = self.rec.lock();
+            let marks = self.shot.as_ref().is_some_and(|s| s.marks);
             for (t, ch, dir, f) in dev::demo_frames_n(demo) {
                 r.record(t, ch, dir, f);
+                // _MARKS: 오류 줄 · 놓친 줄을 섞는다 (1.30 s · 1.35 s · 1.36 s 쯤)
+                if marks && (t == 1_300_000 || t == 1_350_000) && ch == 1 {
+                    let e = baram_can_core::log::ErrInfo { kind: 3, phase: 0, tec: 120, rec: 0 };
+                    r.record(t + 500, 1, Dir::Err, e.frame());
+                    if t == 1_350_000 {
+                        r.record(t + 900, 1, Dir::Lost, baram_can_core::log::lost_frame(3));
+                    }
+                }
             }
         }
         // _FW=파일[:단계]: CAN1 의 펌웨어 업데이트 창
@@ -1297,6 +1306,7 @@ impl App {
                 theme::menu_sep(ui);
                 m.check(ui, &mut self.s.auto_scroll, t.auto_scroll);
                 m.check(ui, &mut self.s.show_hw_ts, t.hw_ts_column);
+                m.check(ui, &mut self.s.show_marks, t.marks_rows).on_hover_text(t.marks_rows_tip);
                 m.check(ui, &mut self.s.show_seq, t.seq_column).on_hover_text(t.seq_column_tip);
                 let before = self.s.trace_rows;
                 m.sub(ui, t.max_rows, true, |ui, m| {
@@ -1907,9 +1917,19 @@ impl App {
         let rec = self.rec.clone();
         let r = rec.lock();
         let msgs = &r.msgs;
-        let filtering = !finder.is_empty() || !self.hidden.is_empty();
+        // 표시 줄(오류 · 놓친 것)은 끄면 걸러 내고, 찾기 · ID 숨기기로 거르는 중에도 뺀다 (ID 가 없다)
+        let marks = self.s.show_marks;
+        let filtering = !finder.is_empty() || !self.hidden.is_empty() || !marks;
         if filtering {
-            self.rows.update(msgs, (finder.clone(), self.hidden_gen), |f| Self::visible(&self.hidden, finder, f));
+            let plain = finder.is_empty() && self.hidden.is_empty();
+            let key = (finder.clone(), self.hidden_gen * 2 + marks as u64);
+            self.rows.update(msgs, key, |e| {
+                if e.dir.is_frame() {
+                    Self::visible(&self.hidden, finder, &e.frame)
+                } else {
+                    marks && plain
+                }
+            });
         }
         let first = msgs.first_seq();
         let n = if filtering { self.rows.seqs.len() } else { msgs.len() };
@@ -1989,6 +2009,50 @@ impl App {
                 body.rows(row_h, n, |mut row| {
                     let seq = if filtering { rows[row.index()] } else { first + row.index() as u64 };
                     let Some(e) = msgs.get_seq(seq) else { return };
+                    // 표시 줄: 방향 칸에 ERR(빨강) · LOST(노랑), 내용은 데이터 칸에
+                    if !e.dir.is_frame() {
+                        let (tag, tone, text) = match e.dir {
+                            Dir::Err => {
+                                let i = baram_can_core::log::ErrInfo::unpack(e.frame.id);
+                                ("ERR", Tone::Err, (t.err_row)(i.kind_name(), i.phase == 1, i.tec, i.rec))
+                            }
+                            _ => ("LOST", Tone::Warn, (t.lost_row)(e.frame.id)),
+                        };
+                        let mut cells: Vec<String> = Vec::new();
+                        if show_seq {
+                            cells.push(seq.to_string());
+                        }
+                        cells.extend([
+                            fmt::time_us(e.t_us),
+                            String::new(),
+                            names.get(&e.ch).cloned().unwrap_or_else(|| format!("#{}", e.ch)),
+                            tag.into(),
+                            String::new(),
+                        ]);
+                        if has_db {
+                            cells.push(String::new());
+                        }
+                        cells.extend([String::new(), String::new()]);
+                        if hw {
+                            cells.push(String::new());
+                        }
+                        cells.push(text);
+                        let dir_i = if show_seq { 4 } else { 3 };
+                        let last = cells.len() - 1;
+                        for (i, c) in cells.into_iter().enumerate() {
+                            row.col(|ui| {
+                                if i == 0 {
+                                    ui.add_space(theme::TEXT_INSET);
+                                }
+                                let tn = if i == dir_i || i == last { tone } else { Tone::Normal };
+                                ui.label(theme::text(ui, c, tn));
+                            });
+                        }
+                        if row.response().hovered() {
+                            hover_idx = Some(row.index() + 1);
+                        }
+                        return;
+                    }
                     // 그래프에서 누른 신호의 메시지 줄
                     if focus.is_some_and(|(ch, ext, id)| {
                         e.ch == ch && e.frame.id == id && (e.frame.id_type == IdType::Ext) == ext
@@ -3302,7 +3366,7 @@ struct RowCache {
 }
 
 impl RowCache {
-    fn update(&mut self, msgs: &MsgLog, key: (Finder, u64), visible: impl Fn(&Frame) -> bool) {
+    fn update(&mut self, msgs: &MsgLog, key: (Finder, u64), visible: impl Fn(&baram_can_core::log::Entry) -> bool) {
         let first = msgs.first_seq();
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
@@ -3321,7 +3385,7 @@ impl RowCache {
             self.scanned = next;
         }
         for seq in self.scanned.max(first)..msgs.next_seq() {
-            if msgs.get_seq(seq).is_some_and(|e| visible(&e.frame)) {
+            if msgs.get_seq(seq).is_some_and(&visible) {
                 self.seqs.push_back(seq);
             }
         }

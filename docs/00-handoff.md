@@ -112,7 +112,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
   - [ ] 나중: 신호 값 조건(`rpm > 3000`)은 필터가 아니라 트리거(조건이 되면 기록 시작 · 멈춤)로 따로
   - [ ] 펌웨어 후 (`50-firmware.md`): 앱 쪽은 펌웨어가 되면 한다
     - [ ] B2 → BUS 칸에 "Custom" 속도: prescaler · seg1 · seg2 · SJW 또는 비트레이트 + 샘플 포인트 (nominal · data), TDC. 표에 없는 비트레이트, 다른 노드와 샘플 포인트 맞추기
-    - [ ] B7 → 트레이스에 오류 줄 (시각 + 종류: stuff · form · ack · bit · CRC, 다른 도구처럼 Err 색 줄). 보기 · 숨기기, 거르기 (`45-reference-tools.md` R1)
+    - [x] (2026-12-06) B7 → 트레이스에 오류 줄 (시각 + 종류: stuff · form · ack · bit · CRC, 다른 도구처럼 Err 색 줄). 보기 · 숨기기, 거르기 (`45-reference-tools.md` R1)
     - [ ] A4 → 송신 확인: TX 줄을 실제로 나간 시각으로 찍고, 실패(ACK 없음 · bus-off · one-shot 실패)는 TX 줄에 표시 + 로그. 주기 송신이 실패하면 멈출지 계속할지
     - [ ] B5 · B6 → 채널 설정에 Bus-off 복구(자동 / 수동, 수동이면 다시 열기) · 자동 재전송 켜기/끄기 (지금 펌웨어는 one-shot 고정)
 - [x] U5. 기록 저장/불러오기 (2026-11-29): 파일 > 트레이스 저장 · 기록 파일 열기 · 파일로 기록. 형식 CSV · candump 로그(.log) · Vector ASC(.asc), 확장자로 고르고 열 때는 내용으로도 알아봄. 형식 코드는 core `logfile` (쓰기 · 읽기, 왕복 시험). 파일로 기록은 링 버퍼와 별개로 받는 대로 씀(일시정지와 무관, 1 초마다 내림, 상태 줄 REC n). 열면 라이브는 일시정지. 남은 것: PEAK TRC 읽기, 파일 나누기(45 문서 L6), 큰 파일을 작업 스레드에서 읽기
@@ -166,7 +166,8 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 보드 주기 송신 B1 (규격 8.2): FW V261205R1 (슬롯 8, 수신 큐 24 칸), `proto::rx2` (SET 인코드 · 슬롯 상태 · TX 레코드, 바이트 시험), 작업 스레드가 장치 슬롯에 먼저 맡기고 안 되면 PC 타이머 (`Device::periodic_start/stop`), 보드가 보낸 프레임은 TX 레코드로 TX 줄 · 개수, 슬롯 상태로 개수 맞춤 · 스스로 멈춤 알림. 송신 목록 개수 칸에 BOARD / PC. 보드 흉내 슬롯 · 시험 `board_periodic` (10 ms 간격 97 % 정확, 나머지는 시간 축 보정 때)
 - [x] (2026-12-05) 실제 보드 V261205R1: LOOPBACK 주기 10 ms 가 BOARD 로, 간격 9.991 ~ 10.016 ms · 표준편차 5 µs (PC 가 보낼 때 1 ms), 루프백 6 ~ 7 µs, 놓친 수 0. 8 번에 한 번 +16 µs 는 보드 메인 루프의 다른 일 — 더 줄이려면 슬롯 확인을 타이머 인터럽트로
 - [x] (2026-12-05) 펌웨어 CLI 크기 줄임 (RAM 약 850 B, 기능은 그대로) + cliPrintf 버퍼 넘침 고침. RAM 여유 약 1.1 KB
-- [ ] 트레이스에 "lost N" 줄 (B7 오류 줄과 같은 방식으로)
+- [x] (2026-12-06) 트레이스 표시 줄 B7 (규격 8.3): 오류 줄 `ERR` (Err 색, 데이터 칸에 종류 · nominal/data · TEC · REC) 과 놓침 줄 `LOST` (Warn 색, "장치에서 프레임 N 개 놓침"). core `Dir::Err` · `Dir::Lost` (내용은 프레임 칸에 담음, `ErrInfo`), 통계 · 그래프 · 신호는 프레임 줄만. 보기 메뉴 `표시 줄` 로 보기 · 숨기기 (설정 저장). 파일: CSV `ERR`/`LOST`, ASC `ErrorFrame` 쓰기 · 읽기, candump 는 뺌. ctl `read --dir err|lost`, JSON `err`/`lost`. 가상 장치도 오류 줄을 냄. FW V261205R2 (`studio-b7`, 푸시 · 릴리스 안 함): PEA/PED 인터럽트 → 오류 레코드(1000 개/s, 한꺼번에 16), `CAN_STAT` 32 B 에 err_dropped, HAL ErrorCode 지움. 캡처 `_MARKS=1`
+- [ ] 실제 보드 V261205R2 로 B7 확인: NORMAL 혼자 송신 → ack ERR 줄, 초당 한도 · err_dropped. 되면 `studio-b7` 병합 · 릴리스 V261206R1 (사용자 확인 뒤)
 - [ ] `baram-can-studio conform PORT`: 규격 10 절 확인 목록을 돌려 표로 찍기
 
 ### S3. ~~RS485 탭~~ — 하지 않음 (2026-11-29). CAN 전용 분석기로 정했다. `proto::rs485` 도 지웠다
