@@ -502,10 +502,12 @@ const FIELD_CHARS: f32 = 8.0;
 pub fn field(ui: &mut egui::Ui, name: &str) {
     let font = TextStyle::Body.resolve(ui.style());
     let cw = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
-    let w = TEXT_INSET + cw * FIELD_CHARS + 8.0;
+    let galley = ui.painter().layout_no_wrap(name.to_uppercase(), font, tone(ui, Tone::Dim));
+    // 기본 폭은 글자 FIELD_CHARS 칸. 한글처럼 넓은 글자로 더 길면 글자만큼 (Grid 안이면 열 전체가 같이 넓어진다)
+    let w = (TEXT_INSET + cw * FIELD_CHARS).max(TEXT_INSET + galley.size().x) + 8.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ui.spacing().interact_size.y), egui::Sense::hover());
-    let pos = rect.left_center() + egui::vec2(TEXT_INSET, 0.0);
-    ui.painter().text(pos, egui::Align2::LEFT_CENTER, name.to_uppercase(), font, tone(ui, Tone::Dim));
+    let pos = rect.left_center() + egui::vec2(TEXT_INSET, -galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, tone(ui, Tone::Dim));
 }
 
 /// 표 머리 · 소제목 글자.
