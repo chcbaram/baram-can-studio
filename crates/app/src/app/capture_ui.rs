@@ -83,7 +83,8 @@ impl App {
             });
             ui.add_space(4.0);
             let mut remove = None;
-            egui::Grid::new("cap_rows").num_columns(5).striped(true).show(ui, |ui| {
+            // 줄무늬는 쓰지 않는다: 줄이 몇 개뿐이면 첫 줄만 골라 둔 것처럼 보였다
+            egui::Grid::new("cap_rows").num_columns(5).show(ui, |ui| {
                 ui.label("");
                 theme::head(ui, t.cap_h_ch);
                 theme::head(ui, t.cap_h_act);
@@ -106,7 +107,7 @@ impl App {
                     });
                     // ID 칸: 틀리면 빨갛게 (빈 칸은 아직 쓰는 중이라 그대로)
                     let bad = !row.ids.trim().is_empty() && !row.valid();
-                    let mut edit = egui::TextEdit::singleline(&mut row.ids).hint_text("100-1FF");
+                    let mut edit = egui::TextEdit::singleline(&mut row.ids).hint_text(t.cap_id_hint);
                     if bad {
                         edit = edit.text_color(theme::tone(ui, Tone::Err));
                     }

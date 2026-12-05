@@ -132,6 +132,8 @@ pub struct Tr {
     pub cap_h_ch: &'static str,
     pub cap_h_act: &'static str,
     pub cap_bad_id: &'static str,
+    /// 빈 ID 칸의 흐린 예 (넣은 값처럼 보이지 않게 "예)").
+    pub cap_id_hint: &'static str,
     /// 트레이스 · By ID 줄 오른쪽 클릭.
     pub cap_ctx_drop: &'static str,
     pub cap_ctx_keep: &'static str,
@@ -420,6 +422,7 @@ pub const EN: Tr = Tr {
     cap_h_ch: "Channel",
     cap_h_act: "Action",
     cap_bad_id: "Not an ID: 123 · 100-1FF · 7E0:7F0 (3 digits or less = standard ID)",
+    cap_id_hint: "e.g. 100-1FF",
     cap_ctx_drop: "Capture filter: drop this ID",
     cap_ctx_keep: "Capture filter: keep only this ID",
     cap_dropped: "Dropped",
@@ -694,6 +697,7 @@ pub const KO: Tr = Tr {
     cap_h_ch: "채널",
     cap_h_act: "동작",
     cap_bad_id: "ID 가 아니다: 123 · 100-1FF · 7E0:7F0 (3 자리 이하는 표준 ID)",
+    cap_id_hint: "예) 100-1FF",
     cap_ctx_drop: "기록 필터: 이 ID 빼기",
     cap_ctx_keep: "기록 필터: 이 ID 만 남기기",
     cap_dropped: "버린 수",
