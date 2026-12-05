@@ -357,6 +357,7 @@ baram-can-studio ctl — control a running baram-can-studio window
   ctl devices [--scan]                      devices that can be added (Virtual 1 · 2 always)
   ctl add PORT | remove CH                  add a device as a channel / remove a channel
   ctl open CH | close CH                    open / close the bus
+  ctl fault CH noack|noise|off              virtual device only: make bus errors (test the bus state display)
   ctl pause | resume | clear                trace
   ctl dbc FILE [--replace]                  load signal definitions
   ctl save FILE                             save the trace (.log candump, .asc, .csv)
@@ -510,6 +511,13 @@ fn build(cmd: &str, a: &[String]) -> Result<Value, String> {
         "open" | "close" => {
             let ch = pos.first().ok_or(format!("{cmd} needs CH"))?;
             json!({"cmd": cmd, "ch": ch})
+        }
+        "fault" => {
+            let (Some(ch), Some(f)) = (pos.first(), pos.get(1)) else {
+                return Err("fault needs CH and noack | noise | off".into());
+            };
+            crate::backend::Fault::parse(f).ok_or("fault is noack | noise | off")?;
+            json!({"cmd": "fault", "ch": ch, "fault": f})
         }
         "dbc" => json!({"cmd": "dbc", "path": abs(pos.first().ok_or("dbc needs FILE")?), "replace": flag("--replace")}),
         "save" => json!({"cmd": "save", "path": abs(pos.first().ok_or("save needs FILE")?)}),

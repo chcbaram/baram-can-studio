@@ -48,6 +48,17 @@ slcan 을 붙이면서 어색하면 `core` 에 `CanFrame` 을 두고 `proto` 는
 가상 버스(전역)를 같이 쓰고, 가짜 ECU 가 주기 프레임을 흘리고 OBD 요청(7DF 02 01 xx)에 7E8 로 답한다.
 모드 · 하드웨어 필터는 stm32g4-fdcan 펌웨어와 같은 규칙. 새 백엔드를 만들 때 본보기로 볼 만하다 (수신 묶음 · `Emitter::rx`).
 
+버스 상태도 흉내 낸다 (`Caps::bus_state`). 오류 카운터를 ISO 11898-1 규칙대로 세는데, 가짜 ECU 가 늘 ACK 하므로
+오류는 `ctl fault CH ...` 로 건 고장에서만 난다:
+
+| 고장 | 보낼 때 | 받을 때 | 결과 |
+|---|---|---|---|
+| `noack` (버스에 혼자) | 프레임이 안 나가고 TEC +8 | 그대로 | 96 Warning → 128 Passive 에서 멈춤 (passive 의 ACK 오류는 세지 않는 ISO 예외) |
+| `noise` (선 · 비트레이트) | 프레임이 안 나가고 TEC +8 | 모두 오류로 버리고 REC +1 | 보내면 256 에서 Bus-off. 받기만 하면 REC 128 Passive |
+| `off` | 잘 나가면 TEC −1 | 잘 받으면 REC −1 | 내려와 Active (Bus-off 는 다시 열어야) |
+
+보내기는 지금 펌웨어처럼 one-shot 이고 성공으로 돌려준다 (송신 확인은 펌웨어 A4 뒤). Bus-off 면 보내기 실패.
+
 ## 6. candleLight (gs_usb) — 후보
 
 CANable 등은 펌웨어에 따라 slcan(시리얼) 또는 candleLight(gs_usb, USB bulk) 로 동작한다 (canable.io, 2026-11-29 확인).

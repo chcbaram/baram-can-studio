@@ -29,7 +29,7 @@ use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::io::Write as _;
 
-use crate::backend::{self, Caps, ChId, Event, EventBus, Job, Lvl, Target};
+use crate::backend::{self, BusState, BusStatus, Caps, ChId, Event, EventBus, Job, Lvl, Target};
 mod ctl_api;
 pub mod graph;
 mod graph_view;
@@ -96,6 +96,8 @@ struct Channel {
     manual_off: bool,
     /// 다음 자동 다시 연결 시도 시각.
     retry_at: Option<std::time::Instant>,
+    /// 버스 상태 (`Caps::bus_state` 인 장치가 열려 있을 때만).
+    bus: Option<BusStatus>,
 }
 
 impl Channel {
@@ -108,14 +110,37 @@ impl Channel {
         Job::CanOpen(self.cfg.open_opt(), self.cfg.filter())
     }
 
-    /// (장치가 살아 있나, 상태 글자, 색)
+    /// (장치가 살아 있나, 상태 글자, 색). 열려 있으면 버스 상태가 나쁠 때 그것을 보인다 (OPEN 대신).
     fn status(&self) -> (bool, &'static str, Tone) {
         match (self.state, self.can_open) {
             (ChState::Connecting, _) => (false, "CONNECTING", Tone::Info),
             (ChState::Offline, _) => (false, "OFFLINE", Tone::Err),
-            (ChState::Online, true) => (true, "OPEN", Tone::Ok),
+            (ChState::Online, true) => match self.bus.map(|b| b.state) {
+                None | Some(BusState::Active) => (true, "OPEN", Tone::Ok),
+                Some(s @ (BusState::Warning | BusState::Passive)) => (true, s.label(), Tone::Warn),
+                Some(s @ BusState::BusOff) => (true, s.label(), Tone::Err),
+            },
             (ChState::Online, false) => (true, "CLOSED", Tone::Normal),
         }
+    }
+
+    /// 버스 상태 설명 (가리키면). 상태를 모르면 None.
+    fn bus_tip(&self, t: &Tr) -> Option<String> {
+        let b = self.bus.filter(|_| self.can_open)?;
+        let last = b.last.map_or(t.none, |k| k.label());
+        let i = b.state as usize;
+        Some(format!(
+            "{}  TEC {}  REC {}  ·  {} {last}\n{}",
+            b.state.label(),
+            b.tec,
+            b.rec,
+            t.last_error,
+            t.bus_states[i]
+        ))
+    }
+
+    fn bus_off(&self) -> bool {
+        self.can_open && self.bus.is_some_and(|b| b.state == BusState::BusOff)
     }
 }
 
@@ -349,7 +374,7 @@ impl App {
 
     /// 캡처용: 장치 두 대가 연결되어 열려 있는 모습 (작업 스레드 없이 겉모습만). 송신 목록 · 로그도 채운다.
     fn demo_channels(&mut self) {
-        let caps = Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true };
+        let caps = Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true, bus_state: true };
         let ports = ["/dev/cu.usbmodem1101", "/dev/cu.usbmodem1201"];
         for (i, port) in ports.into_iter().enumerate() {
             let id = i as ChId + 1;
@@ -366,6 +391,19 @@ impl App {
             let (jobs, _) = std::sync::mpsc::channel();
             self.set_name(id, alias);
             self.rec.lock().set_bus(id, Some(cfg.rates_bps()));
+            // _BUS: CAN2 의 버스 상태
+            let bus = Some(match self.shot.as_ref().and_then(|s| s.bus.as_deref()).filter(|_| id == 2) {
+                Some("warning") => {
+                    BusStatus { state: BusState::Warning, tec: 104, rec: 0, last: Some(backend::ErrKind::Ack) }
+                }
+                Some("passive") => {
+                    BusStatus { state: BusState::Passive, tec: 128, rec: 0, last: Some(backend::ErrKind::Ack) }
+                }
+                Some("busoff") => {
+                    BusStatus { state: BusState::BusOff, tec: 256, rec: 3, last: Some(backend::ErrKind::Bit0) }
+                }
+                _ => BusStatus::default(),
+            });
             self.channels.push(Channel {
                 id,
                 cfg,
@@ -380,9 +418,11 @@ impl App {
                 reopen: false,
                 manual_off: false,
                 retry_at: None,
+                bus,
             });
         }
-        self.sel_ch = Some(1);
+        // _BUS 면 상태를 바꾼 CAN2 를 골라 둔다 (Channel 메뉴 · 왼쪽 칸이 그 채널을 보인다)
+        self.sel_ch = Some(if self.shot.as_ref().is_some_and(|s| s.bus.is_some()) { 2 } else { 1 });
         let line = |ch: &str, id: &str, data: &str, sel: bool| TxLine {
             selected: sel,
             ch: ch.into(),
@@ -739,6 +779,7 @@ impl App {
             reopen: false,
             manual_off: false,
             retry_at: None,
+            bus: None,
         });
         self.sel_ch = Some(id);
     }
@@ -850,6 +891,7 @@ impl App {
                         c.can_open = false;
                         c.version = None;
                         c.hw_filter = None;
+                        c.bus = None;
                     }
                     if was == Some(ChState::Online) {
                         let more = if waiting { " (reconnects when the device is back)" } else { "" };
@@ -860,6 +902,9 @@ impl App {
                     let rates = self.ch(id).map(|c| c.cfg.rates_bps());
                     if let Some(c) = self.ch_mut(id) {
                         c.can_open = o;
+                        if !o {
+                            c.bus = None;
+                        }
                     }
                     self.rec.lock().set_bus(id, if o { rates } else { None });
                 }
@@ -867,6 +912,30 @@ impl App {
                     if let Some(rt) = self.tx_rt.iter_mut().find(|r| r.key == key) {
                         rt.on = false;
                         rt.sent = None;
+                    }
+                }
+                // 상태가 바뀔 때만 로그에 (카운터만 바뀐 것은 가리키면 보인다). 처음 열려 Active 인 것은 조용히.
+                Event::BusStatus(b) => {
+                    let before = self.ch(id).and_then(|c| c.bus).map(|p| p.state);
+                    if let Some(c) = self.ch_mut(id) {
+                        c.bus = Some(b);
+                    }
+                    if before.is_some_and(|p| p != b.state) {
+                        let lvl = match b.state {
+                            BusState::Active => Lvl::Ok,
+                            BusState::Warning | BusState::Passive => Lvl::Warn,
+                            BusState::BusOff => Lvl::Err,
+                        };
+                        let last = b.last.map_or("none", |k| k.label());
+                        self.logln(
+                            lvl,
+                            format!(
+                                "{name}: bus {} (TEC {}, REC {}, last error {last})",
+                                b.state.label(),
+                                b.tec,
+                                b.rec
+                            ),
+                        );
                     }
                 }
                 // 보드에 걸린 필터. 화면의 칸(사용자가 고친 값)은 건드리지 않는다 — 다르면 "적용 안 됨"
@@ -1206,6 +1275,12 @@ impl App {
             return;
         };
         let online = state == ChState::Online;
+        // Bus-off 면 맨 위에 다시 열기 (닫고 같은 설정으로 연다)
+        if self.ch(id).is_some_and(|c| c.bus_off())
+            && ui.button(l(t.reopen_bus)).on_hover_text(t.reopen_bus_tip).clicked()
+        {
+            self.reopen_bus(id);
+        }
         // 메뉴에서도 버스를 열고 닫는다 (왼쪽 패널의 Bus 칸이 스크롤 아래에 있어 안 보일 때가 있다)
         if menu.is_some() {
             let opened = self.ch(id).is_some_and(|c| c.can_open);
@@ -1244,6 +1319,16 @@ impl App {
         if let Some(c) = self.ch(id) {
             c.job(if c.can_open { Job::CanClose } else { c.open_job() });
         }
+    }
+
+    /// Bus-off 에서 돌아오기: 닫고 같은 설정(필터 포함)으로 다시 연다.
+    fn reopen_bus(&mut self, id: ChId) {
+        if let Some(c) = self.ch(id) {
+            c.job(Job::CanClose);
+            c.job(c.open_job());
+        }
+        let name = self.name(id);
+        self.logln(Lvl::Info, format!("{name}: reopen bus"));
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -1391,7 +1476,10 @@ impl App {
                 let (on, st, tone) = c.status();
                 // 좁으면 포트가 … 로 줄어든다 (전체는 마우스를 올려서)
                 let text = format!("{:<6} {:<7} {}", c.cfg.alias, st, c.cfg.port_short());
-                let tip = format!("{st} · {}", c.target.desc);
+                let mut tip = format!("{st} · {}", c.target.desc);
+                if let Some(b) = c.bus_tip(t) {
+                    tip = format!("{tip}\n{b}");
+                }
                 (c.id, on, tone, text, tip, c.can_open, c.state == ChState::Online)
             })
             .collect();
@@ -2268,7 +2356,10 @@ impl App {
                 let (on, st, tone) = c.status();
                 theme::dot(ui, on, tone);
                 ui.label(&c.cfg.alias);
-                ui.label(theme::text(ui, st, tone));
+                let r = ui.label(theme::text(ui, st, tone));
+                if let Some(tip) = c.bus_tip(t) {
+                    r.on_hover_text(tip);
+                }
                 // 열린 채널: 최근 1 초 버스 부하 · 초당 프레임 수. 70 % 를 넘으면 노랑 (흔히 쓰는 설계 상한).
                 let load = self.rec.lock().bus.get_mut(&c.id).map(|b| (b.meter.now(now), b.meter.peak()));
                 if let Some(((pct, fps), peak)) = load {

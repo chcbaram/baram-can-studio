@@ -28,6 +28,7 @@
 //! | `BARAM_CAN_SCREENSHOT_WAIT` | 찍기 전에 기다리는 초 (기본 1.5). 그래프에 데이터가 쌓이게 할 때 |
 //! | `BARAM_CAN_SCREENSHOT_LOG` | `0` 이면 로그 창을 끈 모습 (README 화면처럼 그래프 자리를 넓게) |
 //! | `BARAM_CAN_SCREENSHOT_FONT` | 글자 크기 (px). 저장된 설정은 바꾸지 않는다 |
+//! | `BARAM_CAN_SCREENSHOT_BUS` | `_DEMO` 의 CAN2 버스 상태 `warning` · `passive` · `busoff` |
 //! | `BARAM_CAN_SCREENSHOT_FIND` | Find 칸에 넣을 글자 (화면 필터 시험) |
 //!
 //! 끝날 때 화면 한 프레임의 CPU 시간(평균 · 최대)을 찍는다. 기록이 많을 때 화면이 느려지는지 볼 때 쓴다.
@@ -56,6 +57,7 @@ pub struct Shot {
     /// 가짜 기록 줄 수 (0 이면 안 넣음).
     pub demo: usize,
     pub find: Option<String>,
+    pub bus: Option<String>,
     pub virt: bool,
     pub open: Option<String>,
     pub signals: bool,
@@ -94,6 +96,7 @@ impl Shot {
                 Some(v) => v.parse().unwrap_or(1).max(1),
             },
             find: var("BARAM_CAN_SCREENSHOT_FIND"),
+            bus: var("BARAM_CAN_SCREENSHOT_BUS"),
             virt: var("BARAM_CAN_SCREENSHOT_VIRTUAL").is_some_and(|v| v != "0"),
             open: var("BARAM_CAN_SCREENSHOT_OPEN"),
             signals: var("BARAM_CAN_SCREENSHOT_SIGNALS").is_some_and(|v| v != "0"),

@@ -52,6 +52,10 @@ tools/fake_fdcan.py          보드 흉내 (pty)
 - 버스 열기 `Job::CanOpen(opt, filter)`: 연 뒤에 하드웨어 필터를 보낸다 (펌웨어는 열려 있을 때만 받고, 보드를 다시 꽂으면 잊는다).
 - 자동 다시 연결: 장치가 뜻하지 않게 끊기면(뽑힘) 화면이 1 초마다 `Job::Reconnect` 를 보낸다. 작업 스레드가 조용히 붙어 보고,
   붙으면 `Event::Connected` → 화면이 끊기기 전 상태(버스 열림)를 되살린다. 화면 스레드는 기다리지 않는다.
+- 버스 상태: `Caps::bus_state` 인 장치는 상태(active · warning · passive · bus-off)와 TEC · REC · 마지막 오류 종류가
+  바뀌면 `Event::BusStatus` 를 보낸다 (열면 Active 부터). 화면은 채널 줄 · 상태 줄의 OPEN 자리에 나쁜 상태를 보이고
+  (WARNING · PASSIVE 는 Warn, BUS-OFF 는 Err), 상태가 바뀔 때만 로그에 남긴다. Bus-off 면 채널 메뉴에 "다시 열기"
+  (닫고 같은 설정으로 연다). 지금은 가상 장치만 보낸다 — stm32g4-fdcan 은 펌웨어 A3 뒤에 켠다.
 
 ## 3. MCU 로 넓힐 때
 

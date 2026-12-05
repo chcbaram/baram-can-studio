@@ -57,6 +57,11 @@ pub struct Tr {
     pub disconnect: &'static str,
     pub remove: &'static str,
     pub blink_led: &'static str,
+    pub reopen_bus: &'static str,
+    pub reopen_bus_tip: &'static str,
+    /// 버스 상태별 뜻 (Active · Warning · Passive · Bus-off).
+    pub bus_states: [&'static str; 4],
+    pub last_error: &'static str,
     // Trace
     pub pause: &'static str,
     pub resume: &'static str,
@@ -251,6 +256,16 @@ pub const EN: Tr = Tr {
     disconnect: "Disconnect",
     remove: "Remove",
     blink_led: "Blink LED",
+    reopen_bus: "Reopen bus",
+    reopen_bus_tip: "Bus-off: close and open again to rejoin the bus (error counters start from 0)",
+    bus_states: [
+        "Error active: normal.",
+        "Error warning: an error counter is 96 or more. Still sending and receiving.",
+        "Error passive: an error counter is 128 or more. Still on the bus, but this node's error flags no longer \
+         reach the others. Common causes: no other node to ACK, wrong bitrate, wiring or termination.",
+        "Bus-off: too many send errors, so the controller left the bus. Reopen the bus to come back.",
+    ],
+    last_error: "last error",
     pause: "Pause",
     resume: "Resume",
     clear: "Clear",
@@ -439,6 +454,16 @@ pub const KO: Tr = Tr {
     disconnect: "연결 끊기",
     remove: "제거",
     blink_led: "LED 깜박이기",
+    reopen_bus: "버스 다시 열기",
+    reopen_bus_tip: "Bus-off: 닫았다 다시 열어 버스로 돌아간다 (오류 카운터는 0 부터)",
+    bus_states: [
+        "Error active: 정상.",
+        "Error warning: 오류 카운터가 96 이상. 주고받기는 그대로.",
+        "Error passive: 오류 카운터가 128 이상. 버스에는 있지만 이 노드의 오류 신호가 다른 노드에 닿지 않는다. \
+         흔한 까닭: ACK 해 줄 다른 노드가 없음, 비트레이트가 다름, 배선 · 종단 저항.",
+        "Bus-off: 송신 오류가 많아 컨트롤러가 버스에서 빠졌다. 버스를 다시 열면 돌아온다.",
+    ],
+    last_error: "마지막 오류",
     pause: "일시정지",
     resume: "다시 시작",
     clear: "지우기",

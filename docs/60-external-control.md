@@ -16,6 +16,7 @@ baram-can-studio ctl devices [--scan]              # 붙일 수 있는 장치
 baram-can-studio ctl add "Virtual 1"               # 장치를 채널로
 baram-can-studio ctl remove CAN1
 baram-can-studio ctl open CAN1 | close CAN1        # 버스 열기 · 닫기
+baram-can-studio ctl fault CAN1 noack|noise|off    # 가상 장치에 고장 걸기 (버스 상태 시험)
 baram-can-studio ctl send CAN1 7DF#02010D --reply 7E8 --timeout 1
 baram-can-studio ctl read --last 20 [--id 210] [--ch CAN1] [--dir rx|tx] [--decode]
 baram-can-studio ctl read --since 18231            # mark 뒤에 온 것
@@ -63,10 +64,11 @@ baram-can-studio ctl replay open FILE | seek SEC | play | stop | speed X | close
 
 | cmd | 요청 | 응답 |
 |---|---|---|
-| `status` | | `pid, version, control, channels[{name, port, kind, state, nominal, data, fd, brs, mode, load_pct, fps}], rx, tx, kept, mark, paused, recording, replay, dbc` |
+| `status` | | `pid, version, control, channels[{name, port, kind, state, nominal, data, fd, brs, mode, load_pct, fps, bus?{state, tec, rec, last}}], rx, tx, kept, mark, paused, recording, replay, dbc` |
 | `devices` | `scan?` | `devices[{port, kind, desc, added}]` |
 | `add` / `remove` | `port` / `ch` | `ch, port` / `removed` |
 | `open` / `close` | `ch` | `requested` (끝났는지는 `status`) |
+| `fault` | `ch, fault` (`noack` · `noise` · `off`) | `ch, fault`. 가상 장치만 (실제 장치는 로그에 거절) |
 | `send` | `ch, id, data, ext?, fd?, brs?, reply?{id, ch?}, timeout?, decode?` | `sent, mark, frame?` |
 | `read` | `since?` 또는 `last?`(기본 50), `id?, ch?, dir?, decode?, limit?`(기본 1000, 최대 10 만) | `frames, mark, paused, truncated?` |
 | `wait` | `id?, ch?, dir?`(기본 rx), `since?`(기본 지금), `timeout?`(기본 1, 최대 60), `decode?` | `frame, mark` |

@@ -64,6 +64,99 @@ pub struct Caps {
     pub modes: bool,
     pub firmware_update: bool,
     pub led: bool,
+    /// 버스 상태(active · warning · passive · bus-off)와 오류 카운터를 알려 준다 (`Event::BusStatus`).
+    pub bus_state: bool,
+}
+
+/// CAN 컨트롤러의 오류 상태 (ISO 11898-1). 카운터가 오르면 Active → Warning(96) → Passive(128) → Bus-off(256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BusState {
+    #[default]
+    Active,
+    /// TEC 또는 REC 가 96 이상. 아직 보통처럼 주고받는다.
+    Warning,
+    /// TEC 또는 REC 가 128 이상. 오류를 알릴 때 버스를 덮지 못한다.
+    Passive,
+    /// TEC 가 255 를 넘었다. 버스에서 빠진다 (주고받지 않음). 다시 열어야 돌아온다.
+    BusOff,
+}
+
+impl BusState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            BusState::Active => "ACTIVE",
+            BusState::Warning => "WARNING",
+            BusState::Passive => "PASSIVE",
+            BusState::BusOff => "BUS-OFF",
+        }
+    }
+
+    /// 카운터로 정한다 (bus-off 는 카운터가 아니라 그 순간 정해지므로 따로).
+    pub fn from_counters(tec: u16, rec: u16) -> Self {
+        match tec.max(rec) {
+            0..=95 => BusState::Active,
+            96..=127 => BusState::Warning,
+            _ => BusState::Passive,
+        }
+    }
+}
+
+/// 마지막 오류 종류 (FDCAN PSR.LEC 와 같은 갈래). 가상 장치는 몇 가지만 내고, 나머지는 펌웨어 A3 가 쓴다.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrKind {
+    Stuff,
+    Form,
+    Ack,
+    Bit1,
+    Bit0,
+    Crc,
+}
+
+impl ErrKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ErrKind::Stuff => "stuff",
+            ErrKind::Form => "form",
+            ErrKind::Ack => "ack",
+            ErrKind::Bit1 => "bit1",
+            ErrKind::Bit0 => "bit0",
+            ErrKind::Crc => "crc",
+        }
+    }
+}
+
+/// 버스 상태 한 번 (장치가 바뀔 때 보낸다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BusStatus {
+    pub state: BusState,
+    /// 송신 오류 카운터 (0 ~ 255, bus-off 면 256 이상으로 볼 수 있다).
+    pub tec: u16,
+    /// 수신 오류 카운터 (0 ~ 127, passive 면 128).
+    pub rec: u16,
+    pub last: Option<ErrKind>,
+}
+
+/// 가상 장치에 거는 고장 (버스 상태 화면 시험용, `ctl fault`). 실제 장치는 받지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fault {
+    #[default]
+    None,
+    /// 아무도 ACK 하지 않는다 (버스에 혼자). 보낼 때마다 TEC +8, passive 에서 멈춘다 (ISO 예외).
+    NoAck,
+    /// 선 · 비트레이트 문제: 보내면 TEC +8 (bus-off 까지), 받는 프레임은 모두 오류로 버리고 REC +1.
+    Noise,
+}
+
+impl Fault {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Fault::None),
+            "noack" => Some(Fault::NoAck),
+            "noise" => Some(Fault::Noise),
+            _ => None,
+        }
+    }
 }
 
 /// 연결할 대상 하나 (장치 목록의 한 줄).
@@ -122,6 +215,8 @@ pub enum Job {
     /// 주기 송신 하나를 멈춘다.
     StopPeriodic(u64),
     Led,
+    /// 고장을 건다 (가상 장치만, 시험용).
+    Fault(Fault),
 }
 
 /// 로그 한 줄의 종류. 화면이 색으로 구분한다.
@@ -151,6 +246,8 @@ pub enum Event {
     Disconnected,
     CanOpened(bool),
     CanFilter(Filter),
+    /// 버스 상태가 바뀌었다 (`Caps::bus_state` 인 장치만). 버스를 열면 Active 부터.
+    BusStatus(BusStatus),
     /// 주기 송신이 멈췄다 (채널을 닫았거나 보내기 실패). 화면은 그 줄의 켜짐을 끈다.
     PeriodicStopped(u64),
     /// 장치가 보낸 로그 문자열.
@@ -231,6 +328,9 @@ pub trait Device: Send {
     }
     fn led(&mut self) -> Result<(), String> {
         Err("LED not supported".into())
+    }
+    fn fault(&mut self, _f: Fault) -> Result<(), String> {
+        Err("fault injection is for virtual devices only".into())
     }
     /// 수신 스레드를 멈추고 포트를 닫는다.
     fn close(self: Box<Self>);
@@ -425,6 +525,10 @@ fn handle(job: Job, dev: &mut Option<Box<dyn Device>>, periodic: &mut HashMap<u6
                 Job::Led => {
                     let r = d.led();
                     em.result("LED", &r);
+                }
+                Job::Fault(f) => {
+                    let r = d.fault(f);
+                    em.result(&format!("fault {f:?}"), &r);
                 }
                 Job::Connect(_) | Job::Reconnect(_) | Job::Disconnect | Job::Periodic { .. } | Job::StopPeriodic(_) => {
                     unreachable!()

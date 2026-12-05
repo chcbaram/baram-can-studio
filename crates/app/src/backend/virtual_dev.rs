@@ -12,6 +12,9 @@
 //! - 하드웨어 필터: 펌웨어와 같은 규칙 (STD · EXT 필터 하나씩, MASK 는 (id & mask) == (filter & mask),
 //!   RANGE 는 id1 ≤ id ≤ id2, 안 걸리면 버림). 처음에는 둘 다 모두 받기.
 //! - 비트레이트는 보지 않는다 (서로 달라도 받는다).
+//! - 버스 상태: 오류 카운터(TEC · REC)를 ISO 규칙대로 세고, 상태가 바뀌면 `Event::BusStatus` 를 보낸다.
+//!   오류는 `ctl fault CH noack|noise|off` 로 건 고장에서만 난다 (가짜 ECU 가 늘 ACK 하므로).
+//!   bus-off 는 다시 열 때까지 그대로 (열면 카운터가 0 으로).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -22,7 +25,7 @@ use std::time::{Duration, Instant};
 use baram_can_proto::boot::VersionResp;
 use baram_can_proto::can::{Filter, FilterType, Frame, FrameFormat, IdType, Mode, OpenOpt};
 
-use super::{Caps, Device, Emitter, Kind, Target};
+use super::{BusState, BusStatus, Caps, Device, Emitter, ErrKind, Event, Fault, Kind, Target};
 
 /// 목록에 보이는 가상 장치 수.
 const COUNT: usize = 2;
@@ -50,6 +53,70 @@ struct Node {
     mode: Option<Mode>,
     /// [STD, EXT] 필터.
     filters: [Filter; 2],
+    fault: Fault,
+    err: ErrCount,
+    em: Emitter,
+}
+
+/// 오류 카운터와 마지막으로 화면에 알린 것.
+#[derive(Default)]
+struct ErrCount {
+    tec: u16,
+    rec: u16,
+    bus_off: bool,
+    last: Option<ErrKind>,
+    sent: Option<(BusStatus, Instant)>,
+}
+
+/// 카운터만 바뀌었을 때 알리는 간격 (받을 때마다 보내면 이벤트가 너무 많다). 상태가 바뀌면 바로.
+const STATUS_EVERY: Duration = Duration::from_millis(200);
+
+impl ErrCount {
+    fn status(&self) -> BusStatus {
+        let state = if self.bus_off { BusState::BusOff } else { BusState::from_counters(self.tec, self.rec) };
+        BusStatus { state, tec: self.tec, rec: self.rec, last: self.last }
+    }
+
+    /// 보내기 오류: TEC +8. passive 에서 ACK 오류는 늘리지 않는다 (ISO 11898-1 의 예외 — 혼자 있는 노드가
+    /// bus-off 로 빠지지 않게). 255 를 넘으면 bus-off.
+    fn tx_error(&mut self, kind: ErrKind) {
+        self.last = Some(kind);
+        let passive = self.tec >= 128 || self.rec >= 128;
+        if kind == ErrKind::Ack && passive {
+            return;
+        }
+        self.tec += 8;
+        if self.tec > 255 {
+            self.bus_off = true;
+        }
+    }
+
+    fn rx_error(&mut self, kind: ErrKind) {
+        self.last = Some(kind);
+        self.rec = (self.rec + 1).min(128);
+    }
+
+    fn tx_ok(&mut self) {
+        self.tec = self.tec.saturating_sub(1);
+    }
+
+    fn rx_ok(&mut self) {
+        // passive 에서 잘 받으면 119 ~ 127 로 내려온다 (ISO). 여기서는 127 로.
+        self.rec = if self.rec > 127 { 127 } else { self.rec.saturating_sub(1) };
+    }
+
+    /// 상태가 바뀌었거나 카운터가 바뀌고 조금 지났으면 화면에 알린다.
+    fn report(&mut self, em: &Emitter) {
+        let now = self.status();
+        let due = match self.sent {
+            None => true,
+            Some((s, at)) => s.state != now.state || (s != now && at.elapsed() >= STATUS_EVERY),
+        };
+        if due {
+            self.sent = Some((now, Instant::now()));
+            em.send(Event::BusStatus(now));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -60,9 +127,22 @@ struct Bus {
 
 impl Bus {
     /// 버스에 실린 프레임을 열린 장치들에게 (보낸 장치 `from` 은 빼고).
-    fn deliver(&self, from: Option<u64>, f: &Frame) {
-        for n in &self.nodes {
-            if n.mode.is_some() && Some(n.id) != from && pass(&n.filters, f) {
+    /// bus-off 인 장치는 받지 않는다. Noise 고장이 걸린 장치는 받은 것을 오류로 버린다.
+    fn deliver(&mut self, from: Option<u64>, f: &Frame) {
+        for n in &mut self.nodes {
+            if n.mode.is_none() || Some(n.id) == from || n.err.bus_off {
+                continue;
+            }
+            if n.fault == Fault::Noise {
+                n.err.rx_error(ErrKind::Form);
+                n.err.report(&n.em);
+                continue;
+            }
+            if n.err.rec > 0 {
+                n.err.rx_ok();
+                n.err.report(&n.em);
+            }
+            if pass(&n.filters, f) {
                 let _ = n.tx.send(*f);
             }
         }
@@ -110,7 +190,7 @@ fn ecu() {
         if ms <= tick {
             continue;
         }
-        let bus = lock();
+        let mut bus = lock();
         if !bus.any_open() {
             tick = ms;
             continue;
@@ -231,7 +311,15 @@ impl VirtualDev {
             b.next_id += 1;
             let id = b.next_id;
             let filters = [accept_all(IdType::Std), accept_all(IdType::Ext)];
-            b.nodes.push(Node { id, tx, mode: None, filters });
+            b.nodes.push(Node {
+                id,
+                tx,
+                mode: None,
+                filters,
+                fault: Fault::None,
+                err: ErrCount::default(),
+                em: em.clone(),
+            });
             id
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -271,15 +359,21 @@ fn rx_loop(rx: Receiver<Frame>, em: Emitter, stop: Arc<AtomicBool>) {
 
 impl Device for VirtualDev {
     fn caps(&self) -> Caps {
-        Caps { fd: true, hw_filter: true, modes: true, firmware_update: false, led: true }
+        Caps { fd: true, hw_filter: true, modes: true, firmware_update: false, led: true, bus_state: true }
     }
 
     fn version(&self) -> Option<VersionResp> {
         virtual_version()
     }
 
+    /// 열면 컨트롤러를 처음부터: 카운터 0, bus-off 풀림. 고장은 선 문제라 그대로 둔다.
     fn can_open(&mut self, opt: &OpenOpt) -> Result<(), String> {
-        self.with_node(|n| n.mode = Some(opt.mode)).ok_or("virtual device is gone".into())
+        self.with_node(|n| {
+            n.mode = Some(opt.mode);
+            n.err = ErrCount::default();
+            n.err.report(&n.em);
+        })
+        .ok_or("virtual device is gone".into())
     }
 
     fn can_close(&mut self) -> Result<(), String> {
@@ -287,9 +381,14 @@ impl Device for VirtualDev {
         Ok(())
     }
 
+    /// 고장이 있으면 프레임은 버스에 실리지 않고 TEC 만 오른다. 지금 펌웨어처럼 one-shot 이라 다시 보내지 않고,
+    /// 보내기 자체는 성공으로 돌려준다 (송신 확인은 펌웨어 A4 뒤). bus-off 면 보내기 실패.
     fn can_send(&mut self, f: &Frame) -> Result<(), String> {
-        let b = lock();
-        let me = b.nodes.iter().find(|n| n.id == self.id).ok_or("virtual device is gone")?;
+        let mut b = lock();
+        let me = b.nodes.iter_mut().find(|n| n.id == self.id).ok_or("virtual device is gone")?;
+        if me.err.bus_off {
+            return Err("bus-off".into());
+        }
         match me.mode {
             None => Err("CAN is not open".into()),
             Some(Mode::Monitor) => Err("MONITOR mode: listen only".into()),
@@ -300,6 +399,19 @@ impl Device for VirtualDev {
                 Ok(())
             }
             Some(Mode::Normal) => {
+                match me.fault {
+                    Fault::None => {
+                        if me.err.tec > 0 {
+                            me.err.tx_ok();
+                            me.err.report(&me.em);
+                        }
+                    }
+                    Fault::NoAck | Fault::Noise => {
+                        me.err.tx_error(if me.fault == Fault::NoAck { ErrKind::Ack } else { ErrKind::Bit0 });
+                        me.err.report(&me.em);
+                        return Ok(());
+                    }
+                }
                 b.deliver(Some(self.id), f);
                 if let Some(r) = obd_reply(f) {
                     b.deliver(None, &r);
@@ -329,6 +441,10 @@ impl Device for VirtualDev {
 
     fn led(&mut self) -> Result<(), String> {
         Ok(())
+    }
+
+    fn fault(&mut self, f: Fault) -> Result<(), String> {
+        self.with_node(|n| n.fault = f).ok_or("virtual device is gone".into())
     }
 
     fn close(mut self: Box<Self>) {
@@ -364,6 +480,7 @@ mod tests {
     //! 가상 버스는 전역이라, 서로 끼어들지 않게 시험 하나에 모았다.
     use super::*;
     use crate::backend::{event_bus, spawn_worker, ChId, Event, Job};
+    use crate::backend::{BusState, BusStatus, ErrKind, Fault};
     use crate::recorder::Shared;
     use baram_can_core::log::Dir;
 
@@ -468,8 +585,49 @@ mod tests {
         j2.send(Job::CanOpen(crate::settings::ChCfg { mode: 1, ..Default::default() }.open_opt(), None)).unwrap();
         j2.send(Job::CanSend(std(0x777, &[3]), None)).unwrap();
         thread::sleep(Duration::from_millis(100));
-        let r = rec.lock();
-        assert!(!r.msgs.iter().any(|e| e.frame.id == 0x777), "monitor mode must not send");
+        assert!(!rec.lock().msgs.iter().any(|e| e.frame.id == 0x777), "monitor mode must not send");
+
+        // 버스 상태. 상태가 바뀔 때마다 BusStatus 가 온다.
+        let until = |ch: ChId, want: BusState| -> BusStatus {
+            let end = Instant::now() + Duration::from_secs(3);
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                match events.recv_timeout(left).unwrap_or_else(|_| panic!("ch {ch}: no {want:?}")) {
+                    (c, Event::BusStatus(b)) if c == ch && b.state == want => return b,
+                    _ => continue,
+                }
+            }
+        };
+        // 1 을 NORMAL 로 다시 열면 Active, 카운터 0
+        j1.send(Job::CanClose).unwrap();
+        j1.send(Job::CanOpen(normal, None)).unwrap();
+        assert_eq!(until(1, BusState::Active).tec, 0);
+        // ACK 없음: 보낼 때마다 TEC +8 → 96 에서 Warning, 128 에서 Passive, 그 뒤로는 그대로 (bus-off 안 됨)
+        j1.send(Job::Fault(Fault::NoAck)).unwrap();
+        for i in 0..30 {
+            j1.send(Job::CanSend(std(0x300, &[i]), None)).unwrap();
+        }
+        assert_eq!(until(1, BusState::Warning).tec, 96);
+        let b = until(1, BusState::Passive);
+        assert_eq!((b.tec, b.last), (128, Some(ErrKind::Ack)));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!rx_ids(&rec, 2).contains(&0x300), "no ACK: the frame never made it");
+        // 선 문제: TEC 가 계속 올라 bus-off. 그 뒤 보내기는 실패
+        j1.send(Job::Fault(Fault::Noise)).unwrap();
+        for i in 0..20 {
+            j1.send(Job::CanSend(std(0x301, &[i]), None)).unwrap();
+        }
+        assert_eq!(until(1, BusState::BusOff).last, Some(ErrKind::Bit0));
+        // 고장을 풀고 다시 열면 Active
+        j1.send(Job::Fault(Fault::None)).unwrap();
+        j1.send(Job::CanClose).unwrap();
+        j1.send(Job::CanOpen(normal, None)).unwrap();
+        assert_eq!(until(1, BusState::Active), BusStatus::default());
+        // 받기 쪽: 2 에 noise 를 걸면 가짜 ECU 프레임이 모두 오류 → REC 가 올라 Passive, 풀면 내려와 Active
+        j2.send(Job::Fault(Fault::Noise)).unwrap();
+        assert_eq!(until(2, BusState::Passive).rec, 128);
+        j2.send(Job::Fault(Fault::None)).unwrap();
+        until(2, BusState::Active);
     }
 
     /// 가상 ECU 프레임을 예제 DBC(`examples/virtual-ecu.dbc`)로 해석하면 그럴듯한 값이 나온다.

@@ -12,7 +12,7 @@ use baram_can_proto::can::{Bitrate, Frame, FrameFormat, IdType};
 use serde_json::{json, Map, Value};
 
 use super::{signals, App, ChState};
-use crate::backend::{ChId, Job, Lvl};
+use crate::backend::{ChId, Fault, Job, Lvl};
 use crate::ctl::err;
 
 type Res = Result<Value, (&'static str, String)>;
@@ -101,6 +101,7 @@ impl App {
             "ids" => Ok(self.ctl_ids(req["decode"].as_bool().unwrap_or(false))),
             "signals" => self.ctl_signals(req),
             "open" | "close" => self.ctl_bus(req, cmd == "open"),
+            "fault" => self.ctl_fault(req),
             "devices" => {
                 if req["scan"].as_bool().unwrap_or(false) {
                     self.scan();
@@ -163,6 +164,9 @@ impl App {
                     "data": if c.cfg.fd && c.cfg.brs { json!(rate(c.cfg.data)) } else { Value::Null },
                     "mode": super::MODES[c.cfg.mode as usize % 3],
                     "load_pct": load.map(|l| (l.0 * 10.0).round() / 10.0), "fps": load.map(|l| l.1.round()),
+                    "bus": c.bus.filter(|_| c.can_open).map(|b| json!({
+                        "state": b.state.label(), "tec": b.tec, "rec": b.rec, "last": b.last.map(|k| k.label()),
+                    })),
                 })
             })
             .collect();
@@ -344,6 +348,19 @@ impl App {
         self.logln(Lvl::Info, format!("ctl: {} {ch}", if open { "open" } else { "close" }));
         // 열고 닫기는 장치가 답해야 끝난다: status 로 확인
         Ok(json!({"ch": ch, "requested": if open { "open" } else { "close" }}))
+    }
+
+    /// 가상 장치에 고장을 건다 (버스 상태 화면 시험). 실제 장치는 작업 스레드가 거절을 로그에 남긴다.
+    fn ctl_fault(&mut self, req: &Value) -> Res {
+        let ch = req["ch"].as_str().ok_or(bad("needs ch"))?;
+        let f = req["fault"].as_str().and_then(Fault::parse).ok_or(bad("fault is noack | noise | off"))?;
+        let id = self.ctl_channel(ch).ok_or(("no_channel", format!("no channel '{ch}'")))?;
+        let c = self.ch(id).ok_or(("no_channel", ch.to_string()))?;
+        if c.state != ChState::Online {
+            return Err(("not_connected", format!("{ch} is not connected")));
+        }
+        c.job(Job::Fault(f));
+        Ok(json!({"ch": ch, "fault": format!("{f:?}")}))
     }
 
     fn ctl_pause(&mut self, pause: bool) -> Res {

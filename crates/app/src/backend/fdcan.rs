@@ -133,7 +133,7 @@ impl Fdcan {
 
 impl Device for Fdcan {
     fn caps(&self) -> Caps {
-        Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true }
+        Caps { fd: true, hw_filter: true, modes: true, firmware_update: true, led: true, bus_state: false }
     }
 
     fn version(&self) -> Option<VersionResp> {
