@@ -613,16 +613,12 @@ fn dialog_with(ctx: &egui::Context, title: &str, open: &mut bool, closer: Closer
             });
             let outer = r.response.rect;
             titled_border(ui.painter(), outer, title, &p, ui.style());
-            // ×: 위 테두리 오른쪽 끝, 제목처럼 테두리 선 위에 바탕을 깔고
+            // ×: 위 테두리 오른쪽 끝, 신호 편집기 창과 같은 │×│ 칸
             if let Closer::Icon(tip) = closer {
-                let h = ui.text_style_height(&TextStyle::Body) + 4.0;
-                let y = outer.top() + h / 2.0 + 4.0 - 2.0;
-                let btn =
-                    egui::Rect::from_center_size(egui::pos2(outer.right() - 6.0 - 14.0 - h / 2.0, y), egui::vec2(h, h));
+                let tag = close_tag_rect(ui.painter(), outer, ui.style(), &p);
                 let resp =
-                    ui.interact(btn, ui.scope_id().with(("dialog_x", title)), egui::Sense::click()).on_hover_text(tip);
-                ui.painter().rect_filled(btn, CornerRadius::ZERO, p.panel_bg);
-                paint_icon(ui.painter(), btn, BarIcon::Close, resp.hovered(), &p);
+                    ui.interact(tag, ui.scope_id().with(("dialog_x", title)), egui::Sense::click()).on_hover_text(tip);
+                close_tag_paint(ui.painter(), tag, resp.hovered(), ui.style(), &p);
                 if resp.clicked() {
                     close = true;
                 }
@@ -657,6 +653,28 @@ fn titled_border(painter: &egui::Painter, outer: egui::Rect, title: &str, p: &Pa
     painter.galley(egui::pos2(x0 + pad, y - h / 2.0), galley, p.head);
 }
 
+/// 창 오른쪽 위 테두리의 × 칸 자리 (제목 표시 `─┤ 제목 ├─` 와 같은 높이 · 모양).
+fn close_tag_rect(painter: &egui::Painter, outer: egui::Rect, style: &Style, p: &Palette) -> egui::Rect {
+    let font = TextStyle::Body.resolve(style);
+    let h = painter.layout_no_wrap("×".into(), font, p.head).size().y;
+    let w = h + 12.0;
+    let line_y = outer.top() + h / 2.0 + 4.0 + 0.5;
+    let x1 = outer.right() - 6.0 - 14.0;
+    egui::Rect::from_min_max(egui::pos2(x1 - w, line_y - h / 2.0), egui::pos2(x1, line_y + h / 2.0))
+}
+
+/// × 칸: │×│, 가리키면 바탕이 밝아지고 × 가 빨강.
+fn close_tag_paint(painter: &egui::Painter, rect: egui::Rect, hovered: bool, style: &Style, p: &Palette) {
+    let font = TextStyle::Body.resolve(style);
+    let line = Stroke::new(1.0, p.border_hover);
+    painter.rect_filled(rect, CornerRadius::ZERO, if hovered { p.hover_bg } else { p.panel_bg });
+    for x in [rect.left(), rect.right()] {
+        painter.line_segment([egui::pos2(x, rect.top() + 3.0), egui::pos2(x, rect.bottom() - 3.0)], line);
+    }
+    let col = if hovered { p.error } else { p.head };
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "×", font, col);
+}
+
 /// 움직이고 크기를 바꿀 수 있는 창 (모달 아님). 모양은 대화상자와 같다. Esc 로 닫힌다.
 pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2], add: impl FnOnce(&mut egui::Ui)) {
     if !*open {
@@ -682,25 +700,13 @@ pub fn window(ctx: &egui::Context, title: &str, open: &mut bool, size: [f32; 2],
             *open = false;
         }
         // 닫기: 오른쪽 위 테두리에 제목 표시와 같은 모양의 × 칸 (창 위에 얹은 작은 영역이라 눌린다)
-        let font = TextStyle::Body.resolve(&style);
-        let h = painter.layout_no_wrap("×".into(), font.clone(), p.head).size().y;
-        let w = h + 12.0;
-        let line_y = r.response.rect.top() + h / 2.0 + 4.0 + 0.5;
-        let x1 = r.response.rect.right() - 6.0 - 14.0;
-        let tag = egui::Rect::from_min_max(egui::pos2(x1 - w, line_y - h / 2.0), egui::pos2(x1, line_y + h / 2.0));
+        let tag = close_tag_rect(&painter, r.response.rect, &style, &p);
         let area = egui::Area::new(egui::Id::unique(("window_close", title)))
             .order(egui::Order::Foreground)
             .fixed_pos(tag.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(tag.size(), egui::Sense::click());
-                let line = Stroke::new(1.0, p.border_hover);
-                let painter = ui.painter();
-                painter.rect_filled(rect, CornerRadius::ZERO, if resp.hovered() { p.hover_bg } else { p.panel_bg });
-                for x in [rect.left(), rect.right()] {
-                    painter.line_segment([egui::pos2(x, rect.top() + 3.0), egui::pos2(x, rect.bottom() - 3.0)], line);
-                }
-                let col = if resp.hovered() { p.error } else { p.head };
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "×", font.clone(), col);
+                close_tag_paint(ui.painter(), rect, resp.hovered(), ui.style(), &p);
                 resp
             });
         if area.inner.clicked() {
