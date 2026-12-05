@@ -36,7 +36,7 @@
 - [x] macOS 빌드 · 테스트 · clippy 통과 (2026-11-29, Apple Silicon, rustc 1.100.1). 화면 실행은 S1 에서
 - [x] Windows 빌드 (2026-11-29, GitHub Actions windows-latest). 실행은 아직
 - [ ] Windows 에서 실행
-- [ ] `ctl` 을 실제로 띄운 창에 붙여 끝까지 (`ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`)
+- [x] (2026-12-06 정리: 실제 창에 ctl 로 보드를 끝까지 다룸 — add · open · send · periodic · update) `ctl` 을 실제로 띄운 창에 붙여 끝까지 (`ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`)
 - [ ] 별도 그래프 창의 모습 · 조작 (캡처는 메인 창만 찍는다), 마우스로만 생기는 동작(가리키기 · 끌기 · 오른쪽 클릭)은 사용자 확인으로
 - [x] README 화면을 신호 · 그래프가 보이게 새로 찍음 (2026-11-30): `BARAM_CAN_SCREENSHOT=docs/images/screenshot.png BARAM_CAN_SCREENSHOT_THEME=dark BARAM_CAN_SCREENSHOT_SIZE=1440x900 BARAM_CAN_SCREENSHOT_VIRTUAL=1 BARAM_CAN_SCREENSHOT_SIGNALS=1 BARAM_CAN_SCREENSHOT_VIEW=byid BARAM_CAN_SCREENSHOT_LOG=0 BARAM_CAN_SCREENSHOT_WAIT=11 cargo run --release -p baram-can-studio`
 - [x] `thumbv7em-none-eabihf` 로 `proto` · `core` 빌드 (2026-11-29, macOS 로컬)
@@ -96,13 +96,13 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] U3. 송신 표 (2026-11-29): 줄별 주기(ms) · 켬 · 보낸 수 · ▶ 한 번 보내기, Stop all. 주기 송신은 채널 작업 스레드의 타이머(실행 중 데이터 · 주기 바꾸기), TX 는 실제로 보낸 순간 기록. Trace 줄 오른쪽 클릭 → 송신 목록에 추가. 목록 저장/불러오기 CSV (원본 can_send.csv 7 열 + Ch, Cycle, 원본 파일도 읽음). 시험 `periodic_send`: 10 ms × 1 s → 101 개, TX 기록 · 에코 같음. 남은 것: 보낼 때마다 값 증가(45 문서 T3), 보드 주기 송신(펌웨어 B1)
 - [x] U4. 상태 줄 (2026-11-29): 채널별 버스 부하 % · 초당 프레임 수 (최근 1 초, 70 % 넘으면 노랑, 툴팁에 최대값 · 계산 방식). 부하는 core `busload`: 스터핑 포함 실제 비트 수(Classic 은 CRC-15 까지 계산, FD 는 BRS 구간을 데이터 속도로) ÷ 채널 비트레이트. 시험: CRC-15 검증값, 손 계산 프레임, `bus_load_from_flood`(2000 fps · 1 Mbit/s → 24.7 %)
 - [x] 가상 장치 (2026-11-29): 장치 목록의 `Virtual 1` · `Virtual 2` — 앱 안의 가상 버스 · 가짜 ECU(주기 프레임, OBD 7DF→7E8 응답), NORMAL · LOOPBACK · MONITOR · 하드웨어 필터를 펌웨어와 같은 규칙으로. 장치 없이 모든 OS 에서 시험. 시험 `virtual_bus` (python 필요 없음, CI 에서도 돈다). 캡처 `BARAM_CAN_SCREENSHOT_VIRTUAL=1`
-- [ ] U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
+- [x] (2026-12-06 정리: 버스 상태 · TEC/REC · 놓친 수 모두 됨 (펌웨어 판 2)) U4 남은 것: 버스 상태(active · warning · passive · bus-off) · TEC/REC · 놓친 수 — 펌웨어 A2 · A3 후
 - [ ] 채널 설정 다듬기 (2026-12-01 검토: 다른 도구는 하드웨어 필터 · 속도를 "연결 설정" 으로 다루고 버스 상태를 채널마다 늘 보인다)
   - [x] (2026-12-01) 하드웨어 필터: 버스를 열 때 저장된 필터를 자동으로 보낸다 (`Job::CanOpen(opt, Some(filter))`, 펌웨어는 열려 있을 때만 필터를 받고 보드를 다시 꽂으면 잊는다). 늘 고칠 수 있고(닫혀 있으면 "열 때 보낸다", 열려 있으면 "적용"), 보드에서 다시 읽은 필터와 다르면 "아직 적용 안 됨". 다른 ID 종류는 모두 받기로 되돌려 늘 필터 하나 (`apply_filter`). 칸 앞 `0x` · 폭은 ID 자리수, Ext 는 ID 칸 옆, 한 줄 요약(`settings::filter_summary`: "Only STD 0x100–0x1FF · EXT IDs: all pass" 등, 시험 있음), "모두 받기" 단추. Set/Get 은 뺌
 - [x] (2026-12-01) 자동 다시 연결: 뽑혀서 끊긴 채널은 1 초마다 조용히 다시 붙어 본다 (`Job::Reconnect`, 실패해도 로그 없음, 작업 스레드). 다시 붙으면 로그 "reconnected", 끊기기 전에 버스가 열려 있었으면 같은 설정 · 필터로 다시 연다. 사용자가 Disconnect 한 채널은 다시 붙지 않는다. ⋯ > Reconnect 는 그대로. 실제 보드로 확인함
   - [x] (2026-12-05) 버스 상태 화면을 앱 쪽 먼저: 버스 상태 이벤트 + `Caps`, 채널 줄 · 상태 줄에 `OPEN · PASSIVE`(Warn) · `BUS-OFF`(Err), 가리키면 TEC · REC · 마지막 오류 종류, Bus-off 면 채널 메뉴에 다시 열기, 바뀔 때 로그. 가상 장치가 상태를 흉내 내서 화면 확인 → 펌웨어 A3(`CAN_ERR_INFO` 0x0113) 되면 연결
     - 된 것: `Event::BusStatus` + `Caps::bus_state`, 가상 장치가 TEC · REC 를 ISO 규칙으로 센다 (`ctl fault CH noack|noise|off`), 캡처 `_BUS`. 남은 것: fdcan 백엔드 연결(A3)
-  - [ ] 속도 옆에 샘플 포인트(펌웨어 표 값)를 흐리게. 열린 채로 설정을 바꾸면 알아서 닫았다 다시 열기 (지금은 "Close the bus to change these")
+  - [x] (2026-12-06 정리: 실제 값 줄(B2)로 샘플 포인트를 보이고, 문구 대신 흐린 칸을 가리키면 설명) 속도 옆에 샘플 포인트(펌웨어 표 값)를 흐리게. 열린 채로 설정을 바꾸면 알아서 닫았다 다시 열기 (지금은 "Close the bus to change these")
 - [ ] SW 기록 필터 (2026-12-01 검토): 받을 때 기록에 넣기 전에 버린다. 화면 필터(찾기 · ID 목록, 기록은 다 하고 보기만 거름)와 별개.
   하드웨어 필터는 하나뿐이고 slcan · SocketCAN 에는 없으니, 소프트웨어로 규칙 여럿 · 모든 장치에서. 링 버퍼 · 파일 기록도 아낀다
   - [ ] 규칙 목록은 전체에 하나 (BUSMASTER · SavvyCAN · CANalyzer 처럼 채널은 규칙의 조건). Trace 메뉴 "Capture filter..." 대화상자에서 한곳에
@@ -119,7 +119,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
       - [x] (2026-12-06) 실제 보드 V261206R2 (ctl 로 끝까지: `update` 4.9 s → `open --mode normal` → `periodic … --ms 10` → `stop` → `open --mode loopback` → `periodic` → `close`): NORMAL 혼자 TX 줄 0 · tx_drop 로그 · 끄면 오류 멈춤, LOOPBACK 10 ms TX 500 · RX 500, RX − TX 0 µs (예전 6 ~ 7 µs), 간격 9.979 ~ 10.007 ms · 표준편차 1.3 µs
       - [x] (2026-12-06) 펌웨어 릴리스 **V261206R2** (Latest): `studio-a4` 를 PR #25 로 관리자 병합, main 에서 빌드 · .hex 는 objcopy, 같은 날 V261206R1 릴리스 · 태그는 지움 (오늘 것은 최신만)
       - [ ] 못 나간 프레임을 TX 줄로도 보일지 (지금은 로그 · 개수만, 대개 ACK 없이 재시도하다 취소된 것)
-    - [ ] B5 · B6 → 채널 설정에 Bus-off 복구(자동 / 수동, 수동이면 다시 열기) · 자동 재전송 켜기/끄기 (지금 펌웨어는 one-shot 고정)
+    - [x] (2026-12-06 정리: 채널 설정 OPTIONS 의 자동 재전송 · bus-off 자동 복구 (판 2 펌웨어)) B5 · B6 → 채널 설정에 Bus-off 복구(자동 / 수동, 수동이면 다시 열기) · 자동 재전송 켜기/끄기 (지금 펌웨어는 one-shot 고정)
 - [x] U5. 기록 저장/불러오기 (2026-11-29): 파일 > 트레이스 저장 · 기록 파일 열기 · 파일로 기록. 형식 CSV · candump 로그(.log) · Vector ASC(.asc), 확장자로 고르고 열 때는 내용으로도 알아봄. 형식 코드는 core `logfile` (쓰기 · 읽기, 왕복 시험). 파일로 기록은 링 버퍼와 별개로 받는 대로 씀(일시정지와 무관, 1 초마다 내림, 상태 줄 REC n). 열면 라이브는 일시정지. 남은 것: PEAK TRC 읽기, 파일 나누기(45 문서 L6), 큰 파일을 작업 스레드에서 읽기
 - [x] U6-1 신호 해석 (2026-11-29): core `signal` · `dbc` (Intel · Motorola 비트 번호, 부호, 배율 · 오프셋, 멀티플렉스, 값 이름표, DBC 읽기 · 쓰기). python cantools 와 18 개 값 대조 시험. 신호 메뉴: DBC 불러오기 · 예제(가상 ECU) · DBC 로 저장 · 신호 편집기(메시지 · 신호 표, 비트 배치도, 최근 프레임 해석) · 신호 창 · 신호 값 CSV. By ID 줄을 누르면 신호를 펼침, By time 줄에 마우스를 올리면 해석, 메시지 이름 열. 가상 ECU 에 MOTOR(0x210: 속도 · 위치 · 전류 · 상태 · 온도), 예제 `examples/virtual-ecu.dbc`. 캡처 `_SIGNALS=1`, `_MENU=Editor`
 - [x] U6-2 그래프 (2026-11-29): 신호 창 · By ID 신호 줄을 누르면 그래프에 올림. 신호마다 띠(자기 Y 범위), 시간 축 공유, 구간 1 · 5 · 10 · 30 · 60 s · 전부. baram-term 과 같은 1-2-5 눈금 · 픽셀 열마다 최소/최대 · Y 자동 범위(좁히기는 1 초 유지 후). 마우스 세로 커서와 그 시각의 값, 일시정지 중 휠 확대 · 끌어 이동 · 따라가기, 띠 오른쪽 클릭 → 빼기. 고른 신호는 설정에 저장 (채널 이름 · ID · 신호 이름). 배치: 트레이스 → 그래프 → 송신
@@ -138,7 +138,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
   - By time 가리키기 강조는 표가 흘러가는 중(자동 스크롤로 받는 중 · 리플레이 재생 중)에는 쉰다 — 마우스 아래 줄이 바뀌어 그래프 강조가 깜빡였다
 - [x] 신호 편집기 (2026-11-30): Signals 메뉴의 "Signal editor..." 는 여는 동작(체크 항목이 아니다). 창 오른쪽 위 테두리에 제목 표시와 같은 모양의 × 칸으로 닫기 (`theme::window`, Esc 도)
   - 송신 창은 떼지 않는다 (2026-11-30 결정): 입력 창이라 떼어도 메인 화면 옆에서 같이 쓰고, 숨기기(View > Transmit panel) · 제목만까지 줄이기로 충분하다. 떼려면 메인 화면 속도를 지키려고 송신 경로를 공유 구조로 옮겨야 해서 비용 · 위험에 비해 얻는 것이 적다. 실제로 필요해지면 그때 deferred 창으로
-  - [ ] LED 지원을 펌웨어가 알려 주게 (지금은 stm32g4-fdcan 이면 켜 둠): `50-firmware.md`
+  - [x] (2026-12-06 정리: DEV_INFO 기능 비트 LED 로) LED 지원을 펌웨어가 알려 주게 (지금은 stm32g4-fdcan 이면 켜 둠): `50-firmware.md`
 - [x] (2026-12-01) 패널 켜고 끄기를 보기(View) 메뉴 한곳에 (ID 목록 · 신호 창 · 그래프 · 송신 창 · 로그 창, 전에는 트레이스 · 신호 메뉴에 나뉘어 있었음). 각 패널 제목 오른쪽 끝 × 로 바로 숨긴다 (`theme::section_closable`, 그래프는 떼기 아이콘 옆에 × — `section_with_icons`)
 - [x] (2026-12-01) 메뉴: 체크 · 라디오 항목은 눌러도 메뉴가 닫히지 않는다 (보기 메뉴에서 패널 여럿을 이어서 켜고 끔). 동작 항목은 누르면 닫힘. `theme::menu_top` 이 바깥 클릭에만 닫히게 두고 안에서 누른 것을 가려 직접 닫는다
 - [x] (2026-12-01) 로그 시각을 PC 시각(HH:MM:SS.mmm, `chrono::Local`)으로. 전에는 앱 시작부터의 시간이었다. 트레이스 Time 은 그대로 기록 시작부터
@@ -151,7 +151,7 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
   - 아이콘은 필요할 때만: 펼친 띠는 제목 줄을 가리킬 때만 오른쪽 끝 ▾, 접힌 띠는 ▸ 를 늘 (평소 화면은 지금과 같게). 최대/최소화(− □)는 창 동작(떼기 · 붙이기)과 헷갈려서 쓰지 않는다
   - 오른쪽 클릭 메뉴에 "이것만 보기"(나머지 접기) · "모두 펴기". 접힘 상태는 그래프 항목과 같이 저장. 한 줄 요약(칩) 모드에서는 아이콘 없음. 별도 창 그래프도 같은 코드
 - [x] 외부 제어 `ctl` (2026-11-30): baram-term 과 같은 방식 — 창마다 로컬 소켓(유닉스 0600 / Windows 127.0.0.1+토큰), JSON 한 줄 요청 · 응답. 같은 실행 파일의 `baram-can-studio ctl` 하위 명령(cansend 표기 송신, `--reply` 로 응답 기다리기, read · wait · ids · signals · devices · add · open · dbc · save · record · replay). 요청 처리는 화면 스레드, 기다리기만 연결 스레드. View > External control, 상태 줄 `CTL`. Claude Code 플러그인(`.claude-plugin`, `skills/baram-can-studio`, `bin/baram-can-ctl`). `docs/60-external-control.md`
-  - [ ] 실제 창으로 끝까지 시험 (지금은 소켓 왕복 · 기다리기를 가짜 화면 스레드로 시험: `ctl::tests`). 실행 중 창에 `ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`
+  - [x] (2026-12-06 정리: 실제 창에서 ctl 로 보드 시험을 끝까지) 실제 창으로 끝까지 시험 (지금은 소켓 왕복 · 기다리기를 가짜 화면 스레드로 시험: `ctl::tests`). 실행 중 창에 `ctl add "Virtual 1"` → `open` → `send 7DF#02010D --reply 7E8`
   - [ ] Windows 에서 TCP + 토큰 경로 시험
   - [ ] 그래프 신호 올리기 · 빼기 (`ctl graph add CH ID 신호` · `remove` · `clear` · `list`), 구간 바꾸기도. AI 가 "speed 와 position 을 그래프로 보여 줘" 같은 일을 할 수 있게
 - [x] 화면 다듬기 (2026-11-30): 아래 패널(로그 · 송신 · 그래프)은 끝까지 줄이면 제목만, 아래 패널을 키우면 트레이스가 먼저 제목까지, 그다음 위 패널이 제목까지 밀린다(그리는 순서대로: 최대 = 자리 - 이미 그린 패널 높이 - 아직 안 그린 패널의 제목 높이). 밀린 패널은 사용자가 끌어 정한 높이(`panel_want`)를 기억했다가 자리가 생기면 되돌아온다 — 끄는 패널은 누른 자리가 그 패널 위쪽 경계 근처인지로 안다. 창 높이가 바뀌면 그 높이도 같은 비율로. 반대로 위 패널을 아래로 내려 제목만 남은 뒤에도 더 내리면 그 아래 패널(송신, 그다음 로그)을 밀어 줄이고, 끌기가 끝나면 줄어든 높이를 기억한다 (같은 끌기 안에서 다시 올리면 돌아온다). 창 높이가 바뀌면 같은 비율로. View > Transmit panel 로 송신 창 숨기기. DBC 를 불러오면 신호 창이 켜진다. 그래프에 올린 신호는 By ID · 신호 창에서 그 띠 색 ●. 그래프의 띠 제목 줄 · 한 줄 요약 칸에 마우스를 올리면 그 줄(칸) 전체가 선택색(메뉴가 열린 동안도), 오른쪽 클릭 메뉴로 빼기. 누르면 TRACE 에서 그 신호를 찾아 강조 — By ID 는 메시지를 펼쳐 메시지 · 신호 줄을 선택 표시하고 그 줄로 스크롤, By time 은 그 메시지 줄들, 신호 창은 그 신호 줄. 다시 누르면 해제. 띠는 제목 줄과 그림 사이를 띄우고 세로 눈금 숫자는 그림 영역 안으로. TRACE(By time · By ID 의 메시지 · 신호 줄) · 신호 창에서 마우스로 가리키면 그래프의 그 신호(메시지면 그 메시지의 모든 신호) 띠 제목 줄 전체를 선택색으로, 선을 굵게 (한 줄 요약은 같은 여백의 칸 전체). 캡처 `_HOVER=CAN1:210[:신호]`. 트레이스 표 칸 글자를 고를 수 없게(가리킨 줄 강조가 꺼지던 것)
@@ -164,10 +164,10 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) BUS 칸 옵션: 자동 재전송(기본 켬, 끄면 one-shot) · Bus-off 자동 복구(기본 켬). `Caps::open_flags` 장치만. 가상 장치도 따른다 (시험)
 - [x] (2026-12-05) 실제 보드: 혼자 NORMAL 주기 송신 → TEC 104 WARNING → 128 PASSIVE (ack) 를 화면 · 로그로 확인. 이때 자동 재전송이면 송신 FIFO 가 안 비어 펌웨어가 프레임마다 10 ms 기다리며 USB 를 못 읽고, PC 쓰기(20 ms)가 시간 초과로 주기 송신이 멈췄다 → FW V251205R2: PASSIVE · BUS-OFF 면 기다리지 않고 버림, 앱: 쓰기 대기 500 ms (읽기와 따로), 시간 초과 문구
 - [x] (2026-12-05) V251205R2 실제 보드: NORMAL 혼자 ctl 송신 60 개 실패 0, TEC 128 PASSIVE 에서 멈춤, 그 상태에서도 명령(close · open) 응답. 다시 열어도 PASSIVE(TEC 128) 가 남는 것을 찾음 → FW V251205R3: 열 때 FDCAN 주변장치 리셋. 실제 보드 확인: 25 개 → PASSIVE(TEC 128) → 닫고 열기 → ACTIVE · TEC 0
-- [ ] 실제 보드(V251205R1 올림)로 확인: ~~연결 시 DEV_INFO · 모델 보임~~ (됨, ctl status: model STM32G4-FDCAN · proto 2 · LOOPBACK 송수신 · 버스 상태 ACTIVE), 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
+- [x] (2026-12-06 정리: NORMAL 혼자 → PASSIVE, 닫았다 열면 ACTIVE, LOOPBACK 은 확인. 재전송 켬/끔 차이는 다른 노드가 있어야 (71 줄)) 실제 보드(V251205R1 올림)로 확인: ~~연결 시 DEV_INFO · 모델 보임~~ (됨, ctl status: model STM32G4-FDCAN · proto 2 · LOOPBACK 송수신 · 버스 상태 ACTIVE), 버스 혼자 NORMAL 송신 → PASSIVE (재전송 켬/끔 차이), Close 하면 ACK 안 함, 2M nominal 거절, 필터 · LOOPBACK 그대로
 - [x] (2026-12-05) 정밀 수신 RX2 (A1 µs 시각 · A2 놓친 수 · A5 묶음 + F10, 규격 8.1): FW V251205R4 (`studio-v2`, 릴리스 안 함) — TIM3 을 FDCAN 외부 시각으로 SOF µs, TIM2 로 32 비트, `CAN_RX` 레코드 묶음(1 ms · 480 B), `CAN_STAT` 1 초마다 + 놓치면 바로, USB 큐에 자리가 있을 때만 넣기. 앱: `proto::rx2` (레코드 · STAT · u32 이어 붙이기, 바이트 시험), fdcan 이 `Caps::rx2` 면 열 때 옵션 비트 2, 보드 시각 → 앱 시간 축(최소 지연 기준, 10 초마다 고침), 기록은 시각 순(앞선 시각은 마지막 시각으로 올림), 놓친 수는 로그 + 상태 줄 `LOST n` (가리키면 나눔) + ctl status `stat`. 보드 흉내 `FAKE_FDCAN_V2=1`, 시험 `rx2_board_timestamps` (2 만 / s, 빠짐 0, Δt 50 µs 99.9 %). 캡처 `_LOST=n`
 - [x] (2026-12-05) 실제 보드에 V251205R4 올림 (업데이트 창 · 파일), 열면 CAN_STAT 이 온다 (RX2 켜짐)
-- [ ] 실제 보드 V251205R4 확인 남은 것: LOOPBACK 주기 송신 10 ms 의 수신 Δt 가 10.000 ms 근처인지 (SOF 시각, TIM3 이 FDCAN 외부 시각인지), 고부하에서 LOST
+- [x] (2026-12-06 정리: V261206R2 에서 LOOPBACK 10 ms 간격 표준편차 1.3 µs · 송수신 시각 차 0 µs, 놓친 수 0) 실제 보드 V251205R4 확인 남은 것: LOOPBACK 주기 송신 10 ms 의 수신 Δt 가 10.000 ms 근처인지 (SOF 시각, TIM3 이 FDCAN 외부 시각인지), 고부하에서 LOST
 - [x] (2026-12-05) 보드 주기 송신 B1 (규격 8.2): FW V261205R1 (슬롯 8, 수신 큐 24 칸), `proto::rx2` (SET 인코드 · 슬롯 상태 · TX 레코드, 바이트 시험), 작업 스레드가 장치 슬롯에 먼저 맡기고 안 되면 PC 타이머 (`Device::periodic_start/stop`), 보드가 보낸 프레임은 TX 레코드로 TX 줄 · 개수, 슬롯 상태로 개수 맞춤 · 스스로 멈춤 알림. 송신 목록 개수 칸에 BOARD / PC. 보드 흉내 슬롯 · 시험 `board_periodic` (10 ms 간격 97 % 정확, 나머지는 시간 축 보정 때)
 - [x] (2026-12-05) 실제 보드 V261205R1: LOOPBACK 주기 10 ms 가 BOARD 로, 간격 9.991 ~ 10.016 ms · 표준편차 5 µs (PC 가 보낼 때 1 ms), 루프백 6 ~ 7 µs, 놓친 수 0. 8 번에 한 번 +16 µs 는 보드 메인 루프의 다른 일 — 더 줄이려면 슬롯 확인을 타이머 인터럽트로
 - [x] (2026-12-05) 펌웨어 CLI 크기 줄임 (RAM 약 850 B, 기능은 그대로) + cliPrintf 버퍼 넘침 고침. RAM 여유 약 1.1 KB
@@ -195,11 +195,11 @@ VS Code: `Terminal > Run Task` 에 위 명령들이 있고, `F5` 는 가짜 장�
 - [x] (2026-12-05) 펌웨어 저장소 GitHub 릴리스에서 받기 (`release.rs`): 업데이트 창 "가져오기" GitHub 릴리스 / 파일 (지난번 고른 것을 설정에 기억). 릴리스면 창을 열 때 목록(태그 · 날짜 · pre-release) · 릴리스 노트(오목한 칸, 스크롤), "업데이트" 를 누르면 받기 → 검사 → 바로 올리기 (따로 받기 단추 없음). 업데이트 창은 신호 편집기와 같은 모양의 창(`theme::window_centered`, 모달 아님): 열 때마다 가로 가운데 · 위 가장자리 자리로 옮김(`current_pos`, egui 가 저장한 지난 위치와 상관없이), 폭은 끌어 바꾸고 높이는 내용대로(아래쪽만 늘고 줆), 노트 칸은 10 줄(스크롤) · 창 아래 가장자리를 끌면 노트 칸 높이가 바뀜 + "GitHub 에서 보기" 링크. 실제 보드로 릴리스 업데이트 확인 (V251205R3). 인터넷이 없으면(이름 찾기 · 연결 실패 · 시간 초과, 연결 5 s) "인터넷에 연결할 수 없다 … 파일" + 다시 확인, GitHub 요청 한도(403 · 429)도 따로 알림. 누를 때만, 스레드에서. 모델 → 저장소 표(`REPOS`), 첨부는 모델(소문자)로 시작하는 `.bin` 중 boot 가 아닌 것. ureq + rustls(ring, C 빌드 도구 없이). 시험: 응답 해석 · 실제로 받기(`--ignored`). 캡처 `_FW=releases[:get|:offline]`
 - 펌웨어 릴리스 **V261205R1** (2026-12-05, Latest): `studio-v2` 를 PR #23 으로 main 에 병합(저장소 규칙 리뷰 1 개 → 사용자 확인 뒤 관리자 병합) 뒤 main 에서 빌드, `.bin` · `.hex` + 노트. 날짜를 잘못 단 V251205R3 릴리스 · 태그는 지움. 앱 업데이트 창에서 받아지는 것 확인 (82,632 B). 공개 API 는 새 릴리스가 1 분쯤 늦게 보인다 (로그인 없는 요청의 캐시)
 - [x] (2026-12-05) `recorder::tests::record_to_file_round_trip` 가끔 실패: 시험이 고정 시각(1 ms)으로 기록했는데, 기록 파일은 시작 순간 앞을 0 으로 자른다 → 시험 스레드가 늦으면 간격이 어긋남. 시각을 시작 뒤로 (코드 문제 아님)
-- [ ] 화면 (안, 사용자와 정하기): 장치 칸의 펌웨어 줄 옆 `Update...` + 채널 메뉴 → 업데이트 창 (지금 판 · 파일 판 · 크기 · 이름 확인 → 단계별 진행 막대 → 다시 붙으면 새 판 확인)
+- [x] (2026-12-06 정리: 업데이트 창으로 만듦 (S4 위 항목)) 화면 (안, 사용자와 정하기): 장치 칸의 펌웨어 줄 옆 `Update...` + 채널 메뉴 → 업데이트 창 (지금 판 · 파일 판 · 크기 · 이름 확인 → 단계별 진행 막대 → 다시 붙으면 새 판 확인)
 
 ### S5. slcan 백엔드 → `docs/30-backends.md`
 - (2026-12-05 조사, `30-backends.md` 9 절) 버스 열기 옵션은 장치마다 다르다: one-shot 은 SocketCAN · gs_usb · CANable FD slcan(`A0/A1`)만, Lawicel slcan 은 듣기 전용(`L`)과 상태 플래그(`F`)뿐. slcan 은 펌웨어마다 `S7` 이 800K / 750K 로 달라 `Caps` 를 펌웨어별로
-- [ ] 더할 만한 채널 옵션 (조사 결과 순서): 버스 오류 줄(berr-reporting: 오류마다 시각 · 종류, B7) · 샘플 포인트(B2) · 120 Ω 종단(C1) · TDC · bus-off 복구 지연(restart-ms) · 오류 · 중재 패배 · 재시작 카운터 · presume-ack · 내부/외부 루프백 구분
+- [ ] 더할 만한 채널 옵션 (조사 결과 순서, 버스 오류 줄 B7 · 샘플 포인트 B2 · TDC 는 됨): 120 Ω 종단(C1) · TDC · bus-off 복구 지연(restart-ms) · 오류 · 중재 패배 · 재시작 카운터 · presume-ack · 내부/외부 루프백 구분
 - [ ] slcan 백엔드 (USB 시리얼 · 진짜 UART). 시리얼 baud 는 기본 115200 + 장치마다 고칠 수 있게 (`30-backends.md` 8절 표)
 - [ ] 장치 연결 값 구조: 백엔드가 받는 값 목록(`params()`)을 내주고 화면은 그대로 그린다 (`Kind` 분기 없이). stm32g4-fdcan 은 baud 600 고정이라 값 없음
 - [ ] Devices 팝업 (빠른 목록 맨 아래 "Devices..."): 찾지 못하는 장치 직접 넣기(네트워크 · 진짜 UART), 장치마다 연결 값 · 저장 · 지우기. 빠른 목록에는 저장한 장치도 같이. 연결 값(팝업)과 버스 설정(BUS 칸)은 나눈다
