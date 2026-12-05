@@ -195,11 +195,25 @@ impl App {
                 "playing": rp.playing, "speed": rp.speed, "loop": rp.looping,
             })
         });
+        // 켜진 주기 송신 줄: 채널 · 주기 · 누가 보내나(board · pc) · 보낸 수
+        let periodic: Vec<Value> = self
+            .tx_rt
+            .iter()
+            .zip(&self.s.tx_lines)
+            .filter(|(rt, _)| rt.on)
+            .map(|(rt, l)| {
+                json!({
+                    "ch": l.ch, "cycle_ms": l.cycle_ms,
+                    "by": rt.board.map(|b| if b { "board" } else { "pc" }),
+                    "sent": rt.count.load(std::sync::atomic::Ordering::Relaxed),
+                })
+            })
+            .collect();
         json!({
             "ok": true, "cmd": "status", "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"),
             "control": self.s.control, "channels": chans,
             "rx": rx, "tx": tx, "kept": kept, "mark": mark, "paused": paused,
-            "recording": recording, "replay": replay,
+            "recording": recording, "replay": replay, "periodic": periodic,
             "dbc": {"messages": self.s.signals.messages.len(), "signals": self.s.signals.signal_count()},
         })
     }

@@ -31,6 +31,7 @@ baram-can-studio ctl record FILE | record stop
 baram-can-studio ctl replay open FILE | seek SEC | play | stop | speed X | close
 ```
 
+- `status` 에는 채널마다 버스 상태 · 장치 통계(`stat`)와, 켜진 주기 송신 줄 `periodic` (채널 · 주기 · `by` board/pc · 보낸 수)이 있다.
 - 공통 옵션: `--json` (응답 그대로), `--pid N`, `--match 글자` (채널 이름 · 포트 · 리플레이 파일에서 찾는다).
 - 송신은 cansend 표기: `123#1122`, 확장 ID 는 4 자리 이상(`18DAF110#…`), FD 는 `123##<플래그><데이터>` (플래그 1 = BRS).
 - **mark**: 기록 순번 (다음에 들어올 프레임의 `seq`). 순번은 1 부터, 앱이 켜져 있는 동안 늘 커진다 (Clear 해도 이어진다). 트레이스의 Seq 열과 같은 번호. `read --since mark` 로 그 뒤에 온 것만 이어 읽는다.
